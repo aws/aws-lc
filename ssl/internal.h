@@ -3103,6 +3103,14 @@ struct OPENSSL_timeval {
   uint32_t tv_usec;
 };
 
+// A DTLSEpochState object contains state about a DTLS epoch.
+struct DTLSEpochState {
+  static constexpr bool kAllowUniquePtr = true;
+
+  UniquePtr<SSLAEADContext> aead_write_ctx;
+  uint64_t write_sequence = 0;
+};
+
 struct DTLS1_STATE {
   static constexpr bool kAllowUniquePtr = true;
 
@@ -3134,9 +3142,8 @@ struct DTLS1_STATE {
   uint16_t handshake_write_seq = 0;
   uint16_t handshake_read_seq = 0;
 
-  // save last sequence number for retransmissions
-  uint64_t last_write_sequence = 0;
-  UniquePtr<SSLAEADContext> last_aead_write_ctx;
+  // state from the last epoch, saved for retransmissions
+  DTLSEpochState last_epoch_state;
 
   // incoming_messages is a ring buffer of incoming handshake messages that have
   // yet to be processed. The front of the ring buffer is message number

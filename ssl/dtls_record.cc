@@ -156,7 +156,7 @@ static const SSLAEADContext *get_write_aead(const SSL *ssl,
                                             uint16_t epoch) {
   if (epoch < ssl->d1->w_epoch) {
     assert(epoch + 1 == ssl->d1->w_epoch);
-    return ssl->d1->last_aead_write_ctx.get();
+    return ssl->d1->last_epoch_state.aead_write_ctx.get();
   }
 
   assert(epoch == ssl->d1->w_epoch);
@@ -194,8 +194,8 @@ bool dtls_seal_record(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out,
   uint64_t *seq = &ssl->s3->write_sequence;
   if (epoch < ssl->d1->w_epoch) {
     assert(epoch + 1 == ssl->d1->w_epoch);
-    aead = ssl->d1->last_aead_write_ctx.get();
-    seq = &ssl->d1->last_write_sequence;
+    aead = ssl->d1->last_epoch_state.aead_write_ctx.get();
+    seq = &ssl->d1->last_epoch_state.write_sequence;
   } else {
     assert(epoch == ssl->d1->w_epoch);
   }
