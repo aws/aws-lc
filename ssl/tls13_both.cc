@@ -371,20 +371,16 @@ bool tls13_process_finished(SSL_HANDSHAKE *hs, const SSLMessage &msg,
     return false;
   }
 
-  if (verify_data.size() > sizeof(ssl->s3->previous_client_finished) ||
-      verify_data.size() > sizeof(ssl->s3->previous_server_finished)) {
+  if (verify_data.size() > ssl->s3->previous_client_finished.capacity() ||
+      verify_data.size() > ssl->s3->previous_server_finished.capacity()) {
     OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
     return false;
   }
 
   if (ssl->server) {
-    OPENSSL_memcpy(ssl->s3->previous_client_finished, verify_data.data(),
-                   verify_data.size());
-    ssl->s3->previous_client_finished_len = verify_data.size();
+    ssl->s3->previous_client_finished.CopyFrom(verify_data);
   } else {
-    OPENSSL_memcpy(ssl->s3->previous_server_finished, verify_data.data(),
-                   verify_data.size());
-    ssl->s3->previous_server_finished_len = verify_data.size();
+    ssl->s3->previous_server_finished.CopyFrom(verify_data);
   }
 
   return true;
@@ -611,20 +607,18 @@ bool tls13_add_finished(SSL_HANDSHAKE *hs) {
     return false;
   }
 
-  if (verify_data_len > sizeof(ssl->s3->previous_client_finished) ||
-      verify_data_len > sizeof(ssl->s3->previous_server_finished)) {
+  if (verify_data_len > ssl->s3->previous_client_finished.capacity() ||
+      verify_data_len > ssl->s3->previous_server_finished.capacity()) {
     OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
     return false;
   }
 
   if (ssl->server) {
-    OPENSSL_memcpy(ssl->s3->previous_server_finished, verify_data,
-                   verify_data_len);
-    ssl->s3->previous_server_finished_len = verify_data_len;
+    ssl->s3->previous_server_finished.CopyFrom(
+        MakeConstSpan(verify_data, verify_data_len));
   } else {
-    OPENSSL_memcpy(ssl->s3->previous_client_finished, verify_data,
-                   verify_data_len);
-    ssl->s3->previous_client_finished_len = verify_data_len;
+    ssl->s3->previous_client_finished.CopyFrom(
+        MakeConstSpan(verify_data, verify_data_len));
   }
 
   ScopedCBB cbb;
