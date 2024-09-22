@@ -29,8 +29,8 @@ bool ssl_transfer_supported(const SSL *in) {
       in->quic_method != nullptr ||                       // (2)
       !in->s3 ||                                          // (3)
       !in->s3->established_session || SSL_in_init(in) ||  // (4)
-      !(in->version == TLS1_2_VERSION ||
-        in->version == TLS1_3_VERSION) ||      // (5)
+      !(in->s3->version == TLS1_2_VERSION ||
+        in->s3->version == TLS1_3_VERSION) ||      // (5)
       in->s3->unreported_bytes_written > 0 ||  // (6)
       in->s3->pending_write.size() > 0 ||
       in->s3->pending_flight_offset > 0 ||           // (7)
@@ -488,7 +488,7 @@ static int SSL3_STATE_from_bytes(SSL *ssl, CBS *cbs, const SSL_CTX *ctx) {
   // We expect the caller to have configured |ssl| with the protocol
   // version prior to calling us.
   uint16_t protocol_version;
-  if (!ssl_protocol_version_from_wire(&protocol_version, ssl->version)) {
+  if (!ssl_protocol_version_from_wire(&protocol_version, ssl->s3->version)) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_SERIALIZATION_INVALID_SSL3_STATE);
     return 0;
   }
@@ -1024,7 +1024,7 @@ static int SSL_to_bytes_full(const SSL *in, CBB *cbb) {
   if (!CBB_add_asn1(cbb, &ssl, CBS_ASN1_SEQUENCE) ||
       !CBB_add_asn1_uint64(&ssl, SSL_SERIAL_VERSION) ||
       //    FIXME add hash of SSL_CTX
-      !CBB_add_asn1_uint64(&ssl, in->version) ||
+      !CBB_add_asn1_uint64(&ssl, in->s3->version) ||
       !CBB_add_asn1_uint64(&ssl, in->max_send_fragment) ||
       !SSL3_STATE_to_bytes(in->s3, ssl_protocol_version(in), &ssl) ||
       !CBB_add_asn1_uint64(&ssl, in->mode) ||
@@ -1096,13 +1096,13 @@ static int SSL_parse(SSL *ssl, CBS *cbs, SSL_CTX *ctx) {
     return 0;
   }
 
-  ssl->version = version;
+  ssl->s3->version = version;
   ssl->max_send_fragment = max_send_fragment;
 
   SSL_set_accept_state(ssl);
 
   // This is called separately to avoid overriding error code.
-  // This function expects ssl->version to have been set, otherwise will error!
+  // This function expects ssl->s3->version to have been set, otherwise will error!
   if (!SSL3_STATE_from_bytes(ssl, &ssl_cbs, ssl->ctx.get())) {
     return 0;
   }
