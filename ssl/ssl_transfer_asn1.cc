@@ -794,9 +794,6 @@ static int SSL3_STATE_from_bytes(SSL *ssl, CBS *cbs, const SSL_CTX *ctx) {
   // Below comment is copied from |SSL_do_handshake|.
   // Destroy the handshake object if the handshake has completely finished.
   out->hs.reset();
-  // have_version is true if the connection's final version is known. Otherwise
-  // the version has not been negotiated yet.
-  out->have_version = true;
   OPENSSL_memcpy(out->server_random, CBS_data(&server_random),
                  SSL3_RANDOM_SIZE);
   OPENSSL_memcpy(out->client_random, CBS_data(&client_random),

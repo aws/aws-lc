@@ -834,7 +834,7 @@ static bool ssl_can_serve_dc(const SSL_HANDSHAKE *hs) {
 
   // Check that 1.3 or higher has been negotiated.
   const DC *dc = cert->dc.get();
-  assert(hs->ssl->s3->have_version);
+  assert(hs->ssl->s3->version != 0);
   if (ssl_protocol_version(hs->ssl) < TLS1_3_VERSION) {
     return false;
   }
