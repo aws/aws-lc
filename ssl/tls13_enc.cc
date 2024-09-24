@@ -143,7 +143,7 @@ bool tls13_set_traffic_key(SSL *ssl, enum ssl_encryption_level_t level,
     const EVP_AEAD *aead;
     size_t discard;
     if (!ssl_cipher_get_evp_aead(&aead, &discard, &discard, session->cipher,
-                                 version, SSL_is_dtls(ssl))) {
+                                 version)) {
       return false;
     }
 
@@ -168,8 +168,8 @@ bool tls13_set_traffic_key(SSL *ssl, enum ssl_encryption_level_t level,
     }
 
     traffic_aead = SSLAEADContext::Create(direction, session->ssl_version,
-                                          SSL_is_dtls(ssl), session->cipher,
-                                          key, Span<const uint8_t>(), iv);
+                                          session->cipher, key,
+                                          Span<const uint8_t>(), iv);
   }
 
   if (!traffic_aead) {
