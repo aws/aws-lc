@@ -1,0 +1,20 @@
+#!/usr/bin/env sh
+
+set -eu
+
+runner_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+scratch_dir=$(mktemp -d "${TMPDIR:-/tmp}/awslc-gradle-modern.XXXXXXXX")
+trap 'rm -rf -- "$scratch_dir"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# The wrapper reads gradle-wrapper.properties from beside its JAR.
+wrapper_dir="$scratch_dir/gradle/wrapper"
+mkdir -p "$wrapper_dir"
+cp "$runner_dir/gradlew" "$scratch_dir/gradlew"
+cp "$runner_dir/gradle/wrapper/gradle-wrapper.jar" "$wrapper_dir/"
+cp "$runner_dir/gradle/wrapper/gradle-modern.properties" "$wrapper_dir/gradle-wrapper.properties"
+
+"$scratch_dir/gradlew" --project-dir "$runner_dir" \
+    --settings-file "$runner_dir/settings-modern.gradle" "$@"
