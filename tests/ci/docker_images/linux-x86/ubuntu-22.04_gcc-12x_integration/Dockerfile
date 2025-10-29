@@ -99,6 +99,25 @@ RUN set -ex && \
     rm -rf /var/lib/apt/lists/* && \
     rm -rf /tmp/*
 
+# Ruby's CMake-builder tests require >=3.26. Keep the legacy Ubuntu image,
+# using the source version/checksum tested by main's CMake matrix instead of
+# an architecture-specific binary or an unpinned package repository.
+ARG CMAKE_VERSION=3.28.1
+ARG CMAKE_SHA256=15e94f83e647f7d620a140a7a5da76349fc47a1bfed66d0f5cdee8e7344079ad
+RUN set -ex && \
+    mkdir -p /tmp/cmake-build && \
+    cd /tmp/cmake-build && \
+    curl --fail --location --retry 3 \
+        "https://cmake.org/files/v3.28/cmake-${CMAKE_VERSION}.tar.gz" -o source.tar.gz && \
+    echo "${CMAKE_SHA256}  source.tar.gz" | sha256sum -c - && \
+    tar -xzf source.tar.gz --strip-components=1 && \
+    ./bootstrap --prefix=/opt/cmake --parallel="$(nproc)" && \
+    make -j "$(nproc)" && \
+    make install && \
+    /opt/cmake/bin/cmake --version && \
+    rm -rf /tmp/cmake-build
+ENV PATH="/opt/cmake/bin:${PATH}"
+
 RUN adduser --disabled-password --gecos '' integration && \
     adduser integration sudo && \
     echo '%sudo ALL=(ALL) NOPASSWD:ALL' >> /etc/sudoers
