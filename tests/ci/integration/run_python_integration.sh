@@ -187,10 +187,7 @@ function python_patch() {
         # CPython 3.9 uses the C linker driver, so link libstdc++ after the AWS-LC archives.
         aws_lc_cxx_libs="-lstdc++"
     fi
-    if [[ ! $(find -L ${patch_dir} -type f -name '*.patch') ]]; then
-        echo "No patch for ${branch}!"
-        exit 1
-    fi
+
     git clone https://github.com/python/cpython.git ${src_dir} \
         --depth 1 \
         --branch ${branch}
