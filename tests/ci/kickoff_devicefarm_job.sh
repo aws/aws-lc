@@ -28,8 +28,10 @@ This script helps compile AWSLCAndroidTestRunner and kick off the device farm py
 Options:
     --help                          Displays this help menu
     --test-name						          Name of current test.
-    --devicefarm-project-arn        The devicefarm project's arn. Default to team account's.
-    --devicefarm-device-pool-arn    The device pool's arn.
+    --devicefarm-project-arn         The Device Farm project's ARN (legacy CodeBuild default).
+    --devicefarm-device-pool-arn     The device pool's ARN.
+    --devicefarm-project-name        Look up a project by name instead of using an ARN.
+    --devicefarm-device-pool-name    Look up a pool by name within the selected project.
     --fips                          If we're compiling for FIPS or not. Will always compile for the FIPS, shared, release build.
     --release                       If we're compiling for Release or Debug.
     --shared                        If we're compiling for Shared or Static.
@@ -43,7 +45,7 @@ function export_global_variables() {
   if [[ -z "${ANDROID_TEST_NAME+x}" || -z "${ANDROID_TEST_NAME}" ]]; then
     export ANDROID_TEST_NAME='AWS-LC Android Test'
   fi
-  if [[ -z "${DEVICEFARM_PROJECT+x}" || -z "${DEVICEFARM_PROJECT}" ]]; then
+  if [[ -z "${DEVICEFARM_PROJECT:-}" && -z "${DEVICEFARM_PROJECT_NAME:-}" ]]; then
     export DEVICEFARM_PROJECT=$AWSLC_DEVICEFARM_PROJECT
   fi
   if [[ -z "${FIPS+x}" || -z "${FIPS}" ]]; then
@@ -55,7 +57,7 @@ function export_global_variables() {
   if [[ -z "${SHARED+x}" || -z "${SHARED}" ]]; then
     export SHARED=false
   fi
-  if [[ -z "${DEVICEFARM_DEVICE_POOL+x}" || -z "${DEVICEFARM_DEVICE_POOL}" ]]; then
+  if [[ -z "${DEVICEFARM_DEVICE_POOL:-}" && -z "${DEVICEFARM_DEVICE_POOL_NAME:-}" ]]; then
     if [[ "${FIPS}" = true ]]; then
       # Device pool arn for FIPS.
       export DEVICEFARM_DEVICE_POOL=$AWSLC_FIPS_DEVICEFARM_DEVICE_POOL
@@ -133,10 +135,22 @@ function main() {
       ;;
     --devicefarm-project-arn)
       export DEVICEFARM_PROJECT="${2}"
+      unset DEVICEFARM_PROJECT_NAME
       shift
       ;;
     --devicefarm-device-pool-arn)
       export DEVICEFARM_DEVICE_POOL="${2}"
+      unset DEVICEFARM_DEVICE_POOL_NAME
+      shift
+      ;;
+    --devicefarm-project-name)
+      export DEVICEFARM_PROJECT_NAME="${2}"
+      unset DEVICEFARM_PROJECT
+      shift
+      ;;
+    --devicefarm-device-pool-name)
+      export DEVICEFARM_DEVICE_POOL_NAME="${2}"
+      unset DEVICEFARM_DEVICE_POOL
       shift
       ;;
     --fips)
