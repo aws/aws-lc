@@ -45,6 +45,7 @@ RUN set -ex && \
     libcmocka-dev \
     libjemalloc-dev \
     libjson-c-dev \
+    liblmdb-dev \
     libltdl-dev \
     liblz4-dev \
     liblzo2-dev \
@@ -63,7 +64,6 @@ RUN set -ex && \
     libuv1-dev \
     libxml2-dev \
     libyaml-dev \
-    meson \
     net-tools \
     netcat-openbsd \
     openjdk-21-jdk \
@@ -93,6 +93,10 @@ RUN set -ex && \
     make install && \
     ruby -v && \
     pip3 install gcovr && \
+    # BIND9 requires Meson >=1.3.0; Ubuntu 22.04 ships 0.61.2.
+    # Pin Ubuntu 24.04's upstream version, compatible with Python 3.10.
+    pip3 install --no-cache-dir meson==1.3.2 && \
+    test "$(meson --version)" = "1.3.2" && \
     apt-get autoremove --purge -y && \
     apt-get clean && \
     apt-get autoclean && \
