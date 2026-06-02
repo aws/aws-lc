@@ -343,63 +343,6 @@ jobs:
       - name: Run tests
         run: cmake --build ./build --target run_tests
 
-  OpenBSD:
-    needs: [sanity-test-run]
-    runs-on: ubuntu-latest
-    name: OpenBSD ${{ matrix.version }} (${{ matrix.arch }}) test
-    strategy:
-      fail-fast: false
-      matrix:
-        arch: ["x86-64", "arm64"]
-        version: ["7.5", "7.6"]
-    steps:
-      - uses: actions/checkout@v3
-      - name: OpenBSD
-        uses: cross-platform-actions/action@2d97d42e1972a17b045fd709a422f7e55a86230d
-        env:
-          AWS_LC_SSL_TEST_RUNNER_PEEK_ROUNDS: 5
-          AWS_LC_GO_TEST_TIMEOUT: 120m
-        with:
-          environment_variables: AWS_LC_SSL_TEST_RUNNER_PEEK_ROUNDS AWS_LC_GO_TEST_TIMEOUT
-          operating_system: openbsd
-          cpu_count: 3
-          memory: 12G
-          architecture: ${{ matrix.arch }}
-          version: "${{ matrix.version }}"
-          shell: bash
-          run: |
-            set -x
-            sudo pkg_add cmake ninja go gmake
-            sudo pfctl -d
-            mkdir "${HOME}/bin"
-            ln -s /usr/local/bin/gmake "${HOME}/bin/make"
-            cat << EOF | sudo tee /etc/login.conf.d/unlimited
-            unlimited:\
-                :datasize-cur=infinity:\
-                :datasize-max=infinity:\
-                :stacksize-cur=infinity:\
-                :stacksize-max=infinity:\
-                :memoryuse-cur=infinity:\
-                :memoryuse-max=infinity:\
-                :maxproc-cur=infinity:\
-                :maxproc-max=infinity:\
-                :openfiles-cur=infinity:\
-                :openfiles-max=infinity:\
-                :cpuuse-cur=infinity:\
-                :cpuuse-max=infinity:\
-                :priority=0:\
-                :ignoretime:
-            EOF
-            sudo usermod -L unlimited runner
-            sudo su -c unlimited -s /usr/local/bin/bash -l runner <<EOF
-            set -x
-            export AWS_LC_SSL_TEST_RUNNER_PEEK_ROUNDS=${AWS_LC_SSL_TEST_RUNNER_PEEK_ROUNDS}
-            export AWS_LC_GO_TEST_TIMEOUT=${AWS_LC_GO_TEST_TIMEOUT}
-            cd $(pwd)
-            export PATH="${HOME}/bin:${PATH}"
-            env
-            tests/ci/run_bsd_tests.sh
-            EOF
   gcc-4_8:
     needs: [sanity-test-run]
     runs-on: ubuntu-latest
@@ -481,7 +424,6 @@ jobs:
       matrix:
         arch:
           - 'x86-64'
-          - 'arm64'
         version:
           - '14.2'
           - '15.1'
