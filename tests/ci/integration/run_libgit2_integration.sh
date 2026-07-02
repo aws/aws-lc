@@ -65,11 +65,12 @@ function libgit2_build_static() {
 }
 
 function libgit2_run_tests() {
-  ctest --extra-verbose -R '^(offline|invasive)$'
+  ctest --extra-verbose -R '^(offline|invasive|util)$'
 
   # Run the TLS tests directly to exclude the flaky *.badssl.com requests and
   # the custom certificate suite's unreachable test.libgit2.org endpoint.
-  # online::clone::certificate_invalid still checks certificate rejection.
+  # certificate_invalid still tests callback rejection, not badssl's backend
+  # hostname/trust checks. Replacing those checks needs a local TLS fixture.
   timeout --kill-after=60s 1200s \
     "${LIBGIT2_BUILD_FOLDER}/libgit2_tests" -v -sonline -xonline::customcert -xonline::badssl
 }

@@ -15,6 +15,7 @@ RUNNER = Path(__file__).resolve().parent / 'integration/run_libgit2_integration.
 PATCH_DIR = RUNNER.parent / 'libgit2_patch'
 UPSTREAM = 'https://github.com/libgit2/libgit2.git'
 PIN = 'v1.9.4'
+BITBUCKET_PATCH = '0003-Skip-unavailable-Bitbucket-fixtures.patch'
 STUB = '''
 import json
 import os
@@ -107,12 +108,13 @@ class Libgit2RunnerTest(unittest.TestCase):
         ])
         self.assertEqual(self.calls('patch'), [
             [source, 'patch', '-p1', '--quiet', '-i', str(PATCH_DIR / name)]
-            for name in ('0001-Support-for-AWS-LC.patch', '0002-Adapt-NTLM-DES-for-FIPS-4.patch')
+            for name in ('0001-Support-for-AWS-LC.patch', '0002-Adapt-NTLM-DES-for-FIPS-4.patch',
+                         BITBUCKET_PATCH)
         ])
         self.assertEqual([call[-1] for call in self.calls('aws_lc_build')],
                          ['-DBUILD_SHARED_LIBS=1', '-DBUILD_SHARED_LIBS=0'])
 
-        offline = [build, 'ctest', '--extra-verbose', '-R', '^(offline|invasive)$']
+        offline = [build, 'ctest', '--extra-verbose', '-R', '^(offline|invasive|util)$']
         online = [build, 'timeout', '--kill-after=60s', '1200s', build + '/libgit2_tests',
                   '-v', '-sonline', '-xonline::customcert', '-xonline::badssl']
         calls = self.calls('cmake', 'check-linkage.sh', 'nm', 'ctest', 'timeout')
@@ -129,6 +131,50 @@ class Libgit2RunnerTest(unittest.TestCase):
             self.assertEqual(install, [source, 'cmake', '--build', build, '--target', 'install'])
             self.assertEqual([check, local, tls], [linkage, offline, online])
         self.assertEqual(len(calls), 10)
+
+    def test_bitbucket_patch_skips_only_three_clone_cases(self):
+        # Context from v1.9.4 with synthetic credentials. Apply the real patch,
+        # not the runner's patch stub, and reject fuzzy hunk matches.
+        credentials = ('\tgit_credential_userpass_payload user_pass = {\n'
+                       '\t\t"fixture", "fixture"\n\t};\n\n')
+        callbacks = ('\tg_options.fetch_opts.callbacks.credentials = git_credential_userpass;\n'
+                     '\tg_options.fetch_opts.callbacks.payload = &user_pass;\n\n')
+        cases = {
+            'credentials_via_custom_headers': (
+                '\tgit_str auth = GIT_STR_INIT;\n\n',
+                '\tcl_git_pass(git_str_puts(&auth, "Authorization: Basic "));\n'
+                '\tcl_git_pass(git_str_encode_base64(&auth, creds, strlen(creds)));\n'
+                '\tg_options.fetch_opts.custom_headers.count = 1;\n'
+                '\tg_options.fetch_opts.custom_headers.strings = &auth.ptr;\n'),
+            'bitbucket_style': (
+                credentials,
+                callbacks + '\tcl_git_pass(git_clone(&g_repo, BB_REPO_URL, "./foo", &g_options));\n'),
+            'bitbucket_uses_creds_in_url': (
+                credentials,
+                callbacks + '\t/*\n'
+                '\t * Correct user and pass are in the URL; the (incorrect) creds in\n'
+                '\t * the `git_credential_userpass_payload` should be ignored.\n\t */\n'),
+            'bitbucket_falls_back_to_specified_creds': (credentials, callbacks + '\tcl_skip();\n'),
+            'certificate_valid': ('', '\tcl_git_pass(clone_with_valid_certificate());\n'),
+            'certificate_invalid': ('', '\tcl_git_fail_with(GIT_ECERTIFICATE, clone_with_rejection());\n'),
+        }
+
+        def contents(skipped):
+            return ''.join(
+                f'void test_online_clone__{name}(void)\n{{\n{prefix}'
+                + ('\tcl_skip();\n\n' if name in skipped else '') + body + '}\n\n'
+                for name, (prefix, body) in cases.items())
+
+        clone_file = self.root / 'tests/libgit2/online/clone.c'
+        clone_file.parent.mkdir(parents=True)
+        clone_file.write_text(contents(()))
+        result = subprocess.run(
+            ['patch', '-t', '-F', '0', '-p1', '-i', str(PATCH_DIR / BITBUCKET_PATCH)],
+            cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(clone_file.read_text(), contents({
+            'credentials_via_custom_headers', 'bitbucket_style', 'bitbucket_uses_creds_in_url',
+        }))
 
     def test_online_timeout_fails_the_job(self):
         self.run_runner(PIN, status=124, TIMEOUT_STATUS='124')
