@@ -55,12 +55,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
       - name: Install LLVM and Clang
-        uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2
-        id: clang
-        with:
-          # VS2026 MSVC STL requires Clang >= 20 (yvals_core.h STL1000).
-          version: 20
-          env: true
+        run: |
+          choco upgrade llvm --no-progress --yes
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to install LLVM"
+          }
+          & "C:/Program Files/LLVM/bin/clang.exe" --version
       - name: Setup CMake
         uses: threeal/cmake-action@b684818e3104c3151285e9001e7652b717f11bcd # v1.3.0
         with:
