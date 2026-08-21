@@ -66,7 +66,7 @@ RUN set -ex && \
     meson \
     net-tools \
     netcat-openbsd \
-    openjdk-11-jdk \
+    openjdk-21-jdk \
     openssl \
     pandoc \
     procps \
