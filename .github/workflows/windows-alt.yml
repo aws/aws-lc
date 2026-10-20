@@ -214,6 +214,10 @@ jobs:
         with:
           msystem: ${{ matrix.sys }}
           update: true
+          # The MSYS Makefiles generator needs a Unix `make` (/usr/bin/make);
+          # the `toolchain` group only provides mingw32-make.
+          install: >-
+            make
           pacboy: >-
             cmake
             toolchain
@@ -234,18 +238,22 @@ jobs:
           cygpath -m ${SYSROOT}/bin >> $GITHUB_PATH
       - name: Checkout
         uses: actions/checkout@v4
-      - name: Setup CMake
-        uses: threeal/cmake-action@b684818e3104c3151285e9001e7652b717f11bcd # v1.3.0
-        with:
-          build-dir: ./build
-          options: |
-            CMAKE_SYSTEM_NAME=Windows \
-            CMAKE_SYSTEM_PROCESSOR=x86_64 \
-            CMAKE_FIND_ROOT_PATH='${{ steps.setup_msys2.outputs.msys2-location }}\${{ matrix.sys }}\' \
-            CMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
-            CMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
-            CMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
-            CMAKE_BUILD_TYPE=Release \
+      - name: Configure and build
+        # Use the selected MSYS2 shell so the MSYS Makefiles recipe `sh`
+        # inherits the correct subsystem's bin directory first on PATH.
+        # Loading another subsystem's DLLs can crash the assembler and silently
+        # fail CMake's compiler ABI detection.
+        shell: 'msys2 {0}'
+        run: |
+          cmake -B build \
+            -DCMAKE_SYSTEM_NAME=Windows \
+            -DCMAKE_SYSTEM_PROCESSOR=x86_64 \
+            -DCMAKE_FIND_ROOT_PATH="$(cygpath -m '${{ steps.setup_msys2.outputs.msys2-location }}')/${{ matrix.sys }}" \
+            -DCMAKE_FIND_ROOT_PATH_MODE_PROGRAM=NEVER \
+            -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=ONLY \
+            -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=ONLY \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
       - name: Run tests
         shell: 'msys2 {0}'
         run: cmake --build ./build --target run_tests
