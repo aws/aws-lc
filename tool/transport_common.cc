@@ -210,13 +210,16 @@ bool Connect(int *out_sock, const std::string &hostname_and_port, bool quiet) {
   return ok;
 }
 
-Listener::~Listener() {
+Listener::~Listener() { Close(); }
+
+void Listener::Close() {
   if (server_sock_ >= 0) {
     closesocket(server_sock_);
+    server_sock_ = -1;
   }
 }
 
-bool Listener::Init(const std::string &port) {
+bool Listener::Init(const std::string &port, bool loopback) {
   if (server_sock_ >= 0) {
     return false;
   }
@@ -233,6 +236,10 @@ bool Listener::Init(const std::string &port) {
 #else
   addr.sin6_addr = IN6ADDR_ANY_INIT;
 #endif
+  if (loopback) {
+    // The unspecified address is all zeroes; ::1 is the IPv6 loopback address.
+    addr.sin6_addr.s6_addr[15] = 1;
+  }
   addr.sin6_port = htons(atoi(port.c_str()));
 
 #if defined(OPENSSL_WINDOWS)
@@ -262,11 +269,73 @@ bool Listener::Init(const std::string &port) {
   return true;
 }
 
-bool Listener::Accept(int *out_sock) {
+int Listener::GetLocalPort() const {
+  if (server_sock_ < 0) {
+    return -1;
+  }
   struct sockaddr_in6 addr;
   socklen_t addr_len = sizeof(addr);
-  *out_sock = accept(server_sock_, (struct sockaddr *)&addr, &addr_len);
-  return *out_sock >= 0;
+  if (getsockname(server_sock_, (struct sockaddr *)&addr, &addr_len) != 0) {
+    return -1;
+  }
+  return ntohs(addr.sin6_port);
+}
+
+bool Listener::Accept(int *out_sock, int timeout_ms) {
+  if (timeout_ms <= 0) {
+    *out_sock = accept(server_sock_, nullptr, nullptr);
+    return *out_sock >= 0;
+  }
+
+  *out_sock = -1;
+  if (server_sock_ < 0) {
+    return false;
+  }
+  fd_set read_fds;
+  FD_ZERO(&read_fds);
+#if defined(OPENSSL_WINDOWS)
+  FD_SET(static_cast<SOCKET>(server_sock_), &read_fds);
+  const int nfds = 0;
+#else
+  if (server_sock_ >= FD_SETSIZE) {
+    return false;
+  }
+  FD_SET(server_sock_, &read_fds);
+  const int nfds = server_sock_ + 1;
+#endif
+
+  const struct timeval timeout = {timeout_ms / 1000,
+                                  (timeout_ms % 1000) * 1000};
+  struct timeval wait_timeout = timeout;
+  if (select(nfds, &read_fds, nullptr, nullptr, &wait_timeout) <= 0) {
+    return false;
+  }
+
+  // The queued connection can disappear after select reports readiness.
+  if (!SocketSetNonBlocking(server_sock_, true)) {
+    return false;
+  }
+  const int sock = accept(server_sock_, nullptr, nullptr);
+  const bool listener_restored = SocketSetNonBlocking(server_sock_, false);
+  if (sock < 0) {
+    return false;
+  }
+
+#if defined(OPENSSL_WINDOWS)
+  const DWORD io_timeout = static_cast<DWORD>(timeout_ms);
+#else
+  const struct timeval &io_timeout = timeout;
+#endif
+  const char *opt = reinterpret_cast<const char *>(&io_timeout);
+  if (!listener_restored || !SocketSetNonBlocking(sock, false) ||
+      setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, opt, sizeof(io_timeout)) != 0 ||
+      setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, opt, sizeof(io_timeout)) != 0) {
+    closesocket(sock);
+    return false;
+  }
+
+  *out_sock = sock;
+  return true;
 }
 
 bool VersionFromString(uint16_t *out_version, const std::string &version) {
