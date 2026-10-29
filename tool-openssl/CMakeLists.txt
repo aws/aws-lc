@@ -188,7 +188,7 @@ if(BUILD_TESTING)
 endif()
 
 # Create binary symlinks for OpenSSL compatibility
-if(INSTALL_OPENSSL_SHIM AND COHABITANT_BINARIES)
+if(INSTALL_OPENSSL_SHIM AND COHABITANT_BINARIES AND NOT WIN32)
   install(CODE "
     execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink
       \"${AWSLC_BIN_PREFIX}openssl\" \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/openssl\")

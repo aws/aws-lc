@@ -152,8 +152,8 @@ else()
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
-if(MSVC AND CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo" AND FIPS)
-  install(FILES $<TARGET_FILE_DIR:ssl>/ssl.pdb DESTINATION ${CMAKE_INSTALL_LIBDIR})
+if(MSVC AND CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo" AND BUILD_SHARED_LIBS)
+  install (FILES $<TARGET_PDB_FILE:ssl> DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
 configure_file("cmake/ssl-config.cmake"
