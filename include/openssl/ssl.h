@@ -5321,11 +5321,31 @@ OPENSSL_EXPORT int SSL_CTX_sess_cache_full(const SSL_CTX *ctx);
 
 // SSL BIO methods
 
-// BIO_f_ssl returns a |BIO_METHOD| that can wrap an |SSL*| in a |BIO*|. Note
-// that this has quite different behaviour from the version in OpenSSL (notably
-// that it doesn't try to auto renegotiate). There is also no current support
-// for the |BIO_set_ssl*| related functions in OpenSSL or |BIO_puts| with this
-// BIO type within AWS-LC.
+// BIO_f_ssl returns a |BIO_METHOD| that can wrap an |SSL*| in a |BIO*| using
+// |BIO_set_ssl|. |BIO_do_handshake| on this BIO calls |SSL_do_handshake|.
+//
+// Pushing a transport BIO onto this BIO attaches |BIO_next| as the |SSL|'s
+// read and write BIOs. Popping this BIO detaches the |SSL|'s read and write
+// BIOs, including ones set with |SSL_set_bio| rather than pushed. A popped SSL
+// BIO cannot send close_notify when freed, so call |SSL_shutdown| before
+// |BIO_pop| if the peer should receive one.
+//
+// As in OpenSSL, a push changes nothing if |BIO_next| is already the |SSL|'s
+// read BIO, and the notification is not passed further down the chain. When
+// nesting SSL BIOs, push the transport onto the inner SSL BIO before pushing
+// that chain onto the outer one.
+//
+// A failed read, write or handshake on this BIO sets its retry state from
+// |SSL_get_error|. Unlike OpenSSL, an operation paused on an asynchronous
+// callback (|SSL_ERROR_PENDING_SESSION|, |SSL_ERROR_PENDING_CERTIFICATE|,
+// |SSL_ERROR_WANT_PRIVATE_KEY_OPERATION|, |SSL_ERROR_PENDING_TICKET| or
+// |SSL_ERROR_WANT_CERTIFICATE_VERIFY|) is also reported as a retry:
+// |BIO_should_io_special| is true and |BIO_get_retry_reason| is zero. Use
+// |BIO_get_ssl| and |SSL_get_error| to tell these apart.
+//
+// Unlike OpenSSL, this BIO does not automatically renegotiate, and
+// |BIO_set_ssl| neither inserts the |SSL|'s existing read BIO into the chain
+// nor supports replacing an |SSL| that was already set.
 OPENSSL_EXPORT const BIO_METHOD *BIO_f_ssl(void);
 
 // BIO_set_ssl sets |ssl| as the underlying connection for |bio|, which must
