@@ -358,6 +358,110 @@ TEST_P(SLHDSATest, HashFunctions) {
 
   slh_dsa_state_cleanse(&state);
 }
+
+// T_l, PRF_msg and H_msg absorb their inputs into the Keccak state directly.
+// Check them against SHAKE256 for input lengths on both sides of each block
+// boundary, with the prefix split at different points.
+TEST_P(SLHDSATest, HashFunctionLengths) {
+  const size_t n = this->n(), m = params()->m;
+  SLHDSA_STATE state;
+  OPENSSL_memset(&state, 0, sizeof(state));
+  state.params = params();
+  const std::vector<uint8_t> pk_seed = Pattern(1, n), sk_prf = Pattern(3, n),
+                             pk_root = Pattern(4, n),
+                             adrs = Pattern(5, SLHDSA_ADRS_BYTES),
+                             r = Pattern(6, n);
+  OPENSSL_memcpy(state.pk_seed, pk_seed.data(), n);
+  OPENSSL_memcpy(state.sk_prf, sk_prf.data(), n);
+  OPENSSL_memcpy(state.pk_root, pk_root.data(), n);
+  std::vector<uint8_t> out(m);
+  constexpr size_t kBlock = SHAKE256_BLOCKSIZE;
+
+  // T_l absorbs n + 32 bytes before |in|.
+  for (size_t len = 0; len <= 3 * kBlock + 1; len++) {
+    SCOPED_TRACE(len);
+    const std::vector<uint8_t> in = Pattern(7, len);
+    slh_dsa_t(&state, out.data(), adrs.data(), in.data(), in.size());
+    ASSERT_EQ(Bytes(out.data(), n), Bytes(SHAKE256Of({pk_seed, adrs, in}, n)));
+  }
+
+  std::vector<size_t> msg_lens;
+  for (size_t len = 0; len <= kBlock + 4; len++) {
+    msg_lens.push_back(len);
+  }
+  for (size_t len : {2 * kBlock - 1, 2 * kBlock, 2 * kBlock + 1, 3 * kBlock}) {
+    msg_lens.push_back(len);
+  }
+  for (size_t pre_len : {size_t{0}, size_t{1}, size_t{2}, size_t{13},
+                         kBlock - 1, kBlock, kBlock + 1, size_t{257}}) {
+    const std::vector<uint8_t> pre = Pattern(8, pre_len);
+    for (size_t msg_len : msg_lens) {
+      SCOPED_TRACE(testing::Message() << pre_len << " " << msg_len);
+      const std::vector<uint8_t> msg = Pattern(9, msg_len);
+      slh_dsa_prf_msg(&state, out.data(), r.data(), pre.data(), pre.size(),
+                      msg.data(), msg.size());
+      ASSERT_EQ(Bytes(out.data(), n),
+                Bytes(SHAKE256Of({sk_prf, r, pre, msg}, n)));
+      slh_dsa_h_msg(&state, out.data(), r.data(), pre.data(), pre.size(),
+                    msg.data(), msg.size());
+      ASSERT_EQ(Bytes(out.data(), m),
+                Bytes(SHAKE256Of({r, pk_seed, pk_root, pre, msg}, m)));
+    }
+  }
+
+  slh_dsa_state_cleanse(&state);
+}
+
+// The 4-way F and PRF match four single-lane calls, whichever Keccak
+// implementation |Keccak1600_x4| dispatches to.
+TEST_P(SLHDSATest, HashFunctionsX4) {
+  const size_t n = this->n();
+  SLHDSA_STATE state;
+  OPENSSL_memset(&state, 0, sizeof(state));
+  state.params = params();
+  OPENSSL_memcpy(state.pk_seed, Pattern(1, n).data(), n);
+  OPENSSL_memcpy(state.sk_seed, Pattern(2, n).data(), n);
+
+  uint8_t adrs[4][SLHDSA_ADRS_BYTES];
+  std::vector<uint8_t> in[4], out[4], expected[4];
+  for (int i = 0; i < 4; i++) {
+    OPENSSL_memcpy(adrs[i], Pattern(10 + i, SLHDSA_ADRS_BYTES).data(),
+                   SLHDSA_ADRS_BYTES);
+    in[i] = Pattern(20 + i, n);
+    out[i].resize(n);
+    expected[i].resize(n);
+  }
+  uint8_t *const outs[4] = {out[0].data(), out[1].data(), out[2].data(),
+                            out[3].data()};
+  const uint8_t *const ins[4] = {in[0].data(), in[1].data(), in[2].data(),
+                                 in[3].data()};
+
+  for (int i = 0; i < 4; i++) {
+    slh_dsa_f(&state, expected[i].data(), adrs[i], in[i].data());
+  }
+  slh_dsa_f_x4(&state, outs, adrs, ins);
+  for (int i = 0; i < 4; i++) {
+    EXPECT_EQ(Bytes(out[i]), Bytes(expected[i])) << i;
+  }
+  // The outputs may alias the inputs.
+  uint8_t *const in_place[4] = {in[0].data(), in[1].data(), in[2].data(),
+                                in[3].data()};
+  slh_dsa_f_x4(&state, in_place, adrs, ins);
+  for (int i = 0; i < 4; i++) {
+    EXPECT_EQ(Bytes(in[i]), Bytes(expected[i])) << i;
+  }
+
+  for (int i = 0; i < 4; i++) {
+    slh_dsa_prf(&state, expected[i].data(), adrs[i]);
+  }
+  slh_dsa_prf_x4(&state, outs, adrs);
+  for (int i = 0; i < 4; i++) {
+    EXPECT_EQ(Bytes(out[i]), Bytes(expected[i])) << i;
+  }
+
+  slh_dsa_state_cleanse(&state);
+}
+
 #endif  // !BORINGSSL_SHARED_LIBRARY
 
 // RunACVPKeyGen checks up to |max_vectors| of the NIST ACVP key generation
