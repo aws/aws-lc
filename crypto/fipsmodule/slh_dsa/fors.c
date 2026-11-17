@@ -17,6 +17,29 @@ static void slh_dsa_fors_sk_gen(SLHDSA_STATE *state, uint8_t *out_sk,
   slh_dsa_prf(state, out_sk, sk_adrs);
 }
 
+// slh_dsa_fors_leaves_x4 computes the four FORS leaves |first_leaf| to
+// |first_leaf| + 3 of the tree addressed by |adrs| (Algorithm 15, lines 2-5,
+// with fors_skGen from Algorithm 14).
+static void slh_dsa_fors_leaves_x4(SLHDSA_STATE *state,
+                                   uint8_t out[4][SLHDSA_MAX_N],
+                                   const uint8_t adrs[SLHDSA_ADRS_BYTES],
+                                   uint32_t first_leaf) {
+  uint8_t sk_adrs[4][SLHDSA_ADRS_BYTES];
+  uint8_t leaf_adrs[4][SLHDSA_ADRS_BYTES];
+  for (uint32_t lane = 0; lane < 4; lane++) {
+    slh_dsa_adrs_copy_key_pair_with_type(sk_adrs[lane], adrs,
+                                         SLHDSA_ADRS_FORS_PRF);
+    slh_dsa_adrs_set_tree_index(sk_adrs[lane], first_leaf + lane);
+    slh_dsa_adrs_copy(leaf_adrs[lane], adrs);
+    slh_dsa_adrs_set_tree_height(leaf_adrs[lane], 0);
+    slh_dsa_adrs_set_tree_index(leaf_adrs[lane], first_leaf + lane);
+  }
+  uint8_t *const leaves[4] = {out[0], out[1], out[2], out[3]};
+  const uint8_t *const leaves_in[4] = {out[0], out[1], out[2], out[3]};
+  slh_dsa_prf_x4(state, leaves, sk_adrs);
+  slh_dsa_f_x4(state, leaves, leaf_adrs, leaves_in);
+}
+
 // FIPS 205, Algorithm 15: fors_node (page 30).
 //
 // This uses the same iterative treehash as |slh_dsa_xmss_node|. |adrs| must
@@ -29,35 +52,47 @@ static void slh_dsa_fors_node(SLHDSA_STATE *state, uint8_t *out_node,
   assert(z <= SLHDSA_MAX_A);
   uint8_t stack[SLHDSA_MAX_A][SLHDSA_MAX_N];
   const uint32_t first_leaf = i << z;
-  uint8_t node[SLHDSA_MAX_N];
 
-  for (uint32_t j = 0; j < (UINT32_C(1) << z); j++) {
-    const uint32_t leaf = first_leaf + j;
-
+  const uint32_t num_leaves = UINT32_C(1) << z;
+  // Leaves are computed four at a time with 4-way Keccak when there are at
+  // least four.
+  const uint32_t batch = num_leaves >= 4 ? 4 : 1;
+  uint8_t leaves[4][SLHDSA_MAX_N];
+  for (uint32_t j = 0; j < num_leaves; j += batch) {
     // Algorithm 15, lines 2-5: a leaf is F applied to a FORS secret value,
     // which is overwritten in place.
-    slh_dsa_fors_sk_gen(state, node, adrs, leaf);
-    slh_dsa_adrs_set_tree_height(adrs, 0);
-    slh_dsa_adrs_set_tree_index(adrs, leaf);
-    slh_dsa_f(state, node, adrs, node);
-
-    // Algorithm 15, lines 7-11.
-    uint32_t height = 0;
-    while ((j >> height) & 1) {
-      slh_dsa_adrs_set_tree_height(adrs, height + 1);
-      slh_dsa_adrs_set_tree_index(adrs, leaf >> (height + 1));
-      slh_dsa_h(state, node, adrs, stack[height], node);
-      height++;
+    if (batch == 4) {
+      slh_dsa_fors_leaves_x4(state, leaves, adrs, first_leaf + j);
+    } else {
+      const uint32_t leaf = first_leaf + j;
+      slh_dsa_fors_sk_gen(state, leaves[0], adrs, leaf);
+      slh_dsa_adrs_set_tree_height(adrs, 0);
+      slh_dsa_adrs_set_tree_index(adrs, leaf);
+      slh_dsa_f(state, leaves[0], adrs, leaves[0]);
     }
 
-    if (height == z) {
-      OPENSSL_memcpy(out_node, node, n);
-    } else {
-      OPENSSL_memcpy(stack[height], node, n);
+    for (uint32_t b = 0; b < batch; b++) {
+      const uint32_t leaf = first_leaf + j + b;
+      uint8_t *node = leaves[b];
+
+      // Algorithm 15, lines 7-11.
+      uint32_t height = 0;
+      while (((j + b) >> height) & 1) {
+        slh_dsa_adrs_set_tree_height(adrs, height + 1);
+        slh_dsa_adrs_set_tree_index(adrs, leaf >> (height + 1));
+        slh_dsa_h(state, node, adrs, stack[height], node);
+        height++;
+      }
+
+      if (height == z) {
+        OPENSSL_memcpy(out_node, node, n);
+      } else {
+        OPENSSL_memcpy(stack[height], node, n);
+      }
     }
   }
   OPENSSL_cleanse(stack, z * sizeof(stack[0]));
-  OPENSSL_cleanse(node, sizeof(node));
+  OPENSSL_cleanse(leaves, sizeof(leaves));
 }
 
 // FIPS 205, Algorithm 16: fors_sign (page 31).
