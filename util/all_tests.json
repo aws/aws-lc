@@ -9,6 +9,20 @@
     "skip_valgrind": true
   },
   {
+    "comment": "SLH-DSA tests that generate keys or sign many times. They would take hours under valgrind and SDE.",
+    "cmd": ["crypto/crypto_test", "--gtest_also_run_disabled_tests", "--gtest_filter=All/DISABLED_SLHDSASlowTest.*"],
+    "shard": true,
+    "skip_sde": true,
+    "skip_valgrind": true
+  },
+  {
+    "comment": "Signs every SLH-DSA ACVP signature generation vector. By default crypto_test signs only two, with SLH-DSA-SHAKE-128s.",
+    "cmd": ["crypto/crypto_test", "--gtest_also_run_disabled_tests", "--gtest_filter=All/SLHDSATest.DISABLED_ACVPSigGenAll/*"],
+    "shard": true,
+    "skip_sde": true,
+    "skip_valgrind": true
+  },
+  {
     "cmd": ["crypto/crypto_test", "--gtest_also_run_disabled_tests", "--gtest_filter=RSATest.DISABLED_BlindingCacheConcurrency"],
     "skip_sde": true,
     "skip_valgrind": true
