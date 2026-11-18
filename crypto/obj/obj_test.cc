@@ -122,6 +122,49 @@ TEST(ObjTest, MLDSANames) {
   }
 }
 
+// SLH-DSA and HashSLH-DSA use the OpenSSL 3.5 names. NID_SLHDSA is the key
+// type, which has no OID.
+TEST(ObjTest, SLHDSANames) {
+  const struct {
+    int nid;
+    const char *short_name;
+    const char *long_name;
+    const char *oid;
+  } kSLHDSA[] = {
+      {NID_SLH_DSA_SHAKE_128s, "id-slh-dsa-shake-128s", "SLH-DSA-SHAKE-128s",
+       "2.16.840.1.101.3.4.3.26"},
+      {NID_SLH_DSA_SHAKE_192s, "id-slh-dsa-shake-192s", "SLH-DSA-SHAKE-192s",
+       "2.16.840.1.101.3.4.3.28"},
+      {NID_SLH_DSA_SHAKE_256s, "id-slh-dsa-shake-256s", "SLH-DSA-SHAKE-256s",
+       "2.16.840.1.101.3.4.3.30"},
+      {NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128,
+       "id-hash-slh-dsa-shake-128s-with-shake128",
+       "SLH-DSA-SHAKE-128s-WITH-SHAKE128", "2.16.840.1.101.3.4.3.41"},
+      {NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256,
+       "id-hash-slh-dsa-shake-192s-with-shake256",
+       "SLH-DSA-SHAKE-192s-WITH-SHAKE256", "2.16.840.1.101.3.4.3.43"},
+      {NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256,
+       "id-hash-slh-dsa-shake-256s-with-shake256",
+       "SLH-DSA-SHAKE-256s-WITH-SHAKE256", "2.16.840.1.101.3.4.3.45"},
+  };
+  for (const auto &t : kSLHDSA) {
+    SCOPED_TRACE(t.long_name);
+    EXPECT_STREQ(t.short_name, OBJ_nid2sn(t.nid));
+    EXPECT_STREQ(t.long_name, OBJ_nid2ln(t.nid));
+    EXPECT_EQ(t.nid, OBJ_txt2nid(t.short_name));
+    EXPECT_EQ(t.nid, OBJ_txt2nid(t.long_name));
+    EXPECT_EQ(t.nid, OBJ_txt2nid(t.oid));
+    char buf[64];
+    ASSERT_GT(OBJ_obj2txt(buf, sizeof(buf), OBJ_nid2obj(t.nid), 0), 0);
+    EXPECT_STREQ(t.long_name, buf);
+    ASSERT_GT(OBJ_obj2txt(buf, sizeof(buf), OBJ_nid2obj(t.nid), 1), 0);
+    EXPECT_STREQ(t.oid, buf);
+  }
+  EXPECT_STREQ("SLHDSA", OBJ_nid2sn(NID_SLHDSA));
+  EXPECT_STREQ("SLH-DSA", OBJ_nid2ln(NID_SLHDSA));
+  EXPECT_EQ(0u, OBJ_length(OBJ_nid2obj(NID_SLHDSA)));
+}
+
 TEST(ObjTest, TestSignatureAlgorithms) {
   int digest_nid, pkey_nid;
   ASSERT_TRUE(OBJ_find_sigid_algs(NID_sha256WithRSAEncryption, &digest_nid,

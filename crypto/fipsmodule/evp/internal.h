@@ -10,6 +10,8 @@
 #include <openssl/hmac.h>
 #include <openssl/evp.h>
 
+#include "../slh_dsa/slh_dsa.h"
+
 #if defined(__cplusplus)
 extern "C" {
 #endif
@@ -84,6 +86,26 @@ struct evp_pkey_asn1_method_st {
   void (*pkey_free)(EVP_PKEY *pkey);
 }; // EVP_PKEY_ASN1_METHOD
 
+// SLHDSA_KEY is the key held by an |EVP_PKEY| of type |EVP_PKEY_SLHDSA|.
+typedef struct slhdsa_key_st {
+  // nid is the SLH-DSA or HashSLH-DSA NID of the key.
+  int nid;
+  const SLHDSA_PARAMS *params;
+  // hash_nid is the HashSLH-DSA pre-hash function, or |NID_undef| for a pure
+  // SLH-DSA key.
+  int hash_nid;
+  uint8_t public_key[SLHDSA_MAX_PUBLIC_KEY_BYTES];
+  uint8_t private_key[SLHDSA_MAX_PRIVATE_KEY_BYTES];
+  int has_private_key;
+} SLHDSA_KEY;
+
+// SLHDSA_KEY_new returns a new key, with no key material, for the SLH-DSA or
+// HashSLH-DSA NID |nid|, or NULL if |nid| is not supported.
+SLHDSA_KEY *SLHDSA_KEY_new(int nid);
+
+// SLHDSA_KEY_free cleanses and frees |key|.
+void SLHDSA_KEY_free(SLHDSA_KEY *key);
+
 struct evp_pkey_st {
   CRYPTO_refcount_t references;
 
@@ -99,6 +121,7 @@ struct evp_pkey_st {
     EC_KEY *ec;
     KEM_KEY *kem_key;
     PQDSA_KEY *pqdsa_key;
+    SLHDSA_KEY *slhdsa_key;
   } pkey;
 
   // ameth contains a pointer to a method table that contains many ASN.1
@@ -335,9 +358,9 @@ typedef struct {
 void evp_pkey_set_cb_translate(BN_GENCB *cb, EVP_PKEY_CTX *ctx);
 
 #define ED25519_PUBLIC_KEY_OFFSET 32
-#define FIPS_EVP_PKEY_METHODS 9
+#define FIPS_EVP_PKEY_METHODS 10
 #define NON_FIPS_EVP_PKEY_METHODS 3
-#define ASN1_EVP_PKEY_METHODS 11
+#define ASN1_EVP_PKEY_METHODS 12
 
 struct fips_evp_pkey_methods {
   const EVP_PKEY_METHOD * methods[FIPS_EVP_PKEY_METHODS];
@@ -351,6 +374,7 @@ const EVP_PKEY_METHOD *EVP_PKEY_hmac_pkey_meth(void);
 const EVP_PKEY_METHOD *EVP_PKEY_ed25519_pkey_meth(void);
 const EVP_PKEY_METHOD *EVP_PKEY_kem_pkey_meth(void);
 const EVP_PKEY_METHOD *EVP_PKEY_pqdsa_pkey_meth(void);
+const EVP_PKEY_METHOD *EVP_PKEY_slhdsa_pkey_meth(void);
 const EVP_PKEY_METHOD *EVP_PKEY_ed25519ph_pkey_meth(void);
 
 struct evp_pkey_ctx_signature_context_params_st {

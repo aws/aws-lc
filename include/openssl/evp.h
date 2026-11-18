@@ -175,6 +175,7 @@ OPENSSL_EXPORT int EVP_PKEY_CTX_set_dh_paramgen_generator(EVP_PKEY_CTX *ctx, int
 #define EVP_PKEY_HMAC NID_hmac
 #define EVP_PKEY_DH NID_dhKeyAgreement
 #define EVP_PKEY_PQDSA NID_PQDSA
+#define EVP_PKEY_SLHDSA NID_SLHDSA
 #define EVP_PKEY_KEM NID_kem
 
 // EVP_PKEY_set_type sets the type of |pkey| to |type|. It returns one if
@@ -572,7 +573,9 @@ OPENSSL_EXPORT int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx);
 // the digest mu is the SHAKE256 hash of the associated public key concatenated
 // with a zero byte to indicate pure-mode, the context string length, the
 // contents of the context string, and the input message in this order e.g.
-// mu = SHAKE256(SHAKE256(pk) || 0 || |ctx| || ctx || M).
+// mu = SHAKE256(SHAKE256(pk) || 0 || |ctx| || ctx || M). For SLH-DSA, only
+// HashSLH-DSA keys support this function, and |digest| is the output of the
+// key's pre-hash function; see the SLH-DSA section below.
 //
 //
 // WARNING: |digest| must be the output of some hash function on the data to be
@@ -601,7 +604,8 @@ OPENSSL_EXPORT int EVP_PKEY_verify_init(EVP_PKEY_CTX *ctx);
 // the digest mu is the SHAKE256 hash of the associated public key concatenated
 // with a zero byte to indicate pure-mode, the context string length, the
 // contents of the context string, and the input message in this order e.g.
-// mu = SHAKE256(SHAKE256(pk) || 0 || |ctx| || ctx || M).
+// mu = SHAKE256(SHAKE256(pk) || 0 || |ctx| || ctx || M). For SLH-DSA, only
+// HashSLH-DSA keys support this function, as for |EVP_PKEY_sign|.
 //
 // WARNING: |digest| must be the output of some hash function on the data to be
 // verified. Passing unhashed inputs will not result in a secure signature
@@ -707,14 +711,16 @@ OPENSSL_EXPORT int EVP_PKEY_derive_set_peer(EVP_PKEY_CTX *ctx, EVP_PKEY *peer);
 OPENSSL_EXPORT int EVP_PKEY_derive(EVP_PKEY_CTX *ctx, uint8_t *key,
                                    size_t *out_key_len);
 
-// EVP_PKEY_check supports EC, RSA, and KEM keys and validates both the public
-// and private components of a key pair. For EC keys, it verifies that the
+// EVP_PKEY_check supports EC, RSA, KEM and SLH-DSA keys and validates both the
+// public and private components of a key pair. For EC keys, it verifies that the
 // private key component exists and calls EC_KEY_check_key. For RSA keys, it
 // calls RSA_check_key which validates both public and private key
 // relationships. For KEM keys (e.g. ML-KEM), it requires the private key to be
 // present, validates both the public and private keys, and performs a Pairwise
 // Consistency Test (encapsulate then decapsulate) to confirm the keys form a
-// matching pair.
+// matching pair. For SLH-DSA keys, it requires the private key and regenerates
+// PK.root from it (FIPS 205, Section 3.1), which costs about as much as key
+// generation.
 //
 // It returns one on success and zero on error.
 OPENSSL_EXPORT int EVP_PKEY_check(EVP_PKEY_CTX *ctx);
@@ -728,6 +734,8 @@ OPENSSL_EXPORT int EVP_PKEY_check(EVP_PKEY_CTX *ctx);
 // For KEM keys (e.g. ML-KEM), this validates the public key, and if the private
 // key is also present, validates it as well along with a Pairwise Consistency
 // Test. Unlike |EVP_PKEY_check|, the private key is not required.
+// For SLH-DSA keys, any public key of the right length is valid, so this only
+// checks that a key is set.
 //
 // It returns one on success and zero on error.
 OPENSSL_EXPORT int EVP_PKEY_public_check(EVP_PKEY_CTX *ctx);
@@ -840,10 +848,12 @@ OPENSSL_EXPORT int EVP_PKEY_CTX_get_signature_md(EVP_PKEY_CTX *ctx,
 // be copied to an internal buffer allowing for the caller to free it
 // afterwards.
 //
-// EVP_PKEY_ED25519PH and EVP_PKEY_PQDSA are the key types that currently
-// support setting a signature context. For Ed25519ph, the context is used in
-// computing the HashEdDSA signature. For ML-DSA (PQDSA), the context string is
-// used per FIPS 204 sections 5.2-5.3. The maximum context length is 255 bytes.
+// EVP_PKEY_ED25519PH, EVP_PKEY_PQDSA and EVP_PKEY_SLHDSA are the key types
+// that currently support setting a signature context. For Ed25519ph, the
+// context is used in computing the HashEdDSA signature. For ML-DSA (PQDSA), the
+// context string is used per FIPS 204 sections 5.2-5.3. For SLH-DSA, it is
+// used per FIPS 205 section 10.2, by both pure SLH-DSA and HashSLH-DSA. The
+// maximum context length is 255 bytes.
 // Note: for ML-DSA, the context string is only used with
 // |EVP_DigestSign|/|EVP_DigestVerify| (message signing). It is not permitted
 // and will return an error when using |EVP_PKEY_sign|/|EVP_PKEY_verify|
@@ -866,8 +876,8 @@ OPENSSL_EXPORT int EVP_PKEY_CTX_set_signature_context(EVP_PKEY_CTX *ctx,
 // buffer containing the signing context octet string (which may be NULL) and
 // writes the length to |*context_len|.
 //
-// EVP_PKEY_ED25519PH and EVP_PKEY_PQDSA are the key types that currently
-// support retrieving a signature context.
+// EVP_PKEY_ED25519PH, EVP_PKEY_PQDSA and EVP_PKEY_SLHDSA are the key types
+// that currently support retrieving a signature context.
 //
 // It returns one on success or zero on error.
 OPENSSL_EXPORT int EVP_PKEY_CTX_get0_signature_context(EVP_PKEY_CTX *ctx,
@@ -1049,6 +1059,62 @@ OPENSSL_EXPORT EVP_PKEY *EVP_PKEY_pqdsa_new_raw_public_key(int nid, const uint8_
 // corresponding key pair and populate both public and private parts of the PKEY.
 // It returns the pointer to the allocated PKEY on sucess and NULL on error.
 OPENSSL_EXPORT EVP_PKEY *EVP_PKEY_pqdsa_new_raw_private_key(int nid, const uint8_t *in, size_t len);
+
+// SLH-DSA specific functions.
+//
+// SLH-DSA (FIPS 205) keys have type |EVP_PKEY_SLHDSA|. Each key has a NID,
+// which is either one of the pure SLH-DSA parameter sets
+// |NID_SLH_DSA_SHAKE_128s|, |NID_SLH_DSA_SHAKE_192s| or
+// |NID_SLH_DSA_SHAKE_256s|, or one of the HashSLH-DSA algorithms of RFC 9909,
+// |NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128|,
+// |NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256| or
+// |NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256|. As in RFC 9909, Section 8, a key is
+// used only in its own mode. Callers must not import a key's raw bytes under a
+// NID of the other mode.
+//
+// |EVP_DigestSign| and |EVP_DigestVerify| are one-shot. For a pure SLH-DSA key
+// they are pure SLH-DSA (FIPS 205, Algorithms 22 and 24), and the digest passed
+// to |EVP_DigestSignInit| and |EVP_DigestVerifyInit| must be NULL. For a
+// HashSLH-DSA key they are HashSLH-DSA (Algorithms 23 and 25) with the key's
+// pre-hash function, and the digest must be NULL or that function,
+// |EVP_shake128| or |EVP_shake256|.
+//
+// |EVP_PKEY_sign| and |EVP_PKEY_verify| are supported for HashSLH-DSA keys only.
+// They take the digest of the message M with the key's pre-hash function: the
+// 32-byte SHAKE128(M, 256) or the 64-byte SHAKE256(M, 512). These are XOFs, so
+// |EVP_MD_size| does not give these lengths. FIPS 205, Section 10.2 requires
+// the digest to come from an approved hash function or XOF, so in FIPS mode
+// the caller must compute it in a FIPS 140-validated module.
+// |EVP_PKEY_CTX_get_signature_md| returns the key's pre-hash function.
+//
+// All use the signature context string set with
+// |EVP_PKEY_CTX_set1_signature_context_string|, if any. Signing is hedged,
+// using fresh randomness for each signature.
+
+// EVP_PKEY_CTX_slhdsa_set_params sets the NID of keys generated with |ctx|,
+// which must have been created with |EVP_PKEY_CTX_new_id(EVP_PKEY_SLHDSA,
+// NULL)|, to |nid|. It returns one on success and zero on error.
+OPENSSL_EXPORT int EVP_PKEY_CTX_slhdsa_set_params(EVP_PKEY_CTX *ctx, int nid);
+
+// EVP_PKEY_slhdsa_new_raw_public_key returns a new |EVP_PKEY_SLHDSA| public key
+// with NID |nid| from the |len|-byte encoded public key |in|, or
+// NULL on error.
+OPENSSL_EXPORT EVP_PKEY *EVP_PKEY_slhdsa_new_raw_public_key(int nid,
+                                                            const uint8_t *in,
+                                                            size_t len);
+
+// EVP_PKEY_slhdsa_new_raw_private_key returns a new |EVP_PKEY_SLHDSA| private
+// key with NID |nid| from the |len|-byte encoded private key |in|, or NULL on
+// error. The public key is taken from |in|, which contains it, after checking
+// that it matches the rest of the private key. This regenerates PK.root
+// (FIPS 205, Section 3.1), so it costs about as much as key generation.
+OPENSSL_EXPORT EVP_PKEY *EVP_PKEY_slhdsa_new_raw_private_key(int nid,
+                                                             const uint8_t *in,
+                                                             size_t len);
+
+// EVP_PKEY_slhdsa_get_type returns the NID of |pkey|. If |pkey| is not an
+// SLH-DSA key, it returns |NID_undef| and adds an error to the error queue.
+OPENSSL_EXPORT int EVP_PKEY_slhdsa_get_type(const EVP_PKEY *pkey);
 
 // Diffie-Hellman-specific control functions.
 
