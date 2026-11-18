@@ -35,8 +35,9 @@ extern "C" {
 #define SLHDSA_SHAKE_256S_SIGNATURE_BYTES 29792
 #define SLHDSA_SHAKE_256S_SEED_BYTES 96
 
-// SLHDSA_MAX_SIGNATURE_BYTES is the largest signature of any supported
-// parameter set.
+// The largest keys and signature of any supported parameter set.
+#define SLHDSA_MAX_PUBLIC_KEY_BYTES SLHDSA_SHAKE_256S_PUBLIC_KEY_BYTES
+#define SLHDSA_MAX_PRIVATE_KEY_BYTES SLHDSA_SHAKE_256S_PRIVATE_KEY_BYTES
 #define SLHDSA_MAX_SIGNATURE_BYTES SLHDSA_SHAKE_256S_SIGNATURE_BYTES
 
 // SLHDSA_MAX_CONTEXT_BYTES is the maximum length of a context string.
