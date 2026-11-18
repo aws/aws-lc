@@ -1415,3 +1415,26 @@ nist_dsa 17 : MLDSA44 : ML-DSA-44
 nist_dsa 18 : MLDSA65 : ML-DSA-65
 !Cname MLDSA87
 nist_dsa 19 : MLDSA87 : ML-DSA-87
+
+# OIDs for SLH-DSA-SHAKE-128s, SLH-DSA-SHAKE-192s and SLH-DSA-SHAKE-256s
+# according to https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.205.pdf and
+# https://csrc.nist.gov/projects/computer-security-objects-register/algorithm-registration
+# Names match OpenSSL 3.5. SLHDSA identifies the EVP_PKEY_SLHDSA key type and
+# has no OID.
+!Cname SLHDSA
+ : SLHDSA : SLH-DSA
+!Cname SLH_DSA_SHAKE_128s
+nist_dsa 26 : id-slh-dsa-shake-128s : SLH-DSA-SHAKE-128s
+!Cname SLH_DSA_SHAKE_192s
+nist_dsa 28 : id-slh-dsa-shake-192s : SLH-DSA-SHAKE-192s
+!Cname SLH_DSA_SHAKE_256s
+nist_dsa 30 : id-slh-dsa-shake-256s : SLH-DSA-SHAKE-256s
+
+# HashSLH-DSA OIDs from RFC 9909, Section 3. The pre-hash function is SHAKE128
+# for SLH-DSA-SHAKE-128s and SHAKE256 otherwise. Names match OpenSSL 3.5.
+!Cname SLH_DSA_SHAKE_128s_WITH_SHAKE128
+nist_dsa 41 : id-hash-slh-dsa-shake-128s-with-shake128 : SLH-DSA-SHAKE-128s-WITH-SHAKE128
+!Cname SLH_DSA_SHAKE_192s_WITH_SHAKE256
+nist_dsa 43 : id-hash-slh-dsa-shake-192s-with-shake256 : SLH-DSA-SHAKE-192s-WITH-SHAKE256
+!Cname SLH_DSA_SHAKE_256s_WITH_SHAKE256
+nist_dsa 45 : id-hash-slh-dsa-shake-256s-with-shake256 : SLH-DSA-SHAKE-256s-WITH-SHAKE256
