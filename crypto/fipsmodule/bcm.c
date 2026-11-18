@@ -119,6 +119,7 @@
 #include "evp/p_kem.c"
 #include "evp/p_pqdsa.c"
 #include "evp/p_rsa.c"
+#include "evp/p_slhdsa.c"
 #include "hkdf/hkdf.c"
 #include "hmac/hmac.c"
 #include "kdf/kbkdf.c"

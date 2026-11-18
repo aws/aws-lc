@@ -296,6 +296,23 @@ int EVP_PKEY_check(EVP_PKEY_CTX *ctx) {
       }
       return KEM_check_key(kem_key);
     }
+    case EVP_PKEY_SLHDSA: {
+      const SLHDSA_KEY *key = pkey->pkey.slhdsa_key;
+      if (key == NULL) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_NO_KEY_SET);
+        return 0;
+      }
+      if (!key->has_private_key) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_MISSING_PRIVATE_KEY);
+        return 0;
+      }
+      if (!slh_dsa_check_private_key(key->params, key->private_key,
+                                     slh_dsa_private_key_bytes(key->params))) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_PRIVATE_KEY);
+        return 0;
+      }
+      return 1;
+    }
     default:
       OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
     return 0;
@@ -327,6 +344,13 @@ int EVP_PKEY_public_check(EVP_PKEY_CTX *ctx) {
       }
       return KEM_check_key(kem_key);
     }
+    case EVP_PKEY_SLHDSA:
+      // Any 2n-byte string is a valid SLH-DSA public key.
+      if (pkey->pkey.slhdsa_key == NULL) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_NO_KEY_SET);
+        return 0;
+      }
+      return 1;
     default:
       OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
     return 0;

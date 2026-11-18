@@ -1197,6 +1197,7 @@ EVP_PKEY_CTX_set_rsa_pss_keygen_saltlen AWS_LC_1.0 PUBLIC
 EVP_PKEY_CTX_set_rsa_pss_saltlen AWS_LC_1.0 PUBLIC
 EVP_PKEY_CTX_set_signature_context AWS_LC_1.0 PUBLIC
 EVP_PKEY_CTX_set_signature_md AWS_LC_1.0 PUBLIC
+EVP_PKEY_CTX_slhdsa_set_params AWS_LC_1.0 PUBLIC
 EVP_PKEY_asn1_find AWS_LC_1.0 PUBLIC
 EVP_PKEY_asn1_find_str AWS_LC_1.0 PUBLIC
 EVP_PKEY_asn1_get0 AWS_LC_1.0 PUBLIC
@@ -1272,6 +1273,9 @@ EVP_PKEY_set_type_str AWS_LC_1.0 PUBLIC
 EVP_PKEY_sign AWS_LC_1.0 PUBLIC
 EVP_PKEY_sign_init AWS_LC_1.0 PUBLIC
 EVP_PKEY_size AWS_LC_1.0 PUBLIC
+EVP_PKEY_slhdsa_get_type AWS_LC_1.0 PUBLIC
+EVP_PKEY_slhdsa_new_raw_private_key AWS_LC_1.0 PUBLIC
+EVP_PKEY_slhdsa_new_raw_public_key AWS_LC_1.0 PUBLIC
 EVP_PKEY_type AWS_LC_1.0 PUBLIC
 EVP_PKEY_up_ref AWS_LC_1.0 PUBLIC
 EVP_PKEY_verify AWS_LC_1.0 PUBLIC
