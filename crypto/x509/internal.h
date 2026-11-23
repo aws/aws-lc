@@ -449,6 +449,16 @@ int x509V3_add_value_asn1_string(const char *name, const ASN1_STRING *value,
 int x509v3_ext_free_with_method(const X509V3_EXT_METHOD *ext_method,
                                 void *ext_data);
 
+// x509v3_ext_d2i_with_nid behaves like |X509V3_EXT_d2i|, but takes the type of
+// |ext| as |nid| instead of looking it up. |nid| must be the result of calling
+// |OBJ_obj2nid| on |ext|'s type.
+void *x509v3_ext_d2i_with_nid(const X509_EXTENSION *ext, int nid);
+
+// x509_supported_extension_nid returns one if |nid| is a certificate extension
+// type that |X509_verify_cert| supports when critical, and zero otherwise. It
+// implements |X509_supported_extension|.
+int x509_supported_extension_nid(int nid);
+
 // X509V3_NAME_from_section adds attributes to |nm| by interpreting the
 // key/value pairs in |dn_sk|. It returns one on success and zero on error.
 // |chtype|, which should be one of |MBSTRING_*| constants, determines the
