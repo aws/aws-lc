@@ -6,10 +6,10 @@
 
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
-#include <openssl/crypto.h>
 #include <openssl/params.h>
 
 #include <string.h>
+#include <strings.h>
 
 #include "boundary.h"
 #include "boundary/operations/rsa.h"
@@ -247,7 +247,7 @@ static int awslc_prov_rsa_read_pss_params(const AWSLC_PROV_CTX *provctx,
     const char *name = NULL;
 
     if (!OSSL_PARAM_get_utf8_string_ptr(mgf, &name) ||
-        OPENSSL_strcasecmp(name, AWSLC_PROV_RSA_PSS_MGF) != 0) {
+        strcasecmp(name, AWSLC_PROV_RSA_PSS_MGF) != 0) {
       AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER,
                              mgf->key);
       return 0;
