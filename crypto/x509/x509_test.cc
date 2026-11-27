@@ -3002,6 +3002,87 @@ static bssl::UniquePtr<NAME_CONSTRAINTS> MakeNameConstraint(
   return nc;
 }
 
+// An attribute value whose type name canonicalization cannot fold keeps its own
+// tag in the canonical encoding, so the subtree memcmp in nc_dn misses a name
+// that renders inside an excluded subtree. Such a name must fail closed.
+TEST(X509Test, NameConstraintsExcludedUncanonicalizableValue) {
+  static const char kText[] = "Forbidden Zone";
+
+  auto make_cn = [&](int value_type) {
+    bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+    if (!name ||
+        !X509_NAME_add_entry_by_NID(
+            name.get(), NID_commonName, value_type,
+            reinterpret_cast<const unsigned char *>(kText),
+            static_cast<int>(strlen(kText)), -1, 0)) {
+      return bssl::UniquePtr<X509_NAME>();
+    }
+    return name;
+  };
+
+  const struct {
+    const char *name;
+    int value_type;
+  } kFolded[] = {
+      {"UTF8String", V_ASN1_UTF8STRING},
+      {"PrintableString", V_ASN1_PRINTABLESTRING},
+      {"IA5String", V_ASN1_IA5STRING},
+  };
+  // B_ASN1_PRINTABLE admits these, ASN1_MASK_CANON does not fold them. The last
+  // eight are the tags ASN1_tag2bit maps to B_ASN1_UNKNOWN.
+  const struct {
+    const char *name;
+    int value_type;
+  } kUnfolded[] = {
+      {"NumericString", V_ASN1_NUMERICSTRING},
+      {"BIT STRING", V_ASN1_BIT_STRING},
+      {"ENUMERATED", V_ASN1_ENUMERATED},
+      {"ObjectDescriptor", 7},
+      {"EXTERNAL", 8},
+      {"REAL", 9},
+      {"EMBEDDED PDV", 11},
+      {"RELATIVE-OID", 13},
+      {"TIME", 14},
+      {"CHARACTER STRING", 29},
+  };
+
+  auto check = [&](int value_type) {
+    bssl::UniquePtr<NAME_CONSTRAINTS> nc(NAME_CONSTRAINTS_new());
+    bssl::UniquePtr<GENERAL_SUBTREE> subtree(GENERAL_SUBTREE_new());
+    bssl::UniquePtr<X509_NAME> base = make_cn(V_ASN1_UTF8STRING);
+    bssl::UniquePtr<X509_NAME> subject = make_cn(value_type);
+    bssl::UniquePtr<X509> cert(X509_new());
+    if (!nc || !subtree || !base || !subject || !cert) {
+      return -1;
+    }
+    GENERAL_NAME_free(subtree->base);
+    subtree->base = GENERAL_NAME_new();
+    if (subtree->base == nullptr) {
+      return -1;
+    }
+    GENERAL_NAME_set0_value(subtree->base, GEN_DIRNAME, base.release());
+    nc->excludedSubtrees = sk_GENERAL_SUBTREE_new_null();
+    if (nc->excludedSubtrees == nullptr ||
+        !bssl::PushToStack(nc->excludedSubtrees, std::move(subtree)) ||
+        !X509_set_subject_name(cert.get(), subject.get())) {
+      return -1;
+    }
+    return NAME_CONSTRAINTS_check(cert.get(), nc.get());
+  };
+
+  // Control: a folded value matches the excluded subtree already.
+  for (const auto &t : kFolded) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION, check(t.value_type));
+  }
+
+  // An unfoldable value must not slip past the exclusion.
+  for (const auto &t : kUnfolded) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION, check(t.value_type));
+  }
+}
+
 TEST(X509Test, NameConstraints) {
   bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
   ASSERT_TRUE(key);

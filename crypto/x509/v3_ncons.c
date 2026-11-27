@@ -30,7 +30,7 @@ static int print_nc_ipadd(BIO *bp, const ASN1_OCTET_STRING *ip);
 static int nc_match(GENERAL_NAME *gen, NAME_CONSTRAINTS *nc);
 static int nc_match_single(GENERAL_NAME *sub, GENERAL_NAME *gen,
                            int excluding);
-static int nc_dn(X509_NAME *sub, X509_NAME *nm);
+static int nc_dn(X509_NAME *sub, X509_NAME *nm, int excluding);
 static int nc_dns(const ASN1_IA5STRING *sub, const ASN1_IA5STRING *dns,
                   int excluding);
 static int nc_email(const ASN1_IA5STRING *sub, const ASN1_IA5STRING *eml,
@@ -478,7 +478,8 @@ static int nc_match_single(GENERAL_NAME *gen, GENERAL_NAME *base,
                            int excluding) {
   switch (base->type) {
     case GEN_DIRNAME:
-      return nc_dn(gen->d.directoryName, base->d.directoryName);
+      return nc_dn(gen->d.directoryName, base->d.directoryName,
+                   excluding);
 
     case GEN_DNS:
       return nc_dns(gen->d.dNSName, base->d.dNSName, excluding);
@@ -502,7 +503,30 @@ static int nc_match_single(GENERAL_NAME *gen, GENERAL_NAME *base,
 // X509_NAME makes this comparison easy. It is matched if the subtree is a
 // subset of the name.
 
-static int nc_dn(X509_NAME *nm, X509_NAME *base) {
+// x509_name_is_fully_canonicalized returns one if every attribute value in
+// |nm| has a type |asn1_string_canon| folds, and zero otherwise. A value of any
+// other type keeps its own tag in the canonical encoding, so it compares
+// unequal to a display-identical value of a folded type.
+static int x509_name_is_fully_canonicalized(const X509_NAME *nm) {
+  for (size_t i = 0; i < sk_X509_NAME_ENTRY_num(nm->entries); i++) {
+    const X509_NAME_ENTRY *entry = sk_X509_NAME_ENTRY_value(nm->entries, i);
+    if (!(ASN1_tag2bit(entry->value->type) & ASN1_MASK_CANON)) {
+      return 0;
+    }
+  }
+  return 1;
+}
+
+static int nc_dn(X509_NAME *nm, X509_NAME *base, int excluding) {
+  // An excluded subtree must fail closed. Attribute values are an ANY DEFINED
+  // BY type, so a name may legitimately carry a value this comparison cannot
+  // fold, and the subtree match below would then miss a name that renders
+  // inside the excluded subtree. Treat that as a violation instead of a
+  // non-match. Permitted subtrees already fail closed on a non-match.
+  if (excluding && !x509_name_is_fully_canonicalized(nm)) {
+    return X509_V_ERR_EXCLUDED_VIOLATION;
+  }
+
   // Ensure canonical encodings are up to date.
   if (nm->modified && i2d_X509_NAME(nm, NULL) < 0) {
     return X509_V_ERR_OUT_OF_MEM;

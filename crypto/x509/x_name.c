@@ -358,13 +358,6 @@ err:
   return ret;
 }
 
-// Bitmap of all the types of string that will be canonicalized.
-
-#define ASN1_MASK_CANON                                            \
-  (B_ASN1_UTF8STRING | B_ASN1_BMPSTRING | B_ASN1_UNIVERSALSTRING | \
-   B_ASN1_PRINTABLESTRING | B_ASN1_T61STRING | B_ASN1_IA5STRING |  \
-   B_ASN1_VISIBLESTRING)
-
 static int asn1_string_canon(ASN1_STRING *out, ASN1_STRING *in) {
   unsigned char *to, *from;
   int len, i;
