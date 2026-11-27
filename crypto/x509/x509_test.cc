@@ -3083,6 +3083,99 @@ TEST(X509Test, NameConstraintsExcludedUncanonicalizableValue) {
   }
 }
 
+// End-to-end form of the above: a signed chain whose leaf subject carries the
+// excluded name under an unfoldable value type must not verify.
+TEST(X509Test, NameConstraintsExcludedUnfoldableValueChain) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+
+  static const char kText[] = "Forbidden Zone";
+
+  auto make_cn = [&](int value_type) {
+    bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+    if (!name ||
+        !X509_NAME_add_entry_by_NID(
+            name.get(), NID_commonName, value_type,
+            reinterpret_cast<const unsigned char *>(kText),
+            static_cast<int>(strlen(kText)), -1, 0)) {
+      return bssl::UniquePtr<X509_NAME>();
+    }
+    return name;
+  };
+
+  // excludedSubtrees { dirName: CN=kText as UTF8String }
+  auto make_excluded_dirname = [&]() {
+    bssl::UniquePtr<NAME_CONSTRAINTS> nc(NAME_CONSTRAINTS_new());
+    bssl::UniquePtr<GENERAL_SUBTREE> subtree(GENERAL_SUBTREE_new());
+    bssl::UniquePtr<X509_NAME> base = make_cn(V_ASN1_UTF8STRING);
+    if (!nc || !subtree || !base) {
+      return bssl::UniquePtr<NAME_CONSTRAINTS>();
+    }
+    GENERAL_NAME_free(subtree->base);
+    subtree->base = GENERAL_NAME_new();
+    if (subtree->base == nullptr) {
+      return bssl::UniquePtr<NAME_CONSTRAINTS>();
+    }
+    GENERAL_NAME_set0_value(subtree->base, GEN_DIRNAME, base.release());
+    nc->excludedSubtrees = sk_GENERAL_SUBTREE_new_null();
+    if (nc->excludedSubtrees == nullptr ||
+        !bssl::PushToStack(nc->excludedSubtrees, std::move(subtree))) {
+      return bssl::UniquePtr<NAME_CONSTRAINTS>();
+    }
+    return nc;
+  };
+
+  const struct {
+    const char *name;
+    int value_type;
+  } kTypes[] = {
+      // Folded by asn1_string_canon, so already caught. These are the control:
+      // if they ever stop failing closed, the test below proves nothing.
+      {"UTF8String", V_ASN1_UTF8STRING},
+      {"PrintableString", V_ASN1_PRINTABLESTRING},
+      {"IA5String", V_ASN1_IA5STRING},
+      // Admitted by B_ASN1_PRINTABLE, not folded by ASN1_MASK_CANON.
+      {"NumericString", V_ASN1_NUMERICSTRING},
+      {"BIT STRING", V_ASN1_BIT_STRING},
+      {"ENUMERATED", V_ASN1_ENUMERATED},
+      {"ObjectDescriptor", 7},
+      {"EXTERNAL", 8},
+      {"REAL", 9},
+      {"EMBEDDED PDV", 11},
+      {"RELATIVE-OID", 13},
+      {"TIME", 14},
+      {"CHARACTER STRING", 29},
+  };
+
+  for (const auto &t : kTypes) {
+    SCOPED_TRACE(t.name);
+
+    bssl::UniquePtr<NAME_CONSTRAINTS> nc = make_excluded_dirname();
+    ASSERT_TRUE(nc);
+    bssl::UniquePtr<X509> root =
+        MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+    ASSERT_TRUE(root);
+    ASSERT_TRUE(X509_add1_ext_i2d(root.get(), NID_name_constraints, nc.get(),
+                                  /*crit=*/1, /*flags=*/0));
+    ASSERT_TRUE(X509_sign(root.get(), key.get(), EVP_sha256()));
+
+    // The leaf's own subject is the excluded name, encoded with t.value_type.
+    // X509_NAME_oneline renders every one of these identically.
+    bssl::UniquePtr<X509> leaf =
+        MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+    ASSERT_TRUE(leaf);
+    bssl::UniquePtr<X509_NAME> subject = make_cn(t.value_type);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(X509_set_subject_name(leaf.get(), subject.get()));
+    ASSERT_TRUE(X509_sign(leaf.get(), key.get(), EVP_sha256()));
+
+    int got = Verify(leaf.get(), {root.get()}, /*intermediates=*/{},
+                     /*crls=*/{}, /*flags=*/0);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION, got)
+        << "got \"" << X509_verify_cert_error_string(got) << "\"";
+  }
+}
+
 TEST(X509Test, NameConstraints) {
   bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
   ASSERT_TRUE(key);
