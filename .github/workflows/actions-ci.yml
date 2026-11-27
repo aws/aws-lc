@@ -480,7 +480,7 @@ jobs:
           - 'arm64'
         version:
           - '14.2'
-          - '15.0'
+          - '15.1'
     steps:
       - uses: actions/checkout@v4
         with:
