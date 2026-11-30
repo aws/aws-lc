@@ -218,7 +218,7 @@ jobs:
             image: ubuntu:22.04
             compiler: gcc-12
             allow_failure: false
-            run: ./tests/ci/integration/run_librelp_integration.sh v1.13
+            run: ./tests/ci/integration/run_librelp_integration.sh v1.15.0
           # librelp (tracking upstream main - informational, allowed to fail)
           - name: librelp-main
             arch: x86_64
