@@ -82,6 +82,10 @@ independent option (`-DENABLE_SYMBOL_VERSIONING`), so versioned symbols can be a
 without the header relocation and binary renaming. See
 [docs/SymbolVersioning.md](docs/SymbolVersioning.md) for details.
 
+This mode is also supported on Windows when building with MSVC, where it
+produces a layout that can be shipped next to OpenSSL. See
+[BUILDING.md](BUILDING.md#distribution-packaging-mode) for the differences.
+
 ## Platform Support
 
 AWS-LC correctness is tested on a variety of *platforms* (i.e., OS/CPU combinations).

@@ -92,9 +92,17 @@ if(ENABLE_DIST_PKG_OPENSSL_SHIM AND NOT ENABLE_DIST_PKG)
   message(FATAL_ERROR "ENABLE_DIST_PKG_OPENSSL_SHIM requires ENABLE_DIST_PKG to be enabled and will be ignored.")
 endif()
 
+# The platform check below needs MSVC, which is only defined once the C
+# compiler is known.
+enable_language(C)
+
 if(ENABLE_DIST_PKG)
-  if(NOT UNIX OR APPLE)
-    message(FATAL_ERROR "ENABLE_DIST_PKG is not supported on macOS or Windows and will be ignored.")
+  if(APPLE OR NOT (UNIX OR MSVC))
+    message(FATAL_ERROR "ENABLE_DIST_PKG is only supported on Linux and BSD, and on Windows when building with MSVC.")
+  elseif(WIN32 AND ENABLE_DIST_PKG_OPENSSL_SHIM)
+    # The shim is made of symlinks and pkg-config modules that assume ELF
+    # library names (libcrypto.so), none of which is usable on Windows.
+    message(FATAL_ERROR "ENABLE_DIST_PKG_OPENSSL_SHIM is not supported on Windows.")
   else()
     set(SET_LIB_SONAME 1)
     set(COHABITANT_HEADERS 1)
@@ -126,8 +134,6 @@ if(SET_LIB_SONAME)
   set(CRYPTO_LIB_NAME "${CRYPTO_LIB_NAME}-${SOFTWARE_NAME}")
   set(SSL_LIB_NAME "${SSL_LIB_NAME}-${SOFTWARE_NAME}")
 endif()
-
-enable_language(C)
 
 # ELF symbol versioning for shared libraries. Deliberately independent of the
 # rest of distribution packaging: versioned symbols can be adopted without
@@ -258,6 +264,25 @@ if(COHABITANT_BINARIES)
 else()
   set(AWSLC_BIN_PREFIX "")
 endif()
+
+# Installs the PDB that the MSVC linker writes for |target| in RelWithDebInfo
+# builds. Distribution packaging installs it next to the binary it describes.
+# Otherwise only FIPS builds install PDBs, and they go in the library directory.
+function(install_target_pdb target)
+  if(NOT MSVC OR NOT CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo")
+    return()
+  endif()
+  # A static library is not linked, so it has no linker PDB.
+  get_target_property(target_type ${target} TYPE)
+  if(target_type STREQUAL "STATIC_LIBRARY")
+    return()
+  endif()
+  if(ENABLE_DIST_PKG)
+    install(FILES $<TARGET_PDB_FILE:${target}> DESTINATION ${CMAKE_INSTALL_BINDIR})
+  elseif(FIPS)
+    install(FILES $<TARGET_PDB_FILE:${target}> DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  endif()
+endfunction()
 
 function(target_add_awslc_include_paths)
   set(options EXCLUDE_PREFIX_HEADERS)

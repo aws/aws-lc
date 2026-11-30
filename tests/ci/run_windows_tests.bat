@@ -72,6 +72,10 @@ call :build_and_test Release "-DBUILD_SHARED_LIBS=1" || goto error
 @rem Reuse the build tree from the preceding shared build to verify that
 @rem `cmake --install` places DLLs in bin/ and import libraries in lib/.
 call :verify_install || goto error
+@rem Distribution packaging mode installs a layout that can sit next to OpenSSL.
+@rem It is built as RelWithDebInfo so that the PDB install rules are covered too.
+call :build RelWithDebInfo "-DBUILD_SHARED_LIBS=1 -DENABLE_DIST_PKG=1 -DBUILD_TESTING=OFF" || goto error
+call :verify_dist_pkg_install || goto error
 call :fips_build_and_test Release "-DBUILD_SHARED_LIBS=1 -DFIPS=1" || goto error
 if /i not "%ARCH_OPTION%" == "arm64" (
     @rem For FIPS on Windows/x86-64 we also have a RelWithDebInfo build to generate debug symbols.
@@ -209,4 +213,63 @@ if not exist "%INSTALL_DIR%\lib\ssl.lib" (
     goto error
 )
 @echo  LOG: %date%-%time% install verification passed
+exit /b 0
+
+@rem Runs `cmake --install` against the already-configured %BUILD_DIR% and
+@rem verifies the distribution packaging layout: -awslc library names, headers
+@rem under include\aws-lc, aws-lc- prefixed tools, PDBs beside their binaries,
+@rem and nothing under the names OpenSSL uses.
+@rem Assumes the caller has already done a RelWithDebInfo BUILD_SHARED_LIBS=1
+@rem ENABLE_DIST_PKG=1 build.
+:verify_dist_pkg_install
+@echo on
+set INSTALL_DIR=%TEMP%\awslc_dist_pkg_install
+rmdir /s /q "%INSTALL_DIR%" 2>nul
+
+@echo  LOG: %date%-%time% running cmake install into %INSTALL_DIR%
+cmake --install "%BUILD_DIR%" --prefix "%INSTALL_DIR%" || goto error
+
+@echo  LOG: %date%-%time% verifying distribution packaging install layout
+dir "%INSTALL_DIR%\bin\"
+dir "%INSTALL_DIR%\lib\"
+for %%f in (
+    bin\crypto-awslc.dll
+    bin\crypto-awslc.pdb
+    bin\ssl-awslc.dll
+    bin\ssl-awslc.pdb
+    bin\aws-lc-bssl.exe
+    bin\aws-lc-bssl.pdb
+    bin\aws-lc-openssl.exe
+    bin\aws-lc-openssl.pdb
+    lib\crypto-awslc.lib
+    lib\ssl-awslc.lib
+    lib\pkgconfig\libcrypto-awslc.pc
+    lib\pkgconfig\libssl-awslc.pc
+    include\aws-lc\openssl\ssl.h
+) do (
+    if not exist "%INSTALL_DIR%\%%f" (
+        echo ERROR: %%f not found in %INSTALL_DIR%
+        goto error
+    )
+)
+for %%f in (
+    bin\crypto.dll
+    bin\ssl.dll
+    bin\bssl.exe
+    bin\openssl.exe
+    lib\crypto.lib
+    lib\ssl.lib
+    lib\pkgconfig\libcrypto.pc
+    lib\pkgconfig\libssl.pc
+    lib\pkgconfig\openssl.pc
+    include\openssl
+) do (
+    if exist "%INSTALL_DIR%\%%f" (
+        echo ERROR: %%f must not be installed in distribution packaging mode
+        goto error
+    )
+)
+@rem Smoke test: the installed tool has to load the renamed DLLs.
+"%INSTALL_DIR%\bin\aws-lc-openssl.exe" version || goto error
+@echo  LOG: %date%-%time% distribution packaging install verification passed
 exit /b 0
