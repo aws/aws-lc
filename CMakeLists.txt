@@ -268,8 +268,9 @@ endif()
 # Installs the PDB that the MSVC linker writes for |target| in RelWithDebInfo
 # builds. Distribution packaging installs it next to the binary it describes.
 # Otherwise only FIPS builds install PDBs, and they go in the library directory.
+# CONFIGURATIONS handles both single- and multi-config generators.
 function(install_target_pdb target)
-  if(NOT MSVC OR NOT CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo")
+  if(NOT MSVC)
     return()
   endif()
   # A static library is not linked, so it has no linker PDB.
@@ -278,9 +279,13 @@ function(install_target_pdb target)
     return()
   endif()
   if(ENABLE_DIST_PKG)
-    install(FILES $<TARGET_PDB_FILE:${target}> DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES $<TARGET_PDB_FILE:${target}>
+            DESTINATION ${CMAKE_INSTALL_BINDIR}
+            CONFIGURATIONS RelWithDebInfo)
   elseif(FIPS)
-    install(FILES $<TARGET_PDB_FILE:${target}> DESTINATION ${CMAKE_INSTALL_LIBDIR})
+    install(FILES $<TARGET_PDB_FILE:${target}>
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            CONFIGURATIONS RelWithDebInfo)
   endif()
 endfunction()
 

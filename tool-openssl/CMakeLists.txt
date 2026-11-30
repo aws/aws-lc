@@ -70,8 +70,16 @@ install(TARGETS openssl
         BUNDLE DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
+configure_file(
+  ${CMAKE_CURRENT_SOURCE_DIR}/c_rehash.sh.in
+  ${CMAKE_CURRENT_BINARY_DIR}/c_rehash.sh
+  @ONLY
+)
+
+# configure_file only gained FILE_PERMISSIONS in CMake 3.20, so copy the result
+# to make the build-tree script executable regardless of the source mode.
 file(INSTALL
-    ${CMAKE_CURRENT_SOURCE_DIR}/c_rehash.sh
+    ${CMAKE_CURRENT_BINARY_DIR}/c_rehash.sh
     DESTINATION
     ${CMAKE_CURRENT_BINARY_DIR}
     NO_SOURCE_PERMISSIONS
@@ -90,7 +98,7 @@ if(COHABITANT_BINARIES)
 endif()
 
 install(
-  PROGRAMS ${CMAKE_CURRENT_SOURCE_DIR}/c_rehash.sh
+  PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/c_rehash
   RENAME ${C_REHASH_INSTALL_NAME}
   DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
