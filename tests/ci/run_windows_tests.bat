@@ -72,10 +72,8 @@ call :build_and_test Release "-DBUILD_SHARED_LIBS=1" || goto error
 @rem Reuse the build tree from the preceding shared build to verify that
 @rem `cmake --install` places DLLs in bin/ and import libraries in lib/.
 call :verify_install || goto error
-@rem Distribution packaging mode installs a layout that can sit next to OpenSSL.
-@rem It is built as RelWithDebInfo so that the PDB install rules are covered too.
-call :build RelWithDebInfo "-DBUILD_SHARED_LIBS=1 -DENABLE_DIST_PKG=1 -DBUILD_TESTING=OFF" || goto error
-call :verify_dist_pkg_install || goto error
+call :build_and_verify_dist_pkg
+if errorlevel 1 goto error
 call :fips_build_and_test Release "-DBUILD_SHARED_LIBS=1 -DFIPS=1" || goto error
 if /i not "%ARCH_OPTION%" == "arm64" (
     @rem For FIPS on Windows/x86-64 we also have a RelWithDebInfo build to generate debug symbols.
@@ -215,32 +213,41 @@ if not exist "%INSTALL_DIR%\lib\ssl.lib" (
 @echo  LOG: %date%-%time% install verification passed
 exit /b 0
 
-@rem Runs `cmake --install` against the already-configured %BUILD_DIR% and
-@rem verifies the distribution packaging layout: -awslc library names, headers
-@rem under include\aws-lc, aws-lc- prefixed tools, PDBs beside their binaries,
-@rem and nothing under the names OpenSSL uses.
-@rem Assumes the caller has already done a RelWithDebInfo BUILD_SHARED_LIBS=1
-@rem ENABLE_DIST_PKG=1 build.
+@rem Exercise the configuration-specific PDB install rules using one build tree.
+:build_and_verify_dist_pkg
+@echo on
+cd /d "%SRC_ROOT%" || goto error
+if exist "%BUILD_DIR%\" (
+    rmdir /s /q "%BUILD_DIR%" || goto error
+)
+cmake -S "%SRC_ROOT%" -B "%BUILD_DIR%" -G "Ninja Multi-Config" -DCMAKE_CONFIGURATION_TYPES="RelWithDebInfo;Release" -DBUILD_SHARED_LIBS=1 -DENABLE_DIST_PKG=1 -DBUILD_TESTING=OFF || goto error
+for %%c in (RelWithDebInfo Release) do (
+    cmake --build "%BUILD_DIR%" --config %%c || goto error
+    call :verify_dist_pkg_install %%c
+    if errorlevel 1 goto error
+)
+exit /b 0
+
+@rem %1 is the configuration to install and verify. The layout must coexist
+@rem with OpenSSL, with PDBs beside their binaries only for RelWithDebInfo.
 :verify_dist_pkg_install
 @echo on
-set INSTALL_DIR=%TEMP%\awslc_dist_pkg_install
-rmdir /s /q "%INSTALL_DIR%" 2>nul
+set "INSTALL_DIR=%TEMP%\awslc_dist_pkg_install_%~1"
+if exist "%INSTALL_DIR%\" (
+    rmdir /s /q "%INSTALL_DIR%" || goto error
+)
 
-@echo  LOG: %date%-%time% running cmake install into %INSTALL_DIR%
-cmake --install "%BUILD_DIR%" --prefix "%INSTALL_DIR%" || goto error
+@echo  LOG: %date%-%time% running cmake install of %~1 into "%INSTALL_DIR%"
+cmake --install "%BUILD_DIR%" --config "%~1" --prefix "%INSTALL_DIR%" || goto error
 
 @echo  LOG: %date%-%time% verifying distribution packaging install layout
 dir "%INSTALL_DIR%\bin\"
 dir "%INSTALL_DIR%\lib\"
 for %%f in (
     bin\crypto-awslc.dll
-    bin\crypto-awslc.pdb
     bin\ssl-awslc.dll
-    bin\ssl-awslc.pdb
     bin\aws-lc-bssl.exe
-    bin\aws-lc-bssl.pdb
     bin\aws-lc-openssl.exe
-    bin\aws-lc-openssl.pdb
     lib\crypto-awslc.lib
     lib\ssl-awslc.lib
     lib\pkgconfig\libcrypto-awslc.pc
@@ -248,7 +255,7 @@ for %%f in (
     include\aws-lc\openssl\ssl.h
 ) do (
     if not exist "%INSTALL_DIR%\%%f" (
-        echo ERROR: %%f not found in %INSTALL_DIR%
+        echo ERROR: %%f not found in "%INSTALL_DIR%"
         goto error
     )
 )
@@ -266,6 +273,19 @@ for %%f in (
 ) do (
     if exist "%INSTALL_DIR%\%%f" (
         echo ERROR: %%f must not be installed in distribution packaging mode
+        goto error
+    )
+)
+if /i "%~1"=="RelWithDebInfo" (
+    for %%f in (crypto-awslc ssl-awslc aws-lc-bssl aws-lc-openssl) do (
+        if not exist "%INSTALL_DIR%\bin\%%f.pdb" (
+            echo ERROR: bin\%%f.pdb not found in "%INSTALL_DIR%"
+            goto error
+        )
+    )
+) else (
+    dir /s /b /a-d "%INSTALL_DIR%\*.pdb" 2>nul && (
+        echo ERROR: PDBs must not be installed for %~1
         goto error
     )
 )

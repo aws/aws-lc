@@ -73,7 +73,7 @@ install(TARGETS openssl
 configure_file(
   ${CMAKE_CURRENT_SOURCE_DIR}/c_rehash.sh.in
   ${CMAKE_CURRENT_BINARY_DIR}/c_rehash.sh
-  @ONLY
+  @ONLY NEWLINE_STYLE LF
 )
 
 # configure_file only gained FILE_PERMISSIONS in CMake 3.20, so copy the result

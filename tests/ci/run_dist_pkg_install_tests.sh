@@ -225,9 +225,9 @@ function test_installed_c_rehash() {
     LIB_DIR=$(get_lib_dir "${INSTALL_DIR}")
 
     local OUTPUT
-    OUTPUT=$(run_with_library_path "${INSTALL_DIR}/${LIB_DIR}" \
-        "${INSTALL_DIR}/bin/aws-lc-c_rehash" -help 2>&1 || true)
-    if [[ "${OUTPUT}" != *"Usage: openssl rehash"* ]]; then
+    if ! OUTPUT=$(run_with_library_path "${INSTALL_DIR}/${LIB_DIR}" \
+        "${INSTALL_DIR}/bin/aws-lc-c_rehash" -help 2>&1) ||
+        [[ "${OUTPUT}" != *"Usage: openssl rehash"* ]]; then
         echo "${OUTPUT}"
         fail "aws-lc-c_rehash failed for ${INSTALL_NAME}"
     fi
