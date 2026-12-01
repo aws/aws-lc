@@ -530,13 +530,14 @@ static int dtls_read_buffer_next_packet(SSL *ssl) {
   return 1;
 }
 
-// bio_reports_eof returns whether |bio| reports EOF through |BIO_CTRL_EOF|. A
-// BIO with no ctrl hook cannot report EOF. It is not queried, because
-// |BIO_ctrl| would fail and queue an error which |SSL_get_error| would then
-// mistake for a TLS failure.
+// bio_reports_eof returns whether |bio| reports EOF through |BIO_CTRL_EOF|.
+// The query can fail and queue an error, e.g. on a BIO with no ctrl hook or a
+// filter which forwards |BIO_CTRL_EOF| to one. |SSL_get_error| would mistake
+// that error for a TLS failure, so the query runs with errors suppressed, and a
+// BIO which cannot answer does not report EOF.
 static bool bio_reports_eof(BIO *bio) {
-  return bio->method != nullptr && bio->method->ctrl != nullptr &&
-         BIO_eof(bio) > 0;
+  ScopedErrorSuppression suppress;
+  return suppress && BIO_eof(bio) > 0;
 }
 
 static int tls_read_buffer_extend_to(SSL *ssl, size_t len) {

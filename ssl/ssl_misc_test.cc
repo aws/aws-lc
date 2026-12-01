@@ -6,9 +6,6 @@
 #include <tuple>
 
 #if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
 #include <sys/socket.h>
 #endif
 
@@ -476,29 +473,6 @@ TEST(SSLTest, QuietShutdown) {
   EXPECT_EQ(SSL_get_error(server.get(), ret), SSL_ERROR_ZERO_RETURN);
 }
 
-#if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
-// ListenOnLoopback sets |*out_listener| to a listening TCP socket and
-// |*out_hostname| to its address, in the form used by connect BIOs.
-static void ListenOnLoopback(ScopedFD *out_listener,
-                             std::string *out_hostname) {
-  ScopedFD listener(socket(AF_INET, SOCK_STREAM, 0));
-  ASSERT_TRUE(listener.is_valid());
-  sockaddr_in addr = {};
-  addr.sin_family = AF_INET;
-  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  ASSERT_EQ(
-      bind(listener.get(), reinterpret_cast<sockaddr *>(&addr), sizeof(addr)),
-      0);
-  ASSERT_EQ(listen(listener.get(), 1), 0);
-  socklen_t addr_len = sizeof(addr);
-  ASSERT_EQ(getsockname(listener.get(), reinterpret_cast<sockaddr *>(&addr),
-                        &addr_len),
-            0);
-  *out_hostname = "127.0.0.1:" + std::to_string(ntohs(addr.sin_port));
-  *out_listener = std::move(listener);
-}
-#endif
-
 class SSLUnexpectedEOFTest
     : public testing::TestWithParam<std::tuple<int, bool>> {
  protected:
@@ -602,72 +576,6 @@ class SSLUnexpectedEOFTest
     }
   }
 
-#if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
-  void CheckTransportEOF(SSL *ssl, bssl::UniquePtr<BIO> bio, ScopedFD peer,
-                         bool ignore_eof) {
-    int fd = BIO_get_fd(bio.get(), nullptr);
-    ASSERT_GE(fd, 0);
-    int flags = fcntl(fd, F_GETFL, 0);
-    ASSERT_GE(flags, 0);
-    ASSERT_EQ(fcntl(fd, F_SETFL, flags | O_NONBLOCK), 0);
-    if (ignore_eof) {
-      SSL_set_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
-    }
-    SSL_set0_rbio(ssl, bio.release());
-
-    // An open but empty socket remains retryable, not EOF.
-    ERR_clear_error();
-    int ret = Read(ssl);
-    ASSERT_EQ(ret, -1);
-    EXPECT_EQ(SSL_get_error(ssl, ret), SSL_ERROR_WANT_READ);
-    EXPECT_EQ(BIO_eof(SSL_get_rbio(ssl)), 0);
-    EXPECT_EQ(ERR_peek_error(), 0u);
-    EXPECT_EQ(SSL_get_shutdown(ssl), 0);
-    EXPECT_EQ(SSL_is_init_finished(ssl), 1);
-
-    peer.reset();
-    pollfd pfd = {fd, POLLIN, 0};
-    ASSERT_EQ(poll(&pfd, 1, 5000), 1);
-    ASSERT_NO_FATAL_FAILURE(CheckEOF(ssl, ignore_eof));
-    EXPECT_EQ(BIO_eof(SSL_get_rbio(ssl)), 1);
-  }
-
-#if defined(AF_UNIX)
-  void CheckSocketEOF(const BIO_METHOD *method) {
-    for (bool ignore_eof : {false, true}) {
-      SCOPED_TRACE(ignore_eof);
-      int fds[2];
-      ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
-      ScopedFD reader(fds[0]), peer(fds[1]);
-      bssl::UniquePtr<BIO> bio(BIO_new(method));
-      ASSERT_TRUE(bio);
-      ASSERT_EQ(BIO_set_fd(bio.get(), reader.get(), BIO_CLOSE), 1);
-      reader.release();  // Ownership transferred to |bio|.
-      ASSERT_NO_FATAL_FAILURE(
-          CheckTransportEOF(ignore_eof ? server_.get() : client_.get(),
-                            std::move(bio), std::move(peer), ignore_eof));
-    }
-  }
-#endif
-
-  void CheckConnectEOF() {
-    for (bool ignore_eof : {false, true}) {
-      SCOPED_TRACE(ignore_eof);
-      ScopedFD listener;
-      std::string hostname;
-      ASSERT_NO_FATAL_FAILURE(ListenOnLoopback(&listener, &hostname));
-      bssl::UniquePtr<BIO> bio(BIO_new_connect(hostname.c_str()));
-      ASSERT_TRUE(bio);
-      ASSERT_EQ(BIO_do_connect(bio.get()), 1);
-      ScopedFD peer(accept(listener.get(), nullptr, nullptr));
-      ASSERT_TRUE(peer.is_valid());
-      ASSERT_NO_FATAL_FAILURE(
-          CheckTransportEOF(ignore_eof ? server_.get() : client_.get(),
-                            std::move(bio), std::move(peer), ignore_eof));
-    }
-  }
-#endif
-
   int retry_flags_ = 0;
   // The method and retry flags must outlive the SSL objects using their BIOs.
   bssl::UniquePtr<BIO_METHOD> bio_method_;
@@ -733,43 +641,71 @@ TEST_P(SSLUnexpectedEOFTest, RetryWriteIsNotEOF) {
   CheckRetry(BIO_FLAGS_WRITE, SSL_ERROR_WANT_WRITE);
 }
 
-TEST_P(SSLUnexpectedEOFTest, ReadBIOWithoutCtrlIsNotEOF) {
-  // A BIO with no ctrl hook cannot report EOF. |BIO_eof| itself fails on it
-  // and queues an error, which must not leak into the result of a read.
-  ASSERT_TRUE(BIO_meth_set_ctrl(bio_method_.get(), nullptr));
-  for (SSL *ssl : {client_.get(), server_.get()}) {
-    SCOPED_TRACE(SSL_is_server(ssl) ? "server" : "client");
-    EXPECT_LT(BIO_eof(SSL_get_rbio(ssl)), 0);
-    for (bool ignore_eof : {false, true}) {
-      SCOPED_TRACE(ignore_eof);
-      if (ignore_eof) {
-        SSL_set_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
-      }
-      for (int attempt = 0; attempt < 2; attempt++) {
-        SCOPED_TRACE(attempt);
-        ERR_clear_error();
-        int ret = Read(ssl);
-        ASSERT_EQ(ret, 0);
-        EXPECT_EQ(SSL_get_error(ssl, ret), SSL_ERROR_SYSCALL);
-        EXPECT_EQ(ERR_peek_error(), 0u);
-        EXPECT_EQ(SSL_get_shutdown(ssl), 0);
-        EXPECT_EQ(SSL_is_init_finished(ssl), 1);
-        EXPECT_EQ(SSL_in_init(ssl), 0);
+TEST_P(SSLUnexpectedEOFTest, FailedEOFQueryIsNotEOF) {
+  // A BIO which cannot answer |BIO_CTRL_EOF| does not report EOF. |BIO_eof|
+  // fails and queues an error on a BIO with no ctrl hook, and likewise on a
+  // filter which forwards |BIO_CTRL_EOF| to one. That error must not leak into
+  // the result of a read.
+  static long (*const kCtrls[])(BIO *, int, long, void *) = {
+      nullptr,
+      [](BIO *, int, long, void *) -> long {
+        OPENSSL_PUT_ERROR(BIO, BIO_R_UNSUPPORTED_METHOD);
+        return -2;
+      },
+  };
+  for (auto ctrl : kCtrls) {
+    SCOPED_TRACE(ctrl == nullptr ? "no ctrl" : "failing ctrl");
+    ASSERT_TRUE(BIO_meth_set_ctrl(bio_method_.get(), ctrl));
+    for (SSL *ssl : {client_.get(), server_.get()}) {
+      SCOPED_TRACE(SSL_is_server(ssl) ? "server" : "client");
+      EXPECT_LT(BIO_eof(SSL_get_rbio(ssl)), 0);
+      for (bool ignore_eof : {false, true}) {
+        SCOPED_TRACE(ignore_eof);
+        if (ignore_eof) {
+          SSL_set_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+        } else {
+          SSL_clear_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+          SCOPED_TRACE(attempt);
+          ERR_clear_error();
+          int ret = Read(ssl);
+          ASSERT_EQ(ret, 0);
+          EXPECT_EQ(SSL_get_error(ssl, ret), SSL_ERROR_SYSCALL);
+          EXPECT_EQ(ERR_peek_error(), 0u);
+          EXPECT_EQ(SSL_get_shutdown(ssl), 0);
+          EXPECT_EQ(SSL_is_init_finished(ssl), 1);
+          EXPECT_EQ(SSL_in_init(ssl), 0);
+        }
       }
     }
   }
 }
 
-#if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
-#if defined(AF_UNIX)
-TEST_P(SSLUnexpectedEOFTest, SocketEOF) { CheckSocketEOF(BIO_s_socket()); }
+#if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS) && defined(AF_UNIX)
+// The BIO tests cover how each socket-based BIO tracks EOF. This checks that
+// libssl consults that state on a real transport.
+TEST_P(SSLUnexpectedEOFTest, SocketEOF) {
+  for (bool ignore_eof : {false, true}) {
+    SCOPED_TRACE(ignore_eof);
+    SSL *ssl = ignore_eof ? server_.get() : client_.get();
+    int fds[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    ScopedFD reader(fds[0]), peer(fds[1]);
+    bssl::UniquePtr<BIO> bio(BIO_new_socket(reader.get(), BIO_CLOSE));
+    ASSERT_TRUE(bio);
+    reader.release();  // Ownership transferred to |bio|.
+    if (ignore_eof) {
+      SSL_set_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+    }
+    SSL_set0_rbio(ssl, bio.release());
+    EXPECT_EQ(BIO_eof(SSL_get_rbio(ssl)), 0);
 
-#if !defined(OPENSSL_NO_POSIX_IO)
-TEST_P(SSLUnexpectedEOFTest, FDEOF) { CheckSocketEOF(BIO_s_fd()); }
-#endif
-#endif
-
-TEST_P(SSLUnexpectedEOFTest, ConnectEOF) { CheckConnectEOF(); }
+    peer.reset();
+    ASSERT_NO_FATAL_FAILURE(CheckEOF(ssl, ignore_eof));
+    EXPECT_EQ(BIO_eof(SSL_get_rbio(ssl)), 1);
+  }
+}
 #endif
 
 TEST_P(SSLUnexpectedEOFTest, QuietShutdownAfterUnexpectedEOF) {

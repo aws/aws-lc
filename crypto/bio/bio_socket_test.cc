@@ -688,7 +688,7 @@ static void TestStreamBIOEOF(const BIO_METHOD *method) {
   Socket fd = BIO_get_fd(bio.get(), nullptr);
   ASSERT_TRUE(SocketSetNonBlocking(fd)) << LastSocketError();
 
-  char byte;
+  char byte = 0;
   EXPECT_EQ(BIO_eof(bio.get()), 0);
   ASSERT_EQ(BIO_read(bio.get(), &byte, 1), -1);
   EXPECT_TRUE(BIO_should_read(bio.get()));
@@ -752,7 +752,7 @@ static void TestStreamBIOEOFReassign(const BIO_METHOD *method) {
           readers[phase].release();  // Ownership transferred to |bio|.
         }
 
-        char byte;
+        char byte = 0;
         if (phase == 0) {
           peer.reset();
           ASSERT_TRUE(WaitForSocket(fd, WaitType::kRead)) << LastSocketError();
