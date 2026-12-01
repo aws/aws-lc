@@ -218,12 +218,15 @@ TEST(VmUbeGenerationTest, DISABLED_VmclockConcurrentTornRead) {
       // Write the two halves separately, leaving a window where the 64-bit
       // value is a torn mix of the previous and next values.
       *lo = (uint32_t)(next & 0xFFFFFFFFULL);
+      for (volatile int spin = 0; spin < 100; spin = spin + 1) {}
       *hi = (uint32_t)(next >> 32);
 
       std::atomic_thread_fence(std::memory_order_release);
       // Leave the write section: make seq_count even.
       abi->seq_count++;
       write_count.fetch_add(1, std::memory_order_relaxed);
+      // Pause so a reader can get a stable seq_count between updates.
+      for (volatile int spin = 0; spin < 100; spin = spin + 1) {}
     }
   });
 
