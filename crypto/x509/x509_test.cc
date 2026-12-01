@@ -3083,6 +3083,73 @@ TEST(X509Test, NameConstraintsExcludedUncanonicalizableValue) {
   }
 }
 
+// The constraint name matters as much as the subject name: an unfoldable value
+// on either side makes the prefix comparison unreliable. And a value past the
+// RDNs the comparison can reach must not reject the name, since
+// x500UniqueIdentifier and x121Address are defined with unfoldable syntaxes.
+TEST(X509Test, NameConstraintsExcludedUnfoldableScope) {
+  static const char kBad[] = "Forbidden Zone";
+  static const char kOk[] = "Allowed Zone";
+  static const uint8_t kBlob[] = {0x01, 0x02, 0x03, 0x04};
+
+  auto cn = [&](const char *text, int tag) {
+    bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+    if (!name || !X509_NAME_add_entry_by_NID(
+                     name.get(), NID_commonName, tag,
+                     reinterpret_cast<const unsigned char *>(text),
+                     static_cast<int>(strlen(text)), -1, 0)) {
+      return bssl::UniquePtr<X509_NAME>();
+    }
+    return name;
+  };
+
+  auto check = [&](bssl::UniquePtr<X509_NAME> subject,
+                   bssl::UniquePtr<X509_NAME> base) {
+    bssl::UniquePtr<NAME_CONSTRAINTS> nc(NAME_CONSTRAINTS_new());
+    bssl::UniquePtr<GENERAL_SUBTREE> subtree(GENERAL_SUBTREE_new());
+    bssl::UniquePtr<X509> cert(X509_new());
+    if (!nc || !subtree || !cert || !subject || !base) {
+      return -999;
+    }
+    GENERAL_NAME_free(subtree->base);
+    subtree->base = GENERAL_NAME_new();
+    if (subtree->base == nullptr) {
+      return -999;
+    }
+    GENERAL_NAME_set0_value(subtree->base, GEN_DIRNAME, base.release());
+    nc->excludedSubtrees = sk_GENERAL_SUBTREE_new_null();
+    if (nc->excludedSubtrees == nullptr ||
+        !bssl::PushToStack(nc->excludedSubtrees, std::move(subtree)) ||
+        !X509_set_subject_name(cert.get(), subject.get())) {
+      return -999;
+    }
+    return NAME_CONSTRAINTS_check(cert.get(), nc.get());
+  };
+
+  // An unfoldable value in the constraint must not let a foldable subject of
+  // the same text through.
+  for (int base_tag : {V_ASN1_NUMERICSTRING, V_ASN1_BIT_STRING,
+                       V_ASN1_ENUMERATED}) {
+    SCOPED_TRACE(base_tag);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              check(cn(kBad, V_ASN1_UTF8STRING), cn(kBad, base_tag)));
+  }
+
+  // A value past the comparable prefix must not reject an unrelated name.
+  // The constraint has one RDN, so only the subject's first RDN can matter.
+  for (int extra_nid : {NID_x500UniqueIdentifier, NID_x121Address}) {
+    SCOPED_TRACE(extra_nid);
+    int extra_tag = extra_nid == NID_x500UniqueIdentifier ? V_ASN1_BIT_STRING
+                                                          : V_ASN1_NUMERICSTRING;
+    bssl::UniquePtr<X509_NAME> subject = cn(kOk, V_ASN1_UTF8STRING);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(X509_NAME_add_entry_by_NID(subject.get(), extra_nid, extra_tag,
+                                           kBlob, sizeof(kBlob), -1, 0));
+    EXPECT_EQ(X509_V_OK,
+              check(std::move(subject), cn(kBad, V_ASN1_UTF8STRING)));
+  }
+}
+
 // End-to-end form of the above: a signed chain whose leaf subject carries the
 // excluded name under an unfoldable value type must not verify.
 TEST(X509Test, NameConstraintsExcludedUnfoldableValueChain) {

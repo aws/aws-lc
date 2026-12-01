@@ -503,13 +503,41 @@ static int nc_match_single(GENERAL_NAME *gen, GENERAL_NAME *base,
 // X509_NAME makes this comparison easy. It is matched if the subtree is a
 // subset of the name.
 
-// x509_name_is_fully_canonicalized returns one if every attribute value in
-// |nm| has a type |asn1_string_canon| folds, and zero otherwise. A value of any
-// other type keeps its own tag in the canonical encoding, so it compares
-// unequal to a display-identical value of a folded type.
-static int x509_name_is_fully_canonicalized(const X509_NAME *nm) {
+// x509_name_rdn_count returns the number of RDNs in |nm|. Entries carry a set
+// index that changes at each RDN boundary.
+static size_t x509_name_rdn_count(const X509_NAME *nm) {
+  size_t count = 0;
+  int set = -1;
   for (size_t i = 0; i < sk_X509_NAME_ENTRY_num(nm->entries); i++) {
     const X509_NAME_ENTRY *entry = sk_X509_NAME_ENTRY_value(nm->entries, i);
+    if (i == 0 || entry->set != set) {
+      set = entry->set;
+      count++;
+    }
+  }
+  return count;
+}
+
+// x509_name_prefix_is_canonicalizable returns one if every attribute value in
+// the first |rdns| RDNs of |nm| has a type |asn1_string_canon| folds. A value
+// of any other type keeps its own tag in the canonical encoding, so it compares
+// unequal to a display-identical value of a folded type. Values in later RDNs
+// are past the bytes a prefix comparison against an |rdns|-RDN constraint can
+// reach, so they cannot affect the result; attributes such as
+// x500UniqueIdentifier and x121Address legitimately carry such types.
+static int x509_name_prefix_is_canonicalizable(const X509_NAME *nm,
+                                               size_t rdns) {
+  size_t rdn = 0;
+  int set = -1;
+  for (size_t i = 0; i < sk_X509_NAME_ENTRY_num(nm->entries); i++) {
+    const X509_NAME_ENTRY *entry = sk_X509_NAME_ENTRY_value(nm->entries, i);
+    if (i > 0 && entry->set != set) {
+      rdn++;
+    }
+    set = entry->set;
+    if (rdn >= rdns) {
+      return 1;
+    }
     if (!(ASN1_tag2bit(entry->value->type) & ASN1_MASK_CANON)) {
       return 0;
     }
@@ -519,12 +547,18 @@ static int x509_name_is_fully_canonicalized(const X509_NAME *nm) {
 
 static int nc_dn(X509_NAME *nm, X509_NAME *base, int excluding) {
   // An excluded subtree must fail closed. Attribute values are an ANY DEFINED
-  // BY type, so a name may legitimately carry a value this comparison cannot
-  // fold, and the subtree match below would then miss a name that renders
-  // inside the excluded subtree. Treat that as a violation instead of a
-  // non-match. Permitted subtrees already fail closed on a non-match.
-  if (excluding && !x509_name_is_fully_canonicalized(nm)) {
-    return X509_V_ERR_EXCLUDED_VIOLATION;
+  // BY type, so either name may legitimately carry a value this comparison
+  // cannot fold, and the subtree match below would then miss a name that
+  // renders inside the excluded subtree. Treat that as a violation instead of
+  // a non-match. Both sides matter: an unfoldable value in the constraint
+  // misses a foldable subject just as the reverse does. Permitted subtrees
+  // already fail closed on a non-match.
+  if (excluding) {
+    size_t base_rdns = x509_name_rdn_count(base);
+    if (!x509_name_prefix_is_canonicalizable(base, base_rdns) ||
+        !x509_name_prefix_is_canonicalizable(nm, base_rdns)) {
+      return X509_V_ERR_EXCLUDED_VIOLATION;
+    }
   }
 
   // Ensure canonical encodings are up to date.
