@@ -1,4 +1,6 @@
 # Suppressions for the TEMPORARY ABI FREEZE jobs.
+
+# Type suppressions
 #
 # These cover structures the public headers declare private, where the size is
 # the whole of the ABI contract: callers may stack-allocate the type but may not
@@ -19,11 +21,34 @@
   name = evp_hpke_key_st
   has_data_member_inserted_between = {0, end}
 
+# Function suppressions
+#
+# These cover functions that libcrypto exports for in-tree callers such as
+# crypto_test, but that no header under include/ declares. abidiff compares
+# exported symbols and cannot tell them from public API, yet a consumer built
+# against the public headers cannot reference one. Before adding an entry,
+# confirm that crypto/libcrypto.txt registered the symbol as PRIVATE, which
+# docs/SymbolVersioning.md allows to be removed.
+#
+# Every entry names a single symbol and sets change_kind, so nothing but the
+# named kind of change is suppressed: deleted-function for a removal,
+# function-subtype-change for a signature change. Without change_kind an entry
+# matches every kind of change to the function, which would also hide a symbol
+# of that name coming back with a different signature.
+
+# aws/aws-lc#2917 renamed SHAKE128_Init_x4, declared in
+# crypto/fipsmodule/sha/internal.h, to SHAKE_Init_x4.
+[suppress_function]
+  symbol_name = SHAKE128_Init_x4
+  change_kind = deleted-function
+
 # aws/aws-lc#3418 widened the VM UBE generation number to 64 bits for vmclock.
 # Both are internal hooks that AWS-LC-FIPS 5 exports only so its own tests can
 # reach them; no public header declares them.
 [suppress_function]
-  name = CRYPTO_get_vm_ube_generation
+  symbol_name = CRYPTO_get_vm_ube_generation
+  change_kind = function-subtype-change
 
 [suppress_function]
-  name = set_vm_ube_generation_number_FOR_TESTING
+  symbol_name = set_vm_ube_generation_number_FOR_TESTING
+  change_kind = function-subtype-change
