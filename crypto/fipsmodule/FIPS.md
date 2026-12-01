@@ -200,46 +200,47 @@ The process to generate the expected integrity fingerprint follows the same appr
 
 ### Linux Static build
 
-The static build cannot depend on the shared-object linkage to resolve relocations and thus must take another path.
-As with the shared build, all the C sources are built into a single compilation unit. The `-fPIC` flag is used to cause the compiler to use [IP-relative addressing](https://en.wikipedia.org/wiki/Position-independent_code) in many (but not all) cases.
+The static build cannot depend on the shared-object linkage to resolve relocations and thus must take another path: the integrity hash is computed when `bcm.o` is built, long before it is linked into any binary. Every relocation inside the hashed region must therefore be *link-independent*: it must resolve to a location inside `bcm.o`'s single `.text` section, at a distance that is the same in every final link.
 
-The unit is built with the `-S` flag to instruct the compiler to produce a textual assembly file rather than a binary object file.
-The textual assembly file is then processed by a “delocator” script to merge in assembly implementations of some primitives and to eliminate the remaining sources of relocations.
+The static module is built without rewriting the compiler's output (there is no "delocator"). The steps are in `crypto/fipsmodule/CMakeLists.txt` under `FIPS_STATIC`:
+
+1. `bcm.c` and the module's assembly are compiled normally into `bcm_library`, with `-fPIC`, `AWSLC_FIPS_STATIC_MODULE` and the force-included `awslc_bcm_visibility.h`. That header applies hidden visibility to every declaration, including undefined ones, and `OPENSSL_EXPORT` is `protected` inside the module. Neither can be preempted, so the compiler emits PC-relative references and never uses the GOT. Public symbols remain exported from any shared object `libcrypto.a` is linked into.
+2. `util/fipstools/bcm_static_symbols -redirect` reads the ELF symbol and relocation tables of `bcm_library`. For every symbol the hashed code references but the module does not define, it generates a *redirector* stub, `AWSLC_bcm_redirector_<symbol>`, and an `objcopy --redefine-syms` list pointing the module at it. It fails the build if the hashed code references data outside of the module, uses the GOT, or contains absolute or TLS relocations, since those cannot be redirected.
+3. `objcopy --redefine-syms` applies the renames.
+4. `ld -r -T fips_static.lds` partially links the module and the stubs into one `.text` section: first `.text.awslc_bcm_support` (unhashed: the stubs and the other code that holds link-dependent references), then `BORINGSSL_bcm_text_start`, all code and read-only data, `BORINGSSL_bcm_text_end`, and the expected hash. `.data` and `.data.rel.ro` are discarded so that any slip-up fails the link.
+5. `bcm_static_symbols -verify` checks that every relocation between the two markers targets the module's own `.text` section.
+6. Because `ld -r` leaves even link-independent relocations unevaluated, the module is linked into a throwaway shared object, `bcm_relocated.so`, in which the linker evaluates them.
+7. `inject_hash -in-object bcm_hashunset.o -in-hash bcm_relocated.so` hashes the module as it appears in `bcm_relocated.so` and patches the value into the object, producing `bcm.o`.
 
 #### Redirector functions
 
 The most obvious cause of relocations are out-calls from the module to non-cryptographic functions outside of the module. Most obviously these include `malloc`, `memcpy` and other libc functions, but also include calls to support code in AWS-LC such as functions for managing the error queue.
 
-Offsets to these functions cannot be known until the final link because only the linker sees the object files containing them. Thus calls to these functions are rewritten into an IP-relative jump to a *redirector* function. The redirector functions contain a single jump instruction to the real function and are placed outside of the module and are thus not hashed (see diagram).
+Offsets to these functions cannot be known until the final link because only the linker sees the object files containing them. Thus calls to these functions, and any references to their addresses, are renamed to a *redirector* function. The redirector functions contain a single jump instruction to the real function (preceded by `endbr64` or `bti c`, since a redirector's address may be taken) and are placed outside of the hashed region, but inside `bcm.o`'s `.text` section, so that the distance from the module to them is fixed.
 In this diagram, the integrity check hashes from `module_start` to `module_end`. Since this does not cover the jump to `memcpy`, it's fine that the linker will poke the final offset into that instruction.
 
 ![module structure](./intcheck1.png)
 
 #### Read-only data
 
-Normally read-only data is placed in an `.rodata` segment that doesn't get mapped into memory with execute permissions. However, the offset of the data segment from the text segment is another thing that isn't determined until the final link. In order to fix data offsets before the link, read-only data is simply placed in the module's `.text` segment. This might make building ROP chains easier for an attacker, but so it goes.
+Normally read-only data is placed in an `.rodata` segment that doesn't get mapped into memory with execute permissions. However, the offset of the data segment from the text segment is another thing that isn't determined until the final link. In order to fix data offsets before the link, the linker script places read-only data in the module's `.text` section. This might make building ROP chains easier for an attacker, but so it goes.
 
-Data containing function pointers remains an issue. The source-code changes described above for the shared build apply here too, but no direct references to a BSS section are possible because the offset to that section is not known at compile time. Instead, the script generates functions outside of the module that return pointers to these areas of memory—they effectively act like special-purpose malloc calls that cannot fail.
+Data containing function pointers remains an issue, because it requires absolute relocations. The source-code changes described above for the shared build apply here too (`DEFINE_METHOD_FUNCTION` and friends in `delocate.h`).
 
 #### Read-write data
 
-Mutable data is a problem. It cannot be in the text segment because the text segment is mapped read-only. If it's in a different segment then the code cannot reference it with a known, IP-relative offset because the segment layout is only fixed during the final link.
-In order to allow this we use a similar design to the redirector functions: the code references a symbol that's in the text segment, but out of the module and thus not hashed. A relocation record is emitted to instruct the linker to poke the final offset to the variable in that location. Thus the only change needed is an extra indirection when loading the value.
+Mutable data is a problem. It cannot be in the text segment because the text segment is mapped read-only. If it's in a different segment then the code cannot reference it with a known, IP-relative offset because the segment layout is only fixed during the final link. Mutable data is therefore always reached through a function:
 
-#### Other transforms
-
-The delocator script performs a number of other transformations which are worth noting but do not warrant their own discussions:
-
-1. It duplicates each global symbol with a local symbol that has `_local_target` appended to the name. References to the global symbols are rewritten to use these duplicates instead. Otherwise, although the generated code uses IP-relative references, relocations are emitted for global symbols in case they are overridden by a different object file during the link.
-2. Various sections, notably `.rodata`, are moved to the `.text` section, inside the module, so module code may reference it without relocations.
-3. For each BSS symbol, it generates a function named after that symbol but with `_bss_get` appended, which returns its address.
-4. It inserts the labels that delimit the module's code and data (called `module_start` and `module_end` in the diagram above).
-5. It adds a 64-byte, read-only array outside of the module to contain the known-good HMAC value.
+1. `DEFINE_BSS_GET` declares an accessor, `<name>_bss_get`, that the module calls but that is never defined, so the compiler cannot inline it. The accessor's body is defined as `<name>_bss_get_impl` in `.text.awslc_bcm_support`, and `bcm_static_symbols` connects the two with a redirector.
+2. Data that lives outside of the module, such as the CPU capability vectors, `stderr` and the `EVP_PKEY_ASN1_METHOD` tables defined in `crypto/evp_extra`, is reached through accessor functions defined outside of the module (for example `AWSLC_ia32cap_P_addr` and `AWSLC_get_stderr`).
+3. The x86-64 assembly loads the address of `OPENSSL_ia32cap_P` with the `AWSLC_LEAQ_OPENSSL_IA32CAP_P` macro from `asm_base.h`, which `x86_64-xlate.pl` emits in place of `leaq OPENSSL_ia32cap_P(%rip)`. Inside the static module it jumps to a stub in `.text.awslc_bcm_support` that performs the `leaq` and jumps back.
 
 #### Integrity testing
 
-In order to actually implement the integrity test, a constructor function within the module calculates an HMAC from `module_start` to `module_end` using a fixed, all-zero key. It compares the result with the known-good value added (by the script) to the unhashed portion of the text segment. If they don't match, it calls `exit` in an infinite loop.
-Initially the known-good value will be incorrect. Another script (`inject_hash.go`) calculates the correct value from the assembled object and injects it back into the object.
+In order to actually implement the integrity test, a constructor function within the module calculates an HMAC from `module_start` to `module_end` using a fixed, all-zero key. It compares the result with the known-good value placed after `module_end`. If they don't match, it calls `exit` in an infinite loop.
+Initially the known-good value will be incorrect. `inject_hash.go` calculates the correct value from the sample shared object and injects it into the object.
+
+On AArch64, `adrp` relocations depend on the page (4KiB) of their target and the `:lo12:` relocations on the low 12 bits of its address, not only on distances. The redirector stubs are therefore 4KiB-aligned, which makes `bcm.o`'s `.text` 4KiB-aligned, so that the module has the same placement modulo 4KiB in the sample link and in every final link.
 
 ### Breaking the integrity test
 

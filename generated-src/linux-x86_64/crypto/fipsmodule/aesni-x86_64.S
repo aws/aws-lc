@@ -2956,7 +2956,7 @@ _CET_ENDBR
 
 	movups	(%rdi),%xmm0
 	xorps	%xmm4,%xmm4
-	leaq	OPENSSL_ia32cap_P(%rip),%r10
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %r10
 	movl	4(%r10),%r10d
 	andl	$268437504,%r10d
 	leaq	16(%rdx),%rax

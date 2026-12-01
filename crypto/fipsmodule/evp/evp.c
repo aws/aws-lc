@@ -552,16 +552,16 @@ EVP_PKEY *EVP_PKEY_new_raw_private_key(int type, ENGINE *unused,
   const EVP_PKEY_ASN1_METHOD *method;
   switch (type) {
     case EVP_PKEY_X25519:
-      method = &x25519_asn1_meth;
+      method = AWSLC_x25519_asn1_meth();
       break;
     case EVP_PKEY_ED25519:
-      method = &ed25519_asn1_meth;
+      method = AWSLC_ed25519_asn1_meth();
       break;
     case EVP_PKEY_ED25519PH:
-      method = &ed25519ph_asn1_meth;
+      method = AWSLC_ed25519ph_asn1_meth();
       break;
     case EVP_PKEY_HMAC:
-      method = &hmac_asn1_meth;
+      method = AWSLC_hmac_asn1_meth();
       break;
     default:
       OPENSSL_PUT_ERROR(EVP, EVP_R_UNSUPPORTED_ALGORITHM);
@@ -592,13 +592,13 @@ EVP_PKEY *EVP_PKEY_new_raw_public_key(int type, ENGINE *unused,
   const EVP_PKEY_ASN1_METHOD *method;
   switch (type) {
     case EVP_PKEY_X25519:
-      method = &x25519_asn1_meth;
+      method = AWSLC_x25519_asn1_meth();
       break;
     case EVP_PKEY_ED25519:
-      method = &ed25519_asn1_meth;
+      method = AWSLC_ed25519_asn1_meth();
       break;
     case EVP_PKEY_ED25519PH:
-      method = &ed25519ph_asn1_meth;
+      method = AWSLC_ed25519ph_asn1_meth();
       break;
     default:
       OPENSSL_PUT_ERROR(EVP, EVP_R_UNSUPPORTED_ALGORITHM);

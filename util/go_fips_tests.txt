@@ -1,2 +1,2 @@
 ./util/fipstools/acvp/acvptool/testmodulewrapper
-./util/fipstools/delocate
+./util/fipstools/bcm_static_symbols

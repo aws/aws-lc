@@ -517,116 +517,45 @@ if(UNIX AND ((ARCH STREQUAL "x86_64" AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX) OR
 
 endif()
 
-if(FIPS_DELOCATE)
+if(FIPS_STATIC)
+  # The static FIPS module, bcm.o. Its integrity hash is computed here, before
+  # the final link, so every relocation inside the hashed code must be
+  # link-independent. Rather than rewriting the compiler's assembly output, the
+  # module is compiled normally and then:
+  #
+  #  1. bcm_library: bcm.c and the module's assembly, compiled with
+  #     AWSLC_FIPS_STATIC_MODULE and awslc_bcm_visibility.h so that the
+  #     compiler emits PC-relative, never GOT, references.
+  #  2. bcm_static_symbols -redirect: generates bcm_redirectors.S, with one
+  #     unhashed stub per symbol the module calls but does not define, and the
+  #     list of renames that points the module at those stubs. It fails if the
+  #     module references data outside of itself.
+  #  3. objcopy --redefine-syms applies the renames.
+  #  4. ld -r -T fips_static.lds places the module, its read-only data, the
+  #     stubs and the boundary symbols in a single .text section:
+  #     bcm_hashunset.o.
+  #  5. bcm_static_symbols -verify checks that every relocation in the hashed
+  #     region targets that .text section.
+  #  6. bcm_hashunset.o is linked into a throwaway shared object,
+  #     bcm_relocated.so, in which the linker evaluates those relocations.
+  #  7. inject_hash hashes the module in bcm_relocated.so and patches the
+  #     value into bcm_hashunset.o, producing bcm.o.
   if(FIPS_SHARED)
-    message(FATAL_ERROR "Can't set both delocate and shared mode for FIPS build")
+    message(FATAL_ERROR "Can't set both static and shared mode for FIPS build")
+  endif()
+
+  if(NOT (ARCH STREQUAL "x86_64" OR ARCH STREQUAL "aarch64"))
+    message(FATAL_ERROR "The static FIPS module supports only x86_64 and aarch64, not ${ARCH}")
+  endif()
+
+  if(NOT CMAKE_OBJCOPY)
+    message(FATAL_ERROR "The static FIPS build requires objcopy")
   endif()
 
   if(OPENSSL_NO_ASM)
-    # If OPENSSL_NO_ASM was defined then ASM will not have been enabled, but in
-    # FIPS mode we have to have it because the module build requires going via
-    # textual assembly.
+    # The generated redirector stubs are assembly.
     enable_language(ASM)
   endif()
-
-  add_library(
-    bcm_c_generated_asm
-
-    STATIC
-
-    bcm.c
-  )
-  target_compile_definitions(bcm_c_generated_asm PRIVATE BORINGSSL_IMPLEMENTATION S2N_BN_HIDE_SYMBOLS)
-
-  # Important: We do not want to add the generated prefix symbols to the include path here!
-  # Delocator expects symbols to not be prefixed.
-  target_add_awslc_include_paths(TARGET bcm_c_generated_asm SCOPE PRIVATE EXCLUDE_PREFIX_HEADERS)
-  target_include_directories(bcm_c_generated_asm PRIVATE "${S2N_BIGNUM_INCLUDE_DIR}")
-  set_target_properties(bcm_c_generated_asm PROPERTIES COMPILE_OPTIONS "-S")
-  set_target_properties(bcm_c_generated_asm PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-  get_filename_component(COMPILER_WRAPPER_PATH ${AWSLC_SOURCE_DIR}/util/compiler_wrapper/CompilerWrapper.cmake REALPATH)
-  include(${COMPILER_WRAPPER_PATH})
-  setup_compiler_wrapper()
-  if(COMPILER_WRAPPER_AVAILABLE)
-    use_compiler_wrapper_for_target(bcm_c_generated_asm)
-  endif()
-
-  set(TARGET "")
-  if(CMAKE_ASM_COMPILER_TARGET)
-    set(TARGET "--target=${CMAKE_ASM_COMPILER_TARGET}")
-  endif()
-
-  set(DELOCATE_EXTRA_ARGS "")
-  # clang-6 (and older) do not appreciate the file number starting at a higher value, and incorrectly
-  # assume that all file numbers less than that value are defined upon later use.
-  if (CLANG AND (CMAKE_ASM_COMPILER_ID MATCHES "Clang" OR CMAKE_ASM_COMPILER MATCHES "clang") AND
-      (CMAKE_C_COMPILER_VERSION VERSION_LESS "7.0.0"))
-    set(DELOCATE_EXTRA_ARGS "-no-se-debug-directives")
-  endif()
-
-  go_executable(delocate github.com/aws/aws-lc/util/fipstools/delocate)
-  add_custom_command(
-    OUTPUT bcm-delocated.S
-    COMMAND
-    ./delocate
-    -a $<TARGET_FILE:bcm_c_generated_asm>
-    -o bcm-delocated.S
-    -cc ${CMAKE_ASM_COMPILER}
-    -cc-flags "${TARGET} ${CMAKE_ASM_FLAGS} -DS2N_BN_HIDE_SYMBOLS"
-    -s2n-bignum-include "${S2N_BIGNUM_INCLUDE_DIR}"
-    ${DELOCATE_EXTRA_ARGS}
-    ${AWSLC_SOURCE_DIR}/include/openssl/arm_arch.h
-    ${AWSLC_SOURCE_DIR}/include/openssl/asm_base.h
-    ${AWSLC_SOURCE_DIR}/include/openssl/target.h
-    ${BCM_ASM_SOURCES}
-    DEPENDS
-    bcm_c_generated_asm
-    delocate
-    ${BCM_ASM_SOURCES}
-    ${AWSLC_SOURCE_DIR}/include/openssl/arm_arch.h
-    ${AWSLC_SOURCE_DIR}/include/openssl/asm_base.h
-    ${AWSLC_SOURCE_DIR}/include/openssl/target.h
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  )
-
-  # clang-6 (and older) knows how to compile AVX512 assembly instructions,
-  # but only if it's given the right flags (e.g. -mavx512*).
-  # The flags are not required for any other compiler we are running in the CI.
-  if (CLANG AND (CMAKE_ASM_COMPILER_ID MATCHES "Clang" OR CMAKE_ASM_COMPILER MATCHES "clang") AND
-      (CMAKE_C_COMPILER_VERSION VERSION_LESS "7.0.0") AND (ARCH STREQUAL "x86_64"))
-    set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/bcm-delocated.S PROPERTIES COMPILE_FLAGS "-mavx512f -mavx512bw -mavx512dq -mavx512vl -mavx512ifma")
-  endif()
-
-  add_library(
-    bcm_hashunset
-
-    STATIC
-
-    bcm-delocated.S
-  )
-  target_compile_definitions(bcm_hashunset PRIVATE BORINGSSL_IMPLEMENTATION S2N_BN_HIDE_SYMBOLS)
-
-  target_add_awslc_include_paths(TARGET bcm_hashunset SCOPE PRIVATE)
-  target_include_directories(bcm_hashunset PRIVATE "${S2N_BIGNUM_INCLUDE_DIR}")
-
-  set_target_properties(bcm_hashunset PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  set_target_properties(bcm_hashunset PROPERTIES LINKER_LANGUAGE C)
-
-  go_executable(inject_hash
-                github.com/aws/aws-lc/util/fipstools/inject_hash)
-  add_custom_command(
-    OUTPUT bcm.o
-    COMMAND ./inject_hash -o bcm.o -in-archive $<TARGET_FILE:bcm_hashunset>
-    DEPENDS bcm_hashunset inject_hash
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  )
-
-  # The outputs of add_custom_command cannot be referenced outside of the
-  # CMakeLists.txt that defines it. Thus we have to wrap bcm.o in a custom target
-  # so that crypto can depend on it.
-  add_custom_target(bcm_o_target DEPENDS bcm.o)
-  set(BCM_NAME bcm.o PARENT_SCOPE)
 
   add_library(
     fipsmodule
@@ -641,6 +570,136 @@ if(FIPS_DELOCATE)
   target_add_awslc_include_paths(TARGET fipsmodule SCOPE PRIVATE)
 
   set_target_properties(fipsmodule PROPERTIES LINKER_LANGUAGE C)
+
+  add_library(
+    bcm_library
+
+    STATIC
+
+    bcm.c
+
+    ${BCM_ASM_SOURCES}
+  )
+  target_compile_definitions(bcm_library PRIVATE BORINGSSL_IMPLEMENTATION S2N_BN_HIDE_SYMBOLS AWSLC_FIPS_STATIC_MODULE)
+  target_add_awslc_include_paths(TARGET bcm_library SCOPE PRIVATE)
+  target_include_directories(bcm_library PRIVATE "${S2N_BIGNUM_INCLUDE_DIR}")
+  set_target_properties(bcm_library PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  # See awslc_bcm_visibility.h. Link-time optimisation would defer code
+  # generation past the point where the module is hashed, so it is disabled for
+  # the module.
+  target_compile_options(bcm_library PRIVATE
+    "$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/awslc_bcm_visibility.h>"
+    "$<$<COMPILE_LANGUAGE:C>:-fno-lto>")
+  set_target_properties(bcm_library PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+
+  # See the corresponding comment in the FIPS_SHARED case below. In the static
+  # module a .data.rel.ro section is rejected by bcm_static_symbols.
+  if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND
+     CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "14" AND
+     ARCH STREQUAL "x86_64")
+    target_compile_options(bcm_library PRIVATE $<$<COMPILE_LANGUAGE:C>:-fno-tree-slp-vectorize>)
+  endif()
+
+  go_executable(bcm_static_symbols
+                github.com/aws/aws-lc/util/fipstools/bcm_static_symbols)
+
+  # The objects linked alongside the module. bcm_static_symbols reads their
+  # symbol tables to tell which of the module's external references are data.
+  set(BCM_EXTERN_OBJECTS $<TARGET_OBJECTS:fipsmodule> $<TARGET_OBJECTS:crypto_objects>)
+  set(BCM_EXTERN_TARGETS fipsmodule crypto_objects)
+  if(NOT DISABLE_CPU_JITTER_ENTROPY)
+    list(APPEND BCM_EXTERN_OBJECTS $<TARGET_OBJECTS:jitterentropy>)
+    list(APPEND BCM_EXTERN_TARGETS jitterentropy)
+  endif()
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bcm_extern_objects.rsp"
+       CONTENT "$<JOIN:${BCM_EXTERN_OBJECTS},\n>\n")
+
+  add_custom_command(
+    OUTPUT bcm_redirectors.S bcm_redefine_syms.txt
+    COMMAND ./bcm_static_symbols -redirect
+            -in $<TARGET_FILE:bcm_library>
+            -extern-objects bcm_extern_objects.rsp
+            -out-asm bcm_redirectors.S
+            -out-syms bcm_redefine_syms.txt
+    DEPENDS
+    bcm_library
+    bcm_static_symbols
+    ${BCM_EXTERN_TARGETS}
+    ${BCM_EXTERN_OBJECTS}
+    ${CMAKE_CURRENT_BINARY_DIR}/bcm_extern_objects.rsp
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  )
+
+  add_library(
+    bcm_redirectors
+
+    OBJECT
+
+    ${CMAKE_CURRENT_BINARY_DIR}/bcm_redirectors.S
+  )
+
+  add_custom_command(
+    OUTPUT libbcm_library_redirected.a
+    COMMAND ${CMAKE_OBJCOPY} --redefine-syms=bcm_redefine_syms.txt
+            $<TARGET_FILE:bcm_library> libbcm_library_redirected.a
+    DEPENDS bcm_library bcm_redefine_syms.txt
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  )
+
+  add_custom_command(
+    OUTPUT bcm_hashunset.o
+    COMMAND ${CMAKE_LINKER} -r -T ${CMAKE_CURRENT_SOURCE_DIR}/fips_static.lds
+            -o bcm_hashunset.o
+            $<TARGET_OBJECTS:bcm_redirectors>
+            --whole-archive libbcm_library_redirected.a --no-whole-archive
+    DEPENDS
+    bcm_redirectors
+    $<TARGET_OBJECTS:bcm_redirectors>
+    libbcm_library_redirected.a
+    ${CMAKE_CURRENT_SOURCE_DIR}/fips_static.lds
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    COMMAND_EXPAND_LISTS
+  )
+
+  add_custom_command(
+    OUTPUT bcm_sample_defs.S
+    COMMAND ./bcm_static_symbols -verify -in bcm_hashunset.o -out-defs bcm_sample_defs.S
+    DEPENDS bcm_hashunset.o bcm_static_symbols
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  )
+
+  # bcm_hashunset.o may contain relocations in the hashed region, just
+  # link-independent ones, which |ld -r| does not evaluate. Link a sample shared
+  # object to evaluate them before computing the hash.
+  set(BCM_SAMPLE_LINK_FLAGS "")
+  if(CMAKE_C_COMPILER_TARGET)
+    list(APPEND BCM_SAMPLE_LINK_FLAGS "--target=${CMAKE_C_COMPILER_TARGET}")
+  endif()
+  separate_arguments(BCM_SAMPLE_C_FLAGS UNIX_COMMAND "${CMAKE_C_FLAGS}")
+  add_custom_command(
+    OUTPUT bcm_relocated.so
+    COMMAND ${CMAKE_C_COMPILER} ${BCM_SAMPLE_LINK_FLAGS} ${BCM_SAMPLE_C_FLAGS}
+            -shared -nostdlib -Wl,--no-undefined
+            -o bcm_relocated.so bcm_hashunset.o bcm_sample_defs.S
+    DEPENDS bcm_hashunset.o bcm_sample_defs.S
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    COMMAND_EXPAND_LISTS
+  )
+
+  go_executable(inject_hash
+                github.com/aws/aws-lc/util/fipstools/inject_hash)
+  add_custom_command(
+    OUTPUT bcm.o
+    COMMAND ./inject_hash -o bcm.o -in-object bcm_hashunset.o -in-hash bcm_relocated.so
+    DEPENDS bcm_hashunset.o bcm_relocated.so inject_hash
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  )
+
+  # The outputs of add_custom_command cannot be referenced outside of the
+  # CMakeLists.txt that defines it. Thus we have to wrap bcm.o in a custom target
+  # so that crypto can depend on it.
+  add_custom_target(bcm_o_target DEPENDS bcm.o)
+  set(BCM_NAME bcm.o PARENT_SCOPE)
 elseif(FIPS_SHARED)
   if(NOT BUILD_SHARED_LIBS)
     message(FATAL_ERROR "FIPS_SHARED set but not BUILD_SHARED_LIBS")

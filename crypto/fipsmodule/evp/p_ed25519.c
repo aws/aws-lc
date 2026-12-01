@@ -25,7 +25,7 @@ static int pkey_ed25519_keygen(EVP_PKEY_CTX *ctx, EVP_PKEY *pkey) {
   int result = ED25519_keypair_internal(pubkey_unused, key->key);
   if (result) {
     key->has_private = 1;
-    evp_pkey_set0(pkey, &ed25519_asn1_meth, key);
+    evp_pkey_set0(pkey, AWSLC_ed25519_asn1_meth(), key);
   } else {
     OPENSSL_free(key);
   }

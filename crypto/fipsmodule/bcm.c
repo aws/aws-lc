@@ -34,6 +34,15 @@
 
 #include "../internal.h"
 
+#if defined(AWSLC_FIPS_STATIC_MODULE)
+// The static FIPS module may not reference data outside of itself directly
+// (see util/fipstools/bcm_static_symbols). |stderr| is such data, so route all
+// uses in the module through an out-of-module accessor. Every file in the
+// module is #included below, after <stdio.h>, so this covers all of them.
+#undef stderr
+#define stderr AWSLC_get_stderr()
+#endif
+
 #include "aes/aes.c"
 #include "aes/aes_nohw.c"
 #include "aes/key_wrap.c"
@@ -169,9 +178,10 @@ static const void* function_entry_ptr(const void* func_sym) {
 #endif
 }
 
-// These symbols are filled in by delocate.go (in static builds) or a linker
-// script (in shared builds). They point to the start and end of the module, and
-// the location of the integrity hash, respectively.
+// These symbols are filled in by a linker script: fips_static.lds in static
+// builds, fips_shared.lds (or gcc_fips_shared.lds) in shared builds. They point
+// to the start and end of the module, and the location of the integrity hash,
+// respectively. In static builds the hash is emitted by bcm_static_symbols.
 extern const uint8_t BORINGSSL_bcm_text_start[];
 extern const uint8_t BORINGSSL_bcm_text_end[];
 extern const uint8_t BORINGSSL_bcm_text_hash[];
@@ -248,7 +258,15 @@ static void BORINGSSL_maybe_set_module_text_permissions(int _permission) {}
 
 #if defined(AWSLC_FIPS_FAILURE_CALLBACK)
 #if defined(__ELF__) && defined(__GNUC__)
+#if defined(AWSLC_FIPS_STATIC_MODULE)
+// The weak |AWS_LC_fips_failure_callback| symbol is resolved at the final link,
+// so the module may not reference it directly. It is looked up through
+// |AWSLC_fips_failure_callback_get|, defined in fips_shared_support.c outside
+// of the module.
+#define AWS_LC_fips_failure_callback (AWSLC_fips_failure_callback_get())
+#else
 WEAK_SYMBOL_FUNC(void, AWS_LC_fips_failure_callback, (const char* message))
+#endif
 #else
 #error AWSLC_FIPS_FAILURE_CALLBACK not supported on this platform
 #endif

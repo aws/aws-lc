@@ -217,7 +217,7 @@ else()
 endif()
 add_subdirectory(fipsmodule)
 
-if(FIPS_DELOCATE OR FIPS_SHARED)
+if(FIPS_STATIC OR FIPS_SHARED)
   SET_SOURCE_FILES_PROPERTIES(fipsmodule/${BCM_NAME} PROPERTIES EXTERNAL_OBJECT true)
   SET_SOURCE_FILES_PROPERTIES(fipsmodule/${BCM_NAME} PROPERTIES GENERATED true)
 
@@ -610,7 +610,7 @@ function(build_libcrypto)
     target_sources(${arg_NAME} PRIVATE $<TARGET_OBJECTS:jitterentropy>)
   endif()
 
-  if(FIPS_DELOCATE OR FIPS_SHARED)
+  if(FIPS_STATIC OR FIPS_SHARED)
     add_dependencies(${arg_NAME} bcm_o_target)
   endif()
   if(WIN32)

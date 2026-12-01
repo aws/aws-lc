@@ -1162,7 +1162,7 @@ if(FIPS)
     if(BUILD_SHARED_LIBS)
       set(FIPS_SHARED "1")
     else()
-      set(FIPS_DELOCATE "1")
+      set(FIPS_STATIC "1")
     endif()
   endif()
 
@@ -1598,11 +1598,6 @@ if(BUILD_TESTING)
       list(REMOVE_ITEM GO_FIPS_TESTS "")
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         util/go_fips_tests.txt)
-
-      if(WIN32)
-        # Delocator doesn't support Windows. So, this test would fail.
-        string(REGEX REPLACE "./util/fipstools/delocate" "" GO_FIPS_TESTS "${GO_FIPS_TESTS}")
-      endif()
 
       # We want to run the SHA tests iteratively because they contain Large Data Tests, which make
       # us hash anywhere from 1-8 gigabytes of memory, so running multiple at the same time cause a

@@ -418,7 +418,7 @@ int EVP_PKEY_kem_set_params(EVP_PKEY *pkey, int nid) {
   }
 
   key->kem = kem;
-  evp_pkey_set0(pkey, &kem_asn1_meth, key);
+  evp_pkey_set0(pkey, AWSLC_kem_asn1_meth(), key);
 
   return 1;
 }

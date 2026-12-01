@@ -22,7 +22,7 @@ _CET_ENDBR
 	testl	$7,%r9d
 	jnz	.Lmul_enter
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%r11
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %r11
 	movl	8(%r11),%r11d
 #endif
 	jmp	.Lmul4x_enter
@@ -1102,7 +1102,7 @@ _CET_ENDBR
 	movq	%rsp,%rax
 .cfi_def_cfa_register	%rax
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%r11
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %r11
 	movl	8(%r11),%r11d
 	andl	$0x80108,%r11d
 	cmpl	$0x80108,%r11d
