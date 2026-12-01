@@ -41,7 +41,7 @@ _RUN_COMMAND_DESCRIPTION = (
     "Run one read-only command in the sandbox and return its output, error, and exit code.\n\n"
     "argv is a list of arguments, not a shell string, so pipes, redirects, globs, and variables do not work.\n"
     f"Allowed: {', '.join(sorted(_READ_ONLY_PROGRAMS))}; sed -n 'A,Bp' or 'A,Bl'; patch --dry-run; "
-    f"git -C aws-lc|src/<repo> {'|'.join(sorted(_GIT_READ_COMMANDS))}."
+    f"git -C aws-lc|src/<repo> {'|'.join(sorted(_GIT_READ_COMMANDS))}; rm <one .patch file>."
 )
 _LICENSE = ("By submitting this pull request, I confirm that my contribution is made under the terms of the "
             "Apache 2.0 license and the ISC license.")
@@ -237,6 +237,8 @@ class Harness:
             case ["patch", *args] if "--dry-run" in args:
                 return
             case ["sed", "-n", script, _] if _SED_PRINT_RANGE.fullmatch(script):
+                return
+            case ["rm", path] if path.endswith(".patch") and not path.startswith("-"):
                 return
         raise ValueError(f"not allowed: {shlex.join(argv)}")
 
