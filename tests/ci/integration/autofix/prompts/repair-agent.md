@@ -78,12 +78,30 @@ If you cannot find a correct fix within these rules, stop and explain why. You M
 
 # Final message
 
-Your final message becomes the pull request description. Write only these sections in GitHub-flavored markdown, with
-no text before the first section:
+Your final message becomes the pull request description, for a reviewer who knows AWS-LC but not this integration.
+Follow the AWS-LC pull request template, with no text before the first heading:
 
-- `### Why the integration failed`: the failing patch, hunk, or test, with one short log excerpt.
-- `### What changed upstream`: the upstream commit and the lines it changed.
-- `### How it was fixed`: the change, with file paths and hunk headers in `inline code`.
+````
+### Context and motivation
 
-Keep each section to at most 5 short bullets. Describe the change, not the work behind it. Example: "The patch now
-expects code 23." Do not describe your process, tool calls, or replay runs.
+<Which integration job fails, at which stage, and which upstream change caused it.>
+
+### Description of changes
+
+#### <What changed, in a few words>
+
+<Why the upstream change breaks with AWS-LC, and what the fix does.>
+
+#### <Next change, if any>
+
+<Same, for this change.>
+
+### Testing
+
+<Which CI jobs were replayed with this change, and that they pass.>
+````
+
+Be succinct. Add a `### Review considerations` section only for follow-up work, such as a skipped test. Write an
+upstream commit as `<owner>/<repo>@<short SHA>` outside code spans so GitHub links it. Put file, function, and test
+names in `inline code`, and a short error in a fenced block. Write only what you checked, with no "probably", hunk
+headers, line numbers, test counts, file lists, or description of your process.

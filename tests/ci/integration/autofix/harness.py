@@ -137,6 +137,7 @@ class Harness:
         """Run one agent and save its transcript and session to out/, even if it fails or times out."""
         agent = create_harness(**{
             "model": _MODEL,
+            "effort": "high",
             "instructions": instructions,
             "builtin_tools": [],
             "builtin_plugins": [],
