@@ -262,8 +262,8 @@ static void rand_thread_local_state_free(void *state_in) {
 
 // rand_ensure_valid_state determines whether |state| is in a valid state. The
 // reasons are documented with inline comments in the function. |randomized|
-// is 1 if |state| was seeded or reseeded before generating this request's
-// output.
+// is 1 if |state| was seeded or reseeded, with UBE detection already
+// unavailable, before generating this request's output.
 //
 // Returns 1 if |state| is in a valid state and 0 otherwise.
 static int rand_ensure_valid_state(const struct rand_thread_local_state *state,
@@ -508,8 +508,12 @@ static void rand_bytes_core(
   // process exit.
   CRYPTO_MUTEX_lock_read(&state->state_clear_lock);
 
-  int randomized = must_reseed_before_generate == 1 ||
-                   ctr_drbg_state_is_fresh == 1;
+  // |randomized| is only set when detection is already unavailable before the
+  // seed is sourced. Otherwise a UBE could land after the reseed, and another
+  // thread disabling detection would let the exit check accept pre-UBE output.
+  int randomized = (must_reseed_before_generate == 1 ||
+                    ctr_drbg_state_is_fresh == 1) &&
+                   CRYPTO_ube_detection_unavailable() == 1;
 
   for (size_t attempt = 1;; attempt++) {
 
@@ -588,7 +592,7 @@ static void rand_bytes_core(
     }
     rand_check_ctr_drbg_uniqueness(state, 0);
     must_reseed_before_generate = 1;
-    randomized = 1;
+    randomized = CRYPTO_ube_detection_unavailable();
     out = out_start;
     out_len = out_len_start;
     first_pred_resistance_len = pred_resistance_len_start;
