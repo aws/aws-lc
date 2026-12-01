@@ -1600,11 +1600,15 @@ Args:
 			switch section {
 			case "":
 				if _, knownSymbol := d.relroLocalLabelToFuncMap[symbol]; knownSymbol {
-					// Move instruction dereferencing known relro local symbol. Assume
-					// this form:
+					// Instruction dereferencing known relro local symbol. The entry
+					// holds the address of a function, so the instruction has to be
+					// rewritten to load that address the way the original would have
+					// loaded the contents of the entry. relroLocalLabelToFuncMap
+					// contains the mapping .Labc->foo.
+					//
+					// A full move, assumed to be of this form:
 					// 	movq .Labc(%rip), %xmm
-					// relroLocalLabelToFuncMap contains the mapping .Labc->foo.
-					// Transform to
+					// is transformed to
 					// 	leaq .Lfoo_local_target(%rip), %reg
 					// 	movq %reg, %xmm
 					// This requires picking an un-used register for the register reg,
@@ -1612,23 +1616,56 @@ Args:
 					// register, because this can be a vector register that you can't lea
 					// to. Instead pick a suitable register, save on stack, and reload
 					// a posteriori.
+					//
+					// A partial vector load, such as
+					// 	movhps .Labc(%rip), %xmm
+					// only replaces half of the target and must preserve the other
+					// half. It is transformed to
+					// 	leaq .Lfoo_local_target(%rip), %reg
+					// 	pushq %reg
+					// 	movhps (%rsp), %xmm
+					// as is done for loads from the GOT.
+					//
+					// Any other instruction is rejected rather than rewritten to a
+					// move with different semantics.
 					// First sanity check number of arguments
 					if len(argNodes) != 2 {
 						panic(fmt.Sprintf("Expected only two arguments\n"))
 					}
+					if i != 0 {
+						return nil, fmt.Errorf("relro reference in %q must be the source operand", instructionName)
+					}
 
 					// Get the function symbol that is relocated in a relro section
 					symbol = localTargetName(d.relroLocalLabelToFuncMap[symbol])
-
-					// Transform the opcode and arguments
-					instructionName = "leaq" // Unsed atm, since replacement string not used.
 					targetReg := d.contents(argNodes[1])
-					saveRegWrapper, tempReg := saveRegister(d.output, []string{targetReg})
-					wrappers = append(wrappers, saveRegWrapper)
-					wrappers = append(wrappers, func(k func()) {
-						d.output.WriteString(fmt.Sprintf("\tleaq\t%s(%%rip), %s\n", symbol, tempReg))
-						d.output.WriteString(fmt.Sprintf("\tmovq\t%s, %s\n", tempReg, targetReg))
-					})
+
+					switch classifyInstruction(instructionName, argNodes) {
+					case instrMove:
+						saveRegWrapper, tempReg := saveRegister(d.output, []string{targetReg})
+						wrappers = append(wrappers, saveRegWrapper)
+						wrappers = append(wrappers, func(k func()) {
+							d.output.WriteString(fmt.Sprintf("\tleaq\t%s(%%rip), %s\n", symbol, tempReg))
+							d.output.WriteString(fmt.Sprintf("\tmovq\t%s, %s\n", tempReg, targetReg))
+						})
+					case instrMemoryVectorCombine:
+						if isValidLEATarget(targetReg) {
+							return nil, errors.New("target register must be an XMM register")
+						}
+						saveRegWrapper, tempReg := saveRegister(d.output, nil)
+						wrappers = append(wrappers, saveRegWrapper)
+						// saveRegister has cleared the red zone, which
+						// memoryVectorCombineOp relies on.
+						wrappers = append(wrappers, memoryVectorCombineOp(d.output, instructionName, tempReg, targetReg))
+						wrappers = append(wrappers, func(k func()) {
+							d.output.WriteString(fmt.Sprintf("\tleaq\t%s(%%rip), %s\n", symbol, tempReg))
+						})
+					default:
+						return nil, fmt.Errorf("cannot rewrite relro reference for instruction %q", instructionName)
+					}
+
+					// Unused, since the wrappers write the replacement.
+					instructionName = "leaq"
 					// This will cause the "replacement" string to be set below. But since
 					// we are using wrappers, it's not used.
 					changed = true
