@@ -120,7 +120,7 @@ class Sandbox:
                         f"{self.src}:{_CONTAINER_SRC}:ro",
                     ],
                     network_mode="bridge",
-                    environment=env.env_vars | git_env,
+                    environment=env.env_vars | git_env | {"VERBOSE": "1", "CTEST_OUTPUT_ON_FAILURE": "1"},
                     sysctls={"net.ipv6.conf.all.disable_ipv6": "0"} if env.ipv6 else {},
                     security_opt=["no-new-privileges"],
                     init=True,
