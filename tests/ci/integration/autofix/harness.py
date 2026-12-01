@@ -155,13 +155,13 @@ class Harness:
             timer.cancel()
             Session.of(agent, _MODEL).save(self.out, name)
 
-    def reason(self, registry: str) -> ReplayResult:
+    def reason(self, registry: str, failing: set[str]) -> ReplayResult:
         """Run an agent that fixes the runner script and .patch files in a container with no network.
 
         Tools: read, write, edit, run_command (read-only commands), and run_integration.
         run_integration reruns each failed CI job in its original container image with the agent's changes.
         """
-        self.sandbox = Sandbox(self.work_dir, self.target, registry)
+        self.sandbox = Sandbox(self.work_dir, self.target, registry, failing)
 
         instructions = (_PROMPTS / "repair-agent.md").read_text().format(
             name=self.target.name,
@@ -189,7 +189,7 @@ class Harness:
         (self.out / "changes.diff").write_text(diff)
         (self.out / "description.md").write_text(str(final_message))
 
-        result = self.sandbox.replay(diff) if diff else ReplayResult(passed=False, report="The agent changed nothing.")
+        result = self.sandbox.replay(diff) if diff else ReplayResult(jobs=[])
         (self.out / "replay.json").write_text(result.model_dump_json(indent=2))
         return result
 
@@ -210,9 +210,9 @@ class Harness:
 
     @tool
     def run_integration(self) -> ReplayResult:
-        """Replay every failed CI job on a fresh copy of aws-lc with the current changes.
+        """Replay every failed CI job, then every job for another version, on a fresh copy of aws-lc with the changes.
 
-        Return whether all jobs passed, plus each job's exit code and logs.
+        Return each job's exit code and the path of its log. Read a log with the read tool.
         """
         return self.sandbox.replay(self.sandbox.awslc.diff(self.sandbox.editable))
 

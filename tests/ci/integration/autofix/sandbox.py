@@ -1,6 +1,7 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: Apache-2.0 OR ISC
 
+import hashlib
 import os
 import platform
 from collections.abc import Iterator
@@ -20,15 +21,25 @@ _CONTAINER_AWSLC = Path("/aws-lc")
 _CONTAINER_SRC = Path("/autofix-src")
 
 
+class JobResult(BaseModel):
+    target: str
+    image: str
+    exit_code: int
+    log: Path
+
+
 class ReplayResult(BaseModel):
-    passed: bool
-    report: str
+    jobs: list[JobResult]
+
+    @property
+    def passed(self) -> bool:
+        return bool(self.jobs) and all(job.exit_code == 0 for job in self.jobs)
 
 
 class Sandbox:
     """Give the harness separate methods to set up, run, and check the fix for one failed integration target."""
 
-    def __init__(self, root: Path, target: IntegrationTarget, registry: str):
+    def __init__(self, root: Path, target: IntegrationTarget, registry: str, failing: set[str]):
         """Clone aws-lc and the downstream repos at their failing commits, and set what the agent may edit.
 
         Raise ValueError if this machine's arch has no failed job, since a replay of no jobs would pass.
@@ -47,11 +58,16 @@ class Sandbox:
         for repo in target.repos:
             Git.clone(repo, self.src / repo.name)
         self.git_repos = {"aws-lc", *(f"src/{repo.name}" for repo in target.repos)}
+        self.other_versions = [other for other in target.other_versions(self.awslc.path)
+                               if other.dir_name not in failing]
 
         patch_dirs = target.patch_dirs(self.awslc.path)
         for patch_dir in patch_dirs:
             (self.awslc.path / patch_dir).mkdir(exist_ok=True)
         self.editable = [*patch_dirs, target.runner]
+
+        self.replay_logs = self.root / "out" / "replay-logs"
+        self.replay_logs.mkdir(parents=True)
 
     @contextmanager
     def agent_container(self) -> Iterator[DockerSandbox]:
@@ -80,19 +96,23 @@ class Sandbox:
 
     @cache
     def replay(self, diff: str) -> ReplayResult:
-        """Rerun this arch's failed CI jobs on a fresh aws-lc copy with the diff applied and local downstream repos."""
-        git_env = Git.config_env({"safe.directory": "*"} | {
-            f"url.file://{_CONTAINER_SRC / repo.name}.insteadOf": repo.url for repo in self.target.repos
-        })
+        """Rerun the failed CI jobs, then the other versions' jobs, on a fresh aws-lc copy with the diff applied."""
         copy = self.awslc.copy(self.root)
         copy.apply(diff)
-        passed, reports = True, []
+        logs = self.replay_logs / hashlib.sha256(diff.encode()).hexdigest()[:12]
+        logs.mkdir()
+        runs = [(self.target, env) for env in self.jobs] + [
+            (other, env) for other in self.other_versions for env in other.on(platform.machine())]
+        results = []
 
         try:
-            for env in self.jobs:
+            for index, (target, env) in enumerate(runs):
+                git_env = Git.config_env({"safe.directory": "*"} | {
+                    f"url.file://{_CONTAINER_SRC / repo.name}.insteadOf": repo.url for repo in target.repos
+                })
                 container = self.docker.containers.run(
                     f"{self.images}/{env.image}",
-                    ["bash", "-c", self.target.script(env)],
+                    ["bash", "-c", target.script(env)],
                     working_dir=str(_CONTAINER_AWSLC),
                     volumes=[
                         f"{copy.path}:{_CONTAINER_AWSLC}:rw",
@@ -108,10 +128,13 @@ class Sandbox:
                 )
                 try:
                     exit_code = container.wait(timeout=_RUNNER_TIMEOUT)["StatusCode"]
-                    passed &= exit_code == 0
-                    reports.append(f"{env.arch}/{env.image}: exit {exit_code}\n{container.logs().decode(errors='replace')}")
+                    log = logs / f"{index}-{target.dir_name}.log"
+                    log.write_bytes(container.logs())
+                    results.append(JobResult(target=target.dir_name, image=env.image, exit_code=exit_code, log=log))
                 finally:
                     container.remove(force=True)
+                if exit_code != 0 and target is self.target:
+                    break
         finally:
             # Delete the copy from the container.
             self.docker.containers.run(
@@ -122,4 +145,4 @@ class Sandbox:
                 remove=True,
             )
             copy.path.rmdir()
-        return ReplayResult(passed=passed, report="\n\n".join(reports))
+        return ReplayResult(jobs=results)

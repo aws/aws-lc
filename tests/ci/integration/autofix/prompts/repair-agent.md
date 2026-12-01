@@ -63,9 +63,12 @@ MariaDB skip list.
    - Configure or build: fix the runner's flags, dependencies, or steps to match what upstream now expects.
    - Test: fix the patch or the runner when AWS-LC behavior is involved. Skip the test only under the flaky test rule.
 4. Each time you think you have a working patch, call run_integration. It replays every failed CI job on a fresh copy
-   of AWS-LC with your current changes, exactly as CI ran them, and returns each job's exit code and output.
-5. If any job exits with a code other than 0, read its output, find the new failure, fix it, and call run_integration
-   again. Repeat until every job exits with 0. A job that runs past an hour returns a timeout error.
+   of AWS-LC with your current changes, exactly as CI ran them, then every job that runs the same runner for another
+   version. It returns each job's exit code and the path of its log. If one patch cannot work for every version, put
+   each version's patches in a subfolder of the patch folder and pick the subfolder in the runner.
+5. If any job exits with a code other than 0, read its log with the read tool or `grep -n`. You MUST read the failed
+   test's output before you fix it. Fix the new failure and call run_integration again. Repeat until every job exits
+   with 0. A job that runs past an hour returns a timeout error.
 6. Each call can take up to an hour, so you SHOULD dry-run patches and check your edits before you call it. You
    SHOULD NOT call it again before you change something.
 7. You MUST NOT stop while a job fails unless you cannot find a correct fix. When you stop, the harness replays

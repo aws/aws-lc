@@ -23,6 +23,7 @@ jobs:
         image:linux-5.0
         instance-size:small
     outputs:
+      failing: ${{ steps.targets.outputs.failing }}
       targets: ${{ steps.targets.outputs.targets }}
     steps:
       - &checkout
@@ -42,7 +43,10 @@ jobs:
         working-directory: tests/ci/integration
         env:
           AWSLC_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: echo "targets=$(python3 -m autofix recognize "$GITHUB_WORKSPACE/autofix-reports")" >> "$GITHUB_OUTPUT"
+        run: |
+          failing=$(python3 -m autofix recognize "$GITHUB_WORKSPACE/autofix-reports")
+          echo "failing=$(jq -r 'map(.name) | join(" ")' <<< "$failing")" >> "$GITHUB_OUTPUT"
+          echo "targets=$failing" >> "$GITHUB_OUTPUT"
       - name: Download each failing integration's logs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,6 +141,7 @@ jobs:
         working-directory: tests/ci/integration
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          FAILING_TARGETS: ${{ needs.get-failing-integrations.outputs.failing }}
         run: python3 -m autofix reason
       - &upload
         uses: actions/upload-artifact@v7
