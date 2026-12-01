@@ -499,10 +499,6 @@ static int nc_match_single(GENERAL_NAME *gen, GENERAL_NAME *base,
   }
 }
 
-// directoryName name constraint matching. The canonical encoding of
-// X509_NAME makes this comparison easy. It is matched if the subtree is a
-// subset of the name.
-
 // x509_name_rdn_count returns the number of RDNs in |nm|. Entries carry a set
 // index that changes at each RDN boundary.
 static size_t x509_name_rdn_count(const X509_NAME *nm) {
@@ -518,46 +514,87 @@ static size_t x509_name_rdn_count(const X509_NAME *nm) {
   return count;
 }
 
-// x509_name_prefix_is_canonicalizable returns one if every attribute value in
-// the first |rdns| RDNs of |nm| has a type |asn1_string_canon| folds. A value
-// of any other type keeps its own tag in the canonical encoding, so it compares
-// unequal to a display-identical value of a folded type. Values in later RDNs
-// are past the bytes a prefix comparison against an |rdns|-RDN constraint can
-// reach, so they cannot affect the result; attributes such as
-// x500UniqueIdentifier and x121Address legitimately carry such types.
-static int x509_name_prefix_is_canonicalizable(const X509_NAME *nm,
-                                               size_t rdns) {
-  size_t rdn = 0;
+// x509_name_rdn_bounds writes the entry range of RDN |rdn| of |nm| to
+// |out_start| and |out_end|, and returns one. It returns zero if |nm| has no
+// such RDN.
+static int x509_name_rdn_bounds(const X509_NAME *nm, size_t rdn,
+                                size_t *out_start, size_t *out_end) {
+  size_t num = sk_X509_NAME_ENTRY_num(nm->entries);
+  size_t idx = 0, start = 0;
   int set = -1;
-  for (size_t i = 0; i < sk_X509_NAME_ENTRY_num(nm->entries); i++) {
+  for (size_t i = 0; i < num; i++) {
     const X509_NAME_ENTRY *entry = sk_X509_NAME_ENTRY_value(nm->entries, i);
-    if (i > 0 && entry->set != set) {
-      rdn++;
+    if (i != 0 && entry->set != set) {
+      if (idx == rdn) {
+        *out_start = start;
+        *out_end = i;
+        return 1;
+      }
+      idx++;
+      start = i;
     }
     set = entry->set;
-    if (rdn >= rdns) {
-      return 1;
-    }
-    if (!(ASN1_tag2bit(entry->value->type) & ASN1_MASK_CANON)) {
-      return 0;
-    }
   }
-  return 1;
+  if (num != 0 && idx == rdn) {
+    *out_start = start;
+    *out_end = num;
+    return 1;
+  }
+  return 0;
 }
 
+// rdn_shares_unfoldable_attribute returns one if RDN |rdn| of |a| and of |b|
+// both carry some attribute type, and either side's value for it has a type
+// |asn1_string_canon| does not fold.
+//
+// Such a value keeps its own tag in the canonical encoding, so folding cannot
+// make the two RDNs compare equal and a name belonging in an excluded subtree
+// slips past. The alignment conditions matter: an attribute type present on
+// only one side cannot make the RDNs compare equal in the first place, and an
+// attribute whose values both fold compares correctly. Neither forces a
+// fail-closed result, so checking for them would reject names that could never
+// have matched. x500UniqueIdentifier is defined as a BIT STRING and
+// x121Address as a NumericString, so those names are not hypothetical.
+static int rdn_shares_unfoldable_attribute(const X509_NAME *a,
+                                           const X509_NAME *b, size_t rdn) {
+  size_t a_start, a_end, b_start, b_end;
+  if (!x509_name_rdn_bounds(a, rdn, &a_start, &a_end) ||
+      !x509_name_rdn_bounds(b, rdn, &b_start, &b_end)) {
+    return 0;
+  }
+  for (size_t i = a_start; i < a_end; i++) {
+    const X509_NAME_ENTRY *ea = sk_X509_NAME_ENTRY_value(a->entries, i);
+    for (size_t j = b_start; j < b_end; j++) {
+      const X509_NAME_ENTRY *eb = sk_X509_NAME_ENTRY_value(b->entries, j);
+      if (OBJ_cmp(ea->object, eb->object) != 0) {
+        continue;
+      }
+      if (!(ASN1_tag2bit(ea->value->type) & ASN1_MASK_CANON) ||
+          !(ASN1_tag2bit(eb->value->type) & ASN1_MASK_CANON)) {
+        return 1;
+      }
+    }
+  }
+  return 0;
+}
+
+// directoryName name constraint matching. The canonical encoding of
+// X509_NAME makes this comparison easy. It is matched if the subtree is a
+// subset of the name.
+
 static int nc_dn(X509_NAME *nm, X509_NAME *base, int excluding) {
-  // An excluded subtree must fail closed. Attribute values are an ANY DEFINED
-  // BY type, so either name may legitimately carry a value this comparison
-  // cannot fold, and the subtree match below would then miss a name that
-  // renders inside the excluded subtree. Treat that as a violation instead of
-  // a non-match. Both sides matter: an unfoldable value in the constraint
-  // misses a foldable subject just as the reverse does. Permitted subtrees
-  // already fail closed on a non-match.
+  // An excluded subtree must fail closed where the comparison below cannot be
+  // trusted. Attribute values are an ANY DEFINED BY type, so either name may
+  // carry a value canonicalization does not fold, and the prefix match would
+  // then miss a name that renders inside the excluded subtree. Only RDNs the
+  // match can reach are considered, and only where an attribute type is shared
+  // with the constraint, so names that could never have matched are unaffected.
   if (excluding) {
     size_t base_rdns = x509_name_rdn_count(base);
-    if (!x509_name_prefix_is_canonicalizable(base, base_rdns) ||
-        !x509_name_prefix_is_canonicalizable(nm, base_rdns)) {
-      return X509_V_ERR_EXCLUDED_VIOLATION;
+    for (size_t rdn = 0; rdn < base_rdns; rdn++) {
+      if (rdn_shares_unfoldable_attribute(nm, base, rdn)) {
+        return X509_V_ERR_EXCLUDED_VIOLATION;
+      }
     }
   }
 
