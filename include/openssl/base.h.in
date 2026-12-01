@@ -96,6 +96,12 @@ extern "C" {
 
 #if defined(OPENSSL_WINDOWS)
 #define OPENSSL_EXPORT
+#elif defined(AWSLC_FIPS_STATIC_MODULE)
+// Inside the static FIPS module, public symbols are protected rather than
+// default: they remain exported from any shared object libcrypto.a is linked
+// into, but cannot be preempted, so references to them from within the module
+// are link-independent. See crypto/fipsmodule/awslc_bcm_visibility.h.
+#define OPENSSL_EXPORT __attribute__((visibility("protected")))
 #else
 #define OPENSSL_EXPORT __attribute__((visibility("default")))
 #endif

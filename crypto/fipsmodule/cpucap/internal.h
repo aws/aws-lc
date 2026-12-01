@@ -41,11 +41,29 @@ void OPENSSL_cpuid_setup(void);
 // bits in XCR0, so it is not necessary to check those. (WARNING: See caveats
 // in cpu_intel.c.)
 extern uint32_t OPENSSL_ia32cap_P[4];
+extern uint8_t OPENSSL_cpucap_initialized;
+
+#if defined(BORINGSSL_FIPS) && !defined(BORINGSSL_SHARED_LIBRARY)
+// The static FIPS module may not reference mutable data outside of itself
+// directly: such a reference is a link-dependent relocation inside the hashed
+// region. Code inside the module (|AWSLC_FIPS_STATIC_MODULE|) therefore reaches
+// the CPU capability storage, which lives outside of the module in cpucap.c,
+// through out-of-line accessors. The accessors are const because the address
+// never changes.
+uint32_t *AWSLC_ia32cap_P_addr(void) __attribute__((const));
+uint8_t *AWSLC_cpucap_initialized_addr(void) __attribute__((const));
+#endif
+#if defined(AWSLC_FIPS_STATIC_MODULE)
+#define OPENSSL_ia32cap_P (AWSLC_ia32cap_P_addr())
+#define OPENSSL_cpucap_initialized (*AWSLC_cpucap_initialized_addr())
+#endif
 
 #if defined(BORINGSSL_FIPS) && !defined(BORINGSSL_SHARED_LIBRARY)
 // The FIPS module, as a static library, requires an out-of-line version of
-// |OPENSSL_ia32cap_get| so accesses can be rewritten by delocate. Mark the
-// function const so multiple accesses can be optimized together.
+// |OPENSSL_ia32cap_get| so that the module does not reference
+// |OPENSSL_ia32cap_P| directly. It is defined in cpucap.c, outside of the
+// module. Mark the function const so multiple accesses can be optimized
+// together.
 const uint32_t *OPENSSL_ia32cap_get(void) __attribute__((const));
 #else
 OPENSSL_INLINE const uint32_t *OPENSSL_ia32cap_get(void) {
@@ -190,6 +208,16 @@ OPENSSL_INLINE int CRYPTO_cpu_perf_is_like_silvermont(void) {
 
 extern uint32_t OPENSSL_armcap_P;
 extern uint8_t OPENSSL_cpucap_initialized;
+
+#if defined(BORINGSSL_FIPS) && !defined(BORINGSSL_SHARED_LIBRARY)
+// See the comment on |AWSLC_ia32cap_P_addr|.
+uint32_t *AWSLC_armcap_P_addr(void) __attribute__((const));
+uint8_t *AWSLC_cpucap_initialized_addr(void) __attribute__((const));
+#endif
+#if defined(AWSLC_FIPS_STATIC_MODULE)
+#define OPENSSL_armcap_P (*AWSLC_armcap_P_addr())
+#define OPENSSL_cpucap_initialized (*AWSLC_cpucap_initialized_addr())
+#endif
 
 // Normalize some older feature flags to their modern ACLE values.
 // https://developer.arm.com/architectures/system-architectures/software-standards/acle

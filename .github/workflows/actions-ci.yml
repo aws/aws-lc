@@ -182,8 +182,9 @@ jobs:
       fail-fast: false
       matrix:
         # Every compiler version gets the FIPS static build, the most
-        # compiler-sensitive configuration because delocate rewrites the
-        # compiler's own assembly output. The fips and shared axes exercise build
+        # compiler-sensitive configuration because its integrity hash is fixed
+        # before the final link, so the compiler's output must contain only
+        # link-independent relocations in the module. The fips and shared axes exercise build
         # plumbing rather than codegen, so crossing them with all 17 versions cost
         # 68 cells and 688 minutes per push. The range endpoints of each compiler
         # family keep the full grid, where a config-specific compiler bug is most

@@ -103,7 +103,7 @@ ecp_nistz256_ord_mul_mont:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rcx
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rcx
 	movq	8(%rcx),%rcx
 	andl	$0x80100,%ecx
 	cmpl	$0x80100,%ecx
@@ -440,7 +440,7 @@ ecp_nistz256_ord_sqr_mont:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rcx
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rcx
 	movq	8(%rcx),%rcx
 	andl	$0x80100,%ecx
 	cmpl	$0x80100,%ecx
@@ -1204,7 +1204,7 @@ ecp_nistz256_mul_mont:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rcx
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rcx
 	movq	8(%rcx),%rcx
 	andl	$0x80100,%ecx
 #endif
@@ -1508,7 +1508,7 @@ ecp_nistz256_sqr_mont:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rcx
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rcx
 	movq	8(%rcx),%rcx
 	andl	$0x80100,%ecx
 #endif
@@ -2047,7 +2047,7 @@ ecp_nistz256_select_w5:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rax
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rax
 	movq	8(%rax),%rax
 	testl	$32,%eax
 	jnz	.Lavx2_select_w5
@@ -2117,7 +2117,7 @@ ecp_nistz256_select_w7:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rax
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rax
 	movq	8(%rax),%rax
 	testl	$32,%eax
 	jnz	.Lavx2_select_w7
@@ -2450,7 +2450,7 @@ ecp_nistz256_point_double:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rcx
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rcx
 	movq	8(%rcx),%rcx
 	andl	$0x80100,%ecx
 	cmpl	$0x80100,%ecx
@@ -2687,7 +2687,7 @@ ecp_nistz256_point_add:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rcx
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rcx
 	movq	8(%rcx),%rcx
 	andl	$0x80100,%ecx
 	cmpl	$0x80100,%ecx
@@ -3127,7 +3127,7 @@ ecp_nistz256_point_add_affine:
 .cfi_startproc	
 _CET_ENDBR
 #ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2
-	leaq	OPENSSL_ia32cap_P(%rip),%rcx
+ AWSLC_LEAQ_OPENSSL_IA32CAP_P  %rcx
 	movq	8(%rcx),%rcx
 	andl	$0x80100,%ecx
 	cmpl	$0x80100,%ecx

@@ -351,7 +351,7 @@ const EVP_PKEY_ASN1_METHOD *PQDSA_find_asn1_by_nid(int nid) {
     case NID_MLDSA44:
     case NID_MLDSA65:
     case NID_MLDSA87:
-      return &pqdsa_asn1_meth;
+      return AWSLC_pqdsa_asn1_meth();
     default:
       return NULL;
   }

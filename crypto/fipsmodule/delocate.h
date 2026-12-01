@@ -9,11 +9,20 @@
 #include "../internal.h"
 
 
-#if !defined(BORINGSSL_SHARED_LIBRARY) && defined(BORINGSSL_FIPS) && \
-    !defined(OPENSSL_ASAN) && !defined(OPENSSL_MSAN)
-#define DEFINE_BSS_GET(type, name)        \
-  static type name __attribute__((used)); \
-  type *name##_bss_get(void) __attribute__((const));
+#if defined(AWSLC_FIPS_STATIC_MODULE)
+// In the static FIPS module, mutable data cannot be referenced from the hashed
+// code: the distance between .text and .bss is only known at the final link.
+// Instead, the module calls |name##_bss_get|, which is deliberately left
+// undefined so that the compiler cannot inline it. The accessor is defined as
+// |name##_bss_get_impl| in the unhashed .text.awslc_bcm_support section and
+// util/fipstools/bcm_static_symbols connects the two with a redirector stub,
+// which is also placed outside of the hashed region.
+#define DEFINE_BSS_GET(type, name)                                    \
+  static type name __attribute__((used));                             \
+  type *name##_bss_get(void) __attribute__((const));                  \
+  type *name##_bss_get_impl(void);                                    \
+  __attribute__((section(".text.awslc_bcm_support"), noinline, used)) \
+  type *name##_bss_get_impl(void) { return &name; }
 // For FIPS builds we require that CRYPTO_ONCE_INIT be zero.
 #define DEFINE_STATIC_ONCE(name) DEFINE_BSS_GET(CRYPTO_once_t, name)
 // For FIPS builds we require that CRYPTO_STATIC_MUTEX_INIT be zero.

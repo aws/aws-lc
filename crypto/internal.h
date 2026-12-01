@@ -1190,6 +1190,21 @@ static inline uint64_t CRYPTO_subc_u64(uint64_t x, uint64_t y, uint64_t borrow,
 
 // FIPS functions.
 
+#if defined(AWSLC_FIPS_FAILURE_CALLBACK) && defined(BORINGSSL_FIPS) && \
+    !defined(BORINGSSL_SHARED_LIBRARY)
+// AWSLC_fips_failure_callback_get returns the application's
+// |AWS_LC_fips_failure_callback|, or NULL if the application does not define
+// it. It is defined outside of the static FIPS module.
+void (*AWSLC_fips_failure_callback_get(void))(const char *message);
+#endif
+
+// AWSLC_get_stderr returns |stderr|. It is defined outside of the FIPS module
+// and must be used by code inside the module instead of |stderr|: in the static
+// FIPS build, a direct reference to |stderr| would be a link-dependent
+// relocation inside the module's hashed code. bcm.c redefines |stderr| to call
+// this function when building the static module.
+FILE *AWSLC_get_stderr(void);
+
 #if defined(BORINGSSL_FIPS)
 
 // AWS_LC_FIPS_failure is called when a FIPS power-on or continuous test
