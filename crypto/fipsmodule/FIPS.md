@@ -209,8 +209,8 @@ The static module is built without rewriting the compiler's output (there is no 
 3. `objcopy --redefine-syms` applies the renames.
 4. `ld -r -T fips_static.lds` partially links the module and the stubs into one `.text` section: first `.text.awslc_bcm_support` (unhashed: the stubs and the other code that holds link-dependent references), then `BORINGSSL_bcm_text_start`, all code and read-only data, `BORINGSSL_bcm_text_end`, and the expected hash. `.data` and `.data.rel.ro` are discarded so that any slip-up fails the link.
 5. `bcm_static_symbols -verify` checks that every relocation between the two markers targets the module's own `.text` section.
-6. Because `ld -r` leaves even link-independent relocations unevaluated, the module is linked into a throwaway shared object, `bcm_relocated.so`, in which the linker evaluates them.
-7. `inject_hash -in-object bcm_hashunset.o -in-hash bcm_relocated.so` hashes the module as it appears in `bcm_relocated.so` and patches the value into the object, producing `bcm.o`.
+6. Because `ld -r` leaves even link-independent relocations unevaluated, the module is linked into a throwaway position-independent executable, `bcm_relocated`, in which the linker evaluates them.
+7. `inject_hash -in-object bcm_hashunset.o -in-hash bcm_relocated` hashes the module as it appears in `bcm_relocated` and patches the value into the object, producing `bcm.o`.
 
 #### Redirector functions
 
@@ -238,7 +238,7 @@ Mutable data is a problem. It cannot be in the text segment because the text seg
 #### Integrity testing
 
 In order to actually implement the integrity test, a constructor function within the module calculates an HMAC from `module_start` to `module_end` using a fixed, all-zero key. It compares the result with the known-good value placed after `module_end`. If they don't match, it calls `exit` in an infinite loop.
-Initially the known-good value will be incorrect. `inject_hash.go` calculates the correct value from the sample shared object and injects it into the object.
+Initially the known-good value will be incorrect. `inject_hash.go` calculates the correct value from the sample link and injects it into the object.
 
 On AArch64, `adrp` relocations depend on the page (4KiB) of their target and the `:lo12:` relocations on the low 12 bits of its address, not only on distances. The redirector stubs are therefore 4KiB-aligned, which makes `bcm.o`'s `.text` 4KiB-aligned, so that the module has the same placement modulo 4KiB in the sample link and in every final link.
 
