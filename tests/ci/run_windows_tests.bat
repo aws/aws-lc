@@ -232,6 +232,13 @@ exit /b 0
 @rem with OpenSSL, with PDBs beside their binaries only for RelWithDebInfo.
 :verify_dist_pkg_install
 @echo on
+@rem Read the source ABI version so a future ABI bump also checks the new names.
+set "DIST_PKG_ABI="
+for /f "tokens=3 delims=() " %%v in ('findstr /b /c:"set(ABI_VERSION " "%SRC_ROOT%\CMakeLists.txt"') do set "DIST_PKG_ABI=%%v"
+if not defined DIST_PKG_ABI (
+    echo ERROR: ABI_VERSION not found in CMakeLists.txt
+    goto error
+)
 set "INSTALL_DIR=%TEMP%\awslc_dist_pkg_install_%~1"
 if exist "%INSTALL_DIR%\" (
     rmdir /s /q "%INSTALL_DIR%" || goto error
@@ -244,8 +251,8 @@ cmake --install "%BUILD_DIR%" --config "%~1" --prefix "%INSTALL_DIR%" || goto er
 dir "%INSTALL_DIR%\bin\"
 dir "%INSTALL_DIR%\lib\"
 for %%f in (
-    bin\crypto-awslc.dll
-    bin\ssl-awslc.dll
+    bin\crypto-awslc-%DIST_PKG_ABI%.dll
+    bin\ssl-awslc-%DIST_PKG_ABI%.dll
     bin\aws-lc-bssl.exe
     bin\aws-lc-openssl.exe
     lib\crypto-awslc.lib
@@ -262,6 +269,12 @@ for %%f in (
 for %%f in (
     bin\crypto.dll
     bin\ssl.dll
+    bin\crypto-awslc.dll
+    bin\ssl-awslc.dll
+    bin\crypto-awslc.pdb
+    bin\ssl-awslc.pdb
+    lib\crypto-awslc-%DIST_PKG_ABI%.lib
+    lib\ssl-awslc-%DIST_PKG_ABI%.lib
     bin\bssl.exe
     bin\openssl.exe
     lib\crypto.lib
@@ -277,7 +290,7 @@ for %%f in (
     )
 )
 if /i "%~1"=="RelWithDebInfo" (
-    for %%f in (crypto-awslc ssl-awslc aws-lc-bssl aws-lc-openssl) do (
+    for %%f in (crypto-awslc-%DIST_PKG_ABI% ssl-awslc-%DIST_PKG_ABI% aws-lc-bssl aws-lc-openssl) do (
         if not exist "%INSTALL_DIR%\bin\%%f.pdb" (
             echo ERROR: bin\%%f.pdb not found in "%INSTALL_DIR%"
             goto error

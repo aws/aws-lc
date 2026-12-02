@@ -633,11 +633,7 @@ function(build_libcrypto)
     set_target_properties(${arg_NAME} PROPERTIES OUTPUT_NAME "${CRYPTO_LIB_NAME}")
   endif()
 
-  if(SET_LIB_SONAME)
-    set_target_properties(${arg_NAME} PROPERTIES
-      VERSION "${SOFTWARE_VERSION}"
-      SOVERSION "${ABI_VERSION}")
-  endif()
+  set_library_version(${arg_NAME})
 
   # Apply symbol versioning for shared libraries. The version script is a
   # checked-in source file, so if versioning is enabled it must be present;

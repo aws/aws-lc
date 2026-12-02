@@ -131,11 +131,10 @@ MSVC, so that AWS-LC can be shipped next to OpenSSL. As on Linux, headers are
 installed to `include/aws-lc/openssl/` and the tools get an `aws-lc-` prefix.
 The libraries are named as follows:
 
-- **DLLs**: `crypto-awslc.dll` and `ssl-awslc.dll`, installed to `bin/`.
+- **DLLs**: `crypto-awslc-1.dll` and `ssl-awslc-1.dll`, installed to `bin/`. The numeric suffix follows `ABI_VERSION`, so incompatible ABI versions have distinct DLL names.
 - **Import libraries**: `crypto-awslc.lib` and `ssl-awslc.lib`, installed to
   `lib/`.
-- **Debug symbols**: `RelWithDebInfo` builds install each `.pdb` next to its
-  binary in `bin/`.
+- **Debug symbols**: `RelWithDebInfo` builds install each `.pdb` next to its binary in `bin/`, with the same base name (for example, `crypto-awslc-1.pdb`).
 
 Symbol versioning is specific to ELF, and `ENABLE_DIST_PKG_OPENSSL_SHIM` is not
 supported on Windows.

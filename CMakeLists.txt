@@ -265,6 +265,30 @@ else()
   set(AWSLC_BIN_PREFIX "")
 endif()
 
+function(set_library_version target)
+  if(NOT SET_LIB_SONAME)
+    return()
+  endif()
+  set_target_properties(${target} PROPERTIES
+      VERSION "${SOFTWARE_VERSION}"
+      SOVERSION "${ABI_VERSION}")
+  if(WIN32 AND BUILD_SHARED_LIBS)
+    get_target_property(output_name ${target} OUTPUT_NAME)
+    if(NOT output_name)
+      set(output_name "${target}")
+    endif()
+    set_target_properties(${target} PROPERTIES PDB_NAME "${output_name}-${ABI_VERSION}")
+    # Keep DLL names independent of the CMake version without changing the
+    # import library names. DLL_NAME_WITH_SOVERSION was added in CMake 3.27.
+    if(CMAKE_VERSION VERSION_LESS "3.27")
+      set_target_properties(${target} PROPERTIES
+          RUNTIME_OUTPUT_NAME "${output_name}-${ABI_VERSION}")
+    else()
+      set_target_properties(${target} PROPERTIES DLL_NAME_WITH_SOVERSION TRUE)
+    endif()
+  endif()
+endfunction()
+
 # Installs the PDB that the MSVC linker writes for |target| in RelWithDebInfo
 # builds. Distribution packaging installs it next to the binary it describes.
 # Otherwise only FIPS builds install PDBs, and they go in the library directory.
