@@ -137,7 +137,10 @@ char *X509_PURPOSE_get0_sname(const X509_PURPOSE *xp) { return xp->sname; }
 
 int X509_PURPOSE_get_trust(const X509_PURPOSE *xp) { return xp->trust; }
 
-int x509_supported_extension_nid(int nid) {
+// x509_supported_extension_nid returns one if |nid| is a certificate extension
+// type that |X509_verify_cert| supports when critical, and zero otherwise. It
+// implements |X509_supported_extension|.
+static int x509_supported_extension_nid(int nid) {
   return nid == NID_netscape_cert_type || 
          nid == NID_key_usage ||
          nid == NID_subject_alt_name || 
