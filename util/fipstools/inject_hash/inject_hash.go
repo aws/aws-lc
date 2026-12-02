@@ -48,9 +48,9 @@ func doLinux(objectBytes []byte, isStatic, textOnly bool, markers string) ([]byt
 			textSectionIndex = elf.SectionIndex(i)
 			textSection = section
 		case ".rodata":
-     if textOnly {
-       continue
-     }
+			if textOnly {
+				continue
+			}
 			rodataSectionIndex = elf.SectionIndex(i)
 			rodataSection = section
 		}
@@ -539,24 +539,24 @@ func do(outPath, oInput string, arInput string, hashInput string, appleOS bool, 
 	}
 	var moduleText, moduleROData []byte
 	var err error
- if len(hashInput) > 0 {
-   // The object to patch is a partially-linked static module whose
-   // hashed region may contain link-independent relocations, which
-   // |ld -r| leaves unevaluated. |hashInput| is a sample shared object
-   // linked from it, in which the linker has evaluated them. Since they
-   // are link-independent, the relocated bytes are the same in every
-   // final link. See util/fipstools/bcm_static_symbols.
-   if appleOS || windowsOS || len(oInput) == 0 {
-     return fmt.Errorf("-in-hash requires -in-object and is only supported for ELF")
-   }
-   hashBytes, err := os.ReadFile(hashInput)
-   if err != nil {
-     return err
-   }
-   moduleText, moduleROData, err = doLinux(hashBytes, false, true, markers)
- } else if windowsOS && rust {
-   moduleText, err = doWindowsRust(objectBytes, mapFile)
- } else if windowsOS {
+	if len(hashInput) > 0 {
+		// The object to patch is a partially-linked static module whose
+		// hashed region may contain link-independent relocations, which
+		// |ld -r| leaves unevaluated. |hashInput| is a sample executable
+		// linked from it, in which the linker has evaluated them. Since they
+		// are link-independent, the relocated bytes are the same in every
+		// final link. See util/fipstools/bcm_static_symbols.
+		if appleOS || windowsOS || len(oInput) == 0 {
+			return fmt.Errorf("-in-hash requires -in-object and is only supported for ELF")
+		}
+		hashBytes, err := os.ReadFile(hashInput)
+		if err != nil {
+			return err
+		}
+		moduleText, moduleROData, err = doLinux(hashBytes, false, true, markers)
+	} else if windowsOS && rust {
+		moduleText, err = doWindowsRust(objectBytes, mapFile)
+	} else if windowsOS {
 		moduleText, moduleROData, err = doWindows(objectBytes, mapFile)
 	} else if appleOS {
 		moduleText, moduleROData, err = doAppleOS(objectBytes, rust)
@@ -609,7 +609,7 @@ func do(outPath, oInput string, arInput string, hashInput string, appleOS bool, 
 func main() {
 	arInput := flag.String("in-archive", "", "Path to a .a file")
 	oInput := flag.String("in-object", "", "Path to a .o file")
- hashInput := flag.String("in-hash", "", "Path to a sample shared object linked from -in-object, from which the module is read and hashed. The hash is injected into -in-object.")
+	hashInput := flag.String("in-hash", "", "Path to a sample position-independent executable linked from -in-object, from which the module is read and hashed. The hash is injected into -in-object.")
 	outPath := flag.String("o", "", "Path to output object")
 	appleOS := flag.Bool("apple", false, "Whether the FIPS module is built for macOS/iOS or not.")
 	windowsOS := flag.Bool("windows", false, "Whether the FIPS module is built for Windows or not.")
@@ -618,7 +618,7 @@ func main() {
 
 	flag.Parse()
 
- if err := do(*outPath, *oInput, *arInput, *hashInput, *appleOS, *windowsOS, *mapFile, *rust); err != nil {
+	if err := do(*outPath, *oInput, *arInput, *hashInput, *appleOS, *windowsOS, *mapFile, *rust); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", err)
 		os.Exit(1)
 	}

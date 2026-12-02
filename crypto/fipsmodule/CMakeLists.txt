@@ -542,9 +542,10 @@ if(FIPS_STATIC)
   #     bcm_hashunset.o.
   #  5. bcm_static_symbols -verify checks that every relocation in the hashed
   #     region targets that .text section.
-  #  6. bcm_hashunset.o is linked into a throwaway shared object,
-  #     bcm_relocated.so, in which the linker evaluates those relocations.
-  #  7. inject_hash hashes the module in bcm_relocated.so and patches the
+  #  6. bcm_hashunset.o is linked into a throwaway position-independent
+  #     executable, bcm_relocated, in which the linker evaluates those
+  #     relocations.
+  #  7. inject_hash hashes the module in bcm_relocated and patches the
   #     value into bcm_hashunset.o, producing bcm.o.
   if(FIPS_SHARED)
     message(FATAL_ERROR "Can't set both static and shared mode for FIPS build")
@@ -594,9 +595,17 @@ if(FIPS_STATIC)
   # generation past the point where the module is hashed, so it is disabled for
   # the module.
   target_compile_options(bcm_library PRIVATE
-    "$<$<COMPILE_LANGUAGE:C>:SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/awslc_bcm_visibility.h>"
+    "$<$<COMPILE_LANGUAGE:C>:-include>"
+    "$<$<COMPILE_LANGUAGE:C>:${CMAKE_CURRENT_SOURCE_DIR}/awslc_bcm_visibility.h>"
     "$<$<COMPILE_LANGUAGE:C>:-fno-lto>")
   set_target_properties(bcm_library PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+  # On aarch64 the stack protector reads __stack_chk_guard, which is outside
+  # the module, through the GOT, and bcm_static_symbols rejects that. Some
+  # compilers turn it on by default, such as Ubuntu's gcc. x86_64 reads the
+  # guard from thread-local storage, through %fs, which needs no relocation.
+  if(ARCH STREQUAL "aarch64")
+    target_compile_options(bcm_library PRIVATE $<$<COMPILE_LANGUAGE:C>:-fno-stack-protector>)
+  endif()
 
   # See the corresponding comment in the FIPS_SHARED case below. In the static
   # module a .data.rel.ro section is rejected by bcm_static_symbols.
@@ -686,28 +695,42 @@ if(FIPS_STATIC)
     )
 
     # ${n}_hashunset.o may contain relocations in the hashed region, just
-    # link-independent ones, which |ld -r| does not evaluate. Link a sample shared
-    # object to evaluate them before computing the hash.
+    # link-independent ones, which |ld -r| does not evaluate. Link a sample
+    # position-independent executable to evaluate them before computing the
+    # hash. A shared object would do as well, but GNU ld 2.38 and older reject
+    # a PC-relative reference to a protected symbol in one. The sample has no
+    # entry point, which the linker may warn about.
     set(BCM_SAMPLE_LINK_FLAGS "")
     if(CMAKE_C_COMPILER_TARGET)
       list(APPEND BCM_SAMPLE_LINK_FLAGS "--target=${CMAKE_C_COMPILER_TARGET}")
     endif()
     separate_arguments(BCM_SAMPLE_C_FLAGS UNIX_COMMAND "${CMAKE_C_FLAGS}")
     add_custom_command(
-      OUTPUT ${n}_relocated.so
+      OUTPUT ${n}_relocated
       COMMAND ${CMAKE_C_COMPILER} ${BCM_SAMPLE_LINK_FLAGS} ${BCM_SAMPLE_C_FLAGS}
-              -shared -nostdlib -Wl,--no-undefined
-              -o ${n}_relocated.so ${n}_hashunset.o ${n}_sample_defs.S
+              -pie -nostdlib
+              -o ${n}_relocated ${n}_hashunset.o ${n}_sample_defs.S
       DEPENDS ${n}_hashunset.o ${n}_sample_defs.S
       WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
       COMMAND_EXPAND_LISTS
     )
 
+    # The markers, the hash and the redirector stubs become local. A
+    # BORINGSSL_PREFIX symbol list made from libcrypto.a then doesn't name the
+    # markers or the hash, which bcm.c refers to by the plain names that the
+    # linker script and bcm_static_symbols define. The stubs, which only the
+    # module refers to, can't clash with another copy of AWS-LC's.
     add_custom_command(
       OUTPUT ${arg_OUTPUT}
-      COMMAND ./inject_hash -o ${arg_OUTPUT} -in-object ${n}_hashunset.o -in-hash ${n}_relocated.so
-      DEPENDS ${n}_hashunset.o ${n}_relocated.so inject_hash
+      COMMAND ./inject_hash -o ${n}_hashed.o -in-object ${n}_hashunset.o -in-hash ${n}_relocated
+      COMMAND ${CMAKE_OBJCOPY} --localize-symbol=BORINGSSL_bcm_text_start
+              --localize-symbol=BORINGSSL_bcm_text_end
+              --localize-symbol=BORINGSSL_bcm_text_hash
+              --wildcard --localize-symbol=AWSLC_bcm_redirector_*
+              ${n}_hashed.o ${arg_OUTPUT}
+      DEPENDS ${n}_hashunset.o ${n}_relocated inject_hash
       WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+      VERBATIM
     )
   endfunction()
 

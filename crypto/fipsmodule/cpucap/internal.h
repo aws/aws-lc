@@ -58,6 +58,10 @@ uint8_t *AWSLC_cpucap_initialized_addr(void) __attribute__((const));
 uint32_t *AWSLC_ia32cap_P_addr(void);
 #endif
 #if defined(AWSLC_FIPS_STATIC_MODULE)
+// BORINGSSL_PREFIX builds have already defined these names to their prefixed
+// forms.
+#undef OPENSSL_ia32cap_P
+#undef OPENSSL_cpucap_initialized
 #define OPENSSL_ia32cap_P (AWSLC_ia32cap_P_addr())
 #define OPENSSL_cpucap_initialized (*AWSLC_cpucap_initialized_addr())
 #endif
@@ -222,6 +226,9 @@ uint8_t *AWSLC_cpucap_initialized_addr(void) __attribute__((const));
 uint32_t *AWSLC_armcap_P_addr(void);
 #endif
 #if defined(AWSLC_FIPS_STATIC_MODULE)
+// See the comment on the x86 definitions.
+#undef OPENSSL_armcap_P
+#undef OPENSSL_cpucap_initialized
 #define OPENSSL_armcap_P (*AWSLC_armcap_P_addr())
 #define OPENSSL_cpucap_initialized (*AWSLC_cpucap_initialized_addr())
 #endif

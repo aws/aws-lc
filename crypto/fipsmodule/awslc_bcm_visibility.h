@@ -17,9 +17,11 @@
 // symbols outside of the module are emitted as direct calls (later pointed at
 // redirector stubs by util/fipstools/bcm_static_symbols) rather than GOT loads.
 //
-// Public API functions keep their |OPENSSL_EXPORT| visibility, which
-// include/openssl/base.h sets to "protected" in the module: still exported from
-// any shared object that libcrypto.a is linked into, but not preemptable.
+// Public API functions keep the visibility include/openssl/base.h gives them,
+// which is "protected" in the module: still exported from any shared object
+// that libcrypto.a is linked into, but not preemptable. This comment doesn't
+// name base.h's export macro, because util/read_public_symbols reads every
+// header that does, and this one fails outside the module build.
 
 #if !defined(AWSLC_FIPS_STATIC_MODULE)
 #error "awslc_bcm_visibility.h is only for the static FIPS module build"

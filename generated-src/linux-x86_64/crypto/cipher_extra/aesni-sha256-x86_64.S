@@ -14,7 +14,7 @@
 .align	16
 aesni_cbc_sha256_enc:
 .cfi_startproc	
- AWSLC_LEAQ_OPENSSL_IA32CAP_P  %r11
+	AWSLC_LEAQ_OPENSSL_IA32CAP_P	%r11
 	movl	$1,%eax
 	cmpq	$0,%rdi
 	je	.Lprobe
