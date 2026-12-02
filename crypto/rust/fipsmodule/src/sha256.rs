@@ -195,7 +195,7 @@ mod block {
 }
 
 impl Sha256Ctx {
-    fn new(h: [u32; 8], md_len: usize) -> Self {
+    pub(crate) fn new(h: [u32; 8], md_len: usize) -> Self {
         Sha256Ctx {
             h,
             nl: 0,
@@ -275,7 +275,7 @@ impl Sha256Ctx {
     /// Finishes the hash and writes its digest to `out`. Returns false, with
     /// the hash still finished, if the context was set up for a digest of
     /// another length than `out`'s.
-    fn finish_into(&mut self, out: &mut [u8]) -> bool {
+    pub(crate) fn finish_into(&mut self, out: &mut [u8]) -> bool {
         self.finish();
         if self.md_len as usize != out.len() {
             return false;
@@ -291,7 +291,7 @@ const SHA224_IV: [u32; 8] = [
     0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4,
 ];
 
-const SHA256_IV: [u32; 8] = [
+pub(crate) const SHA256_IV: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
