@@ -3,11 +3,15 @@
 
 #include <gtest/gtest.h>
 
+#include <string>
 #include <tuple>
 
 #include <openssl/base.h>
 
 #if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #endif
 
@@ -829,6 +833,28 @@ TEST(SSLTest, ZeroReturnShimReadIsNotEOF) {
 }
 
 #if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
+// ListenOnLoopback sets |*out_listener| to a listening TCP socket and
+// |*out_hostname| to its address, in the form used by connect BIOs.
+static void ListenOnLoopback(ScopedFD *out_listener,
+                             std::string *out_hostname) {
+  ScopedFD listener(socket(AF_INET, SOCK_STREAM, 0));
+  ASSERT_TRUE(listener.is_valid());
+  sockaddr_in addr;
+  OPENSSL_memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ASSERT_EQ(
+      bind(listener.get(), reinterpret_cast<sockaddr *>(&addr), sizeof(addr)),
+      0);
+  ASSERT_EQ(listen(listener.get(), 1), 0);
+  socklen_t addr_len = sizeof(addr);
+  ASSERT_EQ(getsockname(listener.get(), reinterpret_cast<sockaddr *>(&addr),
+                        &addr_len),
+            0);
+  *out_hostname = "127.0.0.1:" + std::to_string(ntohs(addr.sin_port));
+  *out_listener = std::move(listener);
+}
+
 // WaitForSocket waits, with a timeout, until the socket of |bio| is ready for
 // |events|.
 static bool WaitForSocket(BIO *bio, short events) {
@@ -839,7 +865,10 @@ static bool WaitForSocket(BIO *bio, short events) {
 // As in OpenSSL, |BIO_new_ssl_connect| returns an SSL BIO whose transport is
 // the connect BIO chained after it, so |BIO_do_connect| establishes the
 // connection and then completes the TLS handshake.
-TEST(SSLTest, BIOConnectHandshake) {
+//
+// The test name contains "Socket" so that the emscripten test filter skips
+// it; that environment has no socket support.
+TEST(SSLTest, BIOSocketConnectHandshake) {
   for (uint16_t version : {TLS1_2_VERSION, TLS1_3_VERSION}) {
     SCOPED_TRACE(GetVersionName(version));
     bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
