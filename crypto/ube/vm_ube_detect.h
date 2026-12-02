@@ -52,6 +52,13 @@ OPENSSL_EXPORT int CRYPTO_get_vm_ube_active(void);
 // currently equivalent to |CRYPTO_get_vm_ube_active|.
 OPENSSL_EXPORT int CRYPTO_get_vm_ube_supported(void);
 
+// CRYPTO_get_vm_ube_sysgenid_active returns 1 if the SysGenID backend was
+// successfully initialized. Otherwise, it returns 0, including when vmclock is
+// the active backend. Entropy source selection uses this rather than
+// |CRYPTO_get_vm_ube_supported|: SysGenID opts out of CPU Jitter, vmclock does
+// not.
+OPENSSL_EXPORT int CRYPTO_get_vm_ube_sysgenid_active(void);
+
 // CRYPTO_get_sysgenid_path returns the path used for the SysGenId interface.
 OPENSSL_EXPORT const char *CRYPTO_get_sysgenid_path(void);
 

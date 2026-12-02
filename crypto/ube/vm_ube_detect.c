@@ -160,18 +160,19 @@ static int try_sysgenid_init(struct vm_ube_state_st *st) {
 // for what is usually just a permissions issue on a root-only device.
 //
 // This detector also feeds entropy source selection: entropy_sources.c's
-// |is_vm_ube_environment| calls |CRYPTO_get_vm_ube_supported|, which reports
-// success only if this function initialized a backend. Previously, a SysGenID
-// node that merely existed was enough to opt out of CPU jitter, even if the
-// process could not open it. Now a backend must open, map, and validate, so in
-// both FIPS and non-FIPS builds:
+// |is_vm_ube_environment| calls |CRYPTO_get_vm_ube_sysgenid_active|, which
+// reports success only if this function initialized the SysGenID backend.
+// Previously, a SysGenID node that merely existed was enough to opt out of CPU
+// jitter, even if the process could not open it. Now the backend must open, map,
+// and validate, so in both FIPS and non-FIPS builds:
 //   - a present but unopenable SysGenID, with no usable vmclock, now selects
 //     CPU jitter;
-//   - a usable vmclock now opts out of CPU jitter;
+//   - vmclock does not opt out of CPU jitter: its counter can change before
+//     the guest kernel has reseeded its RNG, so the OS seed source alone does
+//     not separate clones;
 //   - the choice depends on which device nodes the process can open. These
-//     nodes may be root-only (e.g. /dev/vmclock0 is 0600 root:root on AL2023),
-//     so the same host can select different entropy sources for root and
-//     unprivileged processes.
+//     nodes may be root-only, so the same host can select different entropy
+//     sources for root and unprivileged processes.
 static void do_vm_ube_init(void) {
   vm_ube.state = VM_UBE_STATE_NOT_SUPPORTED;
   vm_ube.backend = VM_UBE_BACKEND_NONE;
@@ -325,6 +326,12 @@ int CRYPTO_get_vm_ube_supported(void) {
   return 1;
 }
 
+int CRYPTO_get_vm_ube_sysgenid_active(void) {
+  CRYPTO_once(&vm_ube_init, do_vm_ube_init);
+
+  return vm_ube.backend == VM_UBE_BACKEND_SYSGENID;
+}
+
 #else  // !defined(OPENSSL_LINUX)
 
 int CRYPTO_get_vm_ube_generation(uint64_t *vm_ube_generation_number) {
@@ -335,6 +342,8 @@ int CRYPTO_get_vm_ube_generation(uint64_t *vm_ube_generation_number) {
 int CRYPTO_get_vm_ube_active(void) { return 0; }
 
 int CRYPTO_get_vm_ube_supported(void) { return 0; }
+
+int CRYPTO_get_vm_ube_sysgenid_active(void) { return 0; }
 
 #endif  // defined(OPENSSL_LINUX)
 

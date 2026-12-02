@@ -124,6 +124,8 @@ TEST(VmUbeGenerationTest, DISABLED_VmclockRetrievalTesting) {
 
   EXPECT_EQ(1, CRYPTO_get_vm_ube_supported());
   EXPECT_EQ(1, CRYPTO_get_vm_ube_active());
+  // vmclock does not opt out of CPU Jitter.
+  EXPECT_EQ(0, CRYPTO_get_vm_ube_sysgenid_active());
 
   uint64_t current_vm_ube_gen_num = 0;
   ASSERT_TRUE(set_vmclock_generation(&vmc_test, 42));
@@ -355,6 +357,7 @@ TEST(VmUbeGenerationTest, DISABLED_SysGenIDretrievalTesting) {
 
   EXPECT_EQ(1, CRYPTO_get_vm_ube_supported());
   EXPECT_EQ(1, CRYPTO_get_vm_ube_active());
+  EXPECT_EQ(1, CRYPTO_get_vm_ube_sysgenid_active());
 
   uint64_t current_vm_ube_gen_num = 0;
   ASSERT_TRUE(set_sgn(&sgn_test, 7));

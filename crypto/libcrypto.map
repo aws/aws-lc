@@ -663,6 +663,7 @@ AWS_LC_1.0 {
     CRYPTO_get_vm_ube_active;
     CRYPTO_get_vm_ube_generation;
     CRYPTO_get_vm_ube_supported;
+    CRYPTO_get_vm_ube_sysgenid_active;
     CRYPTO_get_vmclock_path;
     CRYPTO_has_asm;
     CRYPTO_has_broken_NEON;

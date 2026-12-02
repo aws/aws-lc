@@ -418,17 +418,20 @@ unprivileged process; AWS-LC will try SysGenID instead.
 ## Effect on Entropy Source Selection
 
 VM UBE detection also selects the default entropy source, in both FIPS and
-non-FIPS builds. If a VM UBE backend initializes, AWS-LC seeds from the
-operating system instead of CPU Jitter. If none initializes, AWS-LC uses CPU
-Jitter.
+non-FIPS builds. If the SysGenID backend initializes, AWS-LC seeds from the
+operating system instead of CPU Jitter. Otherwise, including when vmclock is
+the active backend, AWS-LC uses CPU Jitter.
 
-A backend counts as initialized only if the process can open, map, and validate
+vmclock does not switch off CPU Jitter. Its counter can change before the guest
+kernel has reseeded its RNG, so a clone that seeds only from the operating
+system can reseed to the same DRBG state as its siblings.
+
+SysGenID counts as initialized only if the process can open, map, and validate
 its device. Previously, a SysGenID device that merely existed was enough to
 switch off CPU Jitter. As a result:
 
-- A process that can see `/dev/sysgenid` but cannot open it, and has no usable
-  vmclock, now uses CPU Jitter.
-- A process that can use `/dev/vmclock0` now seeds from the operating system.
+- A process that can see `/dev/sysgenid` but cannot open it now uses CPU
+  Jitter, whether or not vmclock is usable.
 - The entropy source depends on device permissions, so root and unprivileged
   processes on the same host can use different sources.
 
