@@ -330,8 +330,10 @@ size_t aesv8_gcm_8x_dec_192(const uint8_t *in, size_t bit_len, uint8_t *out,
 
 // The s2n-bignum AES-128/256-GCM kernels. The 4x kernels are built on every
 // AArch64 platform, like s2n-bignum's AES-XTS. The 8x "_alt" kernels are built
-// on Linux and Apple only. They encode EOR3 with .inst; dispatch still requires
-// CPU support for SHA3.
+// on every Unix AArch64 platform but used only on Linux and Apple, whose
+// run-time CPU detection is the only one to set the CPU-model bits that
+// |CRYPTO_is_ARMv8_GCM_8x_capable| needs. They encode EOR3 with .inst; dispatch
+// still requires CPU support for SHA3.
 #if defined(OPENSSL_LINUX) || defined(OPENSSL_APPLE)
 #define HW_GCM_S2N_BIGNUM_8X
 #endif

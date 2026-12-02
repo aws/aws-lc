@@ -120,9 +120,9 @@ static size_t hw_gcm_encrypt(const uint8_t *in, uint8_t *out, size_t len,
 
   // The 8x-unrolled kernels are used on CPUs that support them: for all input
   // lengths for AES-128 and AES-256, and from 256 bytes for AES-192, whose
-  // OpenSSL 8x kernel is only faster from there. The 8x path is only taken on
-  // Linux and Apple, the only platforms whose CPU detection sets the CPU-model
-  // bits it needs; elsewhere, e.g. on Windows, the 4x kernels are used.
+  // OpenSSL 8x kernel is only faster from there. For AES-128 and AES-256 the 8x
+  // kernels are only used where |HW_GCM_S2N_BIGNUM_8X| is defined, i.e. on
+  // Linux and Apple; elsewhere, e.g. on Windows, the 4x kernels are used.
   switch (key->rounds) {
     case 10:
 #if defined(HW_GCM_S2N_BIGNUM_8X)
@@ -130,44 +130,41 @@ static size_t hw_gcm_encrypt(const uint8_t *in, uint8_t *out, size_t len,
 #if defined(BORINGSSL_DISPATCH_TEST)
         BORINGSSL_function_hit[7] = 1;  // 8x AES-GCM encryption
 #endif
-        aes128_gcm_enc_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
-                           (const s2n_bignum_AES_KEY *)key,
-                           (const uint64_t *)Htable);
-        break;
+        return aes128_gcm_enc_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
+                                  (const s2n_bignum_AES_KEY *)key,
+                                  (const uint64_t *)Htable);
       }
 #endif
 #if defined(BORINGSSL_DISPATCH_TEST)
       BORINGSSL_function_hit[2] = 1;  // 4x AES-GCM encryption
 #endif
-      aes128_gcm_enc(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
-                     (const s2n_bignum_AES_KEY *)key, (const uint64_t *)Htable);
-      break;
+      return aes128_gcm_enc(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
+                            (const s2n_bignum_AES_KEY *)key,
+                            (const uint64_t *)Htable);
     case 12:
       if (CRYPTO_is_ARMv8_GCM_8x_capable() && len >= 256) {
-        aesv8_gcm_8x_enc_192(in, len_blocks * 8, out, Xi, ivec, key, Htable);
-      } else {
-        aes192_gcm_enc_kernel(in, len_blocks * 8, out, Xi, ivec, key, Htable);
+        return aesv8_gcm_8x_enc_192(in, len_blocks * 8, out, Xi, ivec, key,
+                                    Htable);
       }
-      break;
+      // This kernel returns nothing and processes every whole block.
+      aes192_gcm_enc_kernel(in, len_blocks * 8, out, Xi, ivec, key, Htable);
+      return len_blocks;
     case 14:
 #if defined(HW_GCM_S2N_BIGNUM_8X)
       if (CRYPTO_is_ARMv8_GCM_8x_capable()) {
-        aes256_gcm_enc_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
-                           (const s2n_bignum_AES_KEY *)key,
-                           (const uint64_t *)Htable);
-        break;
+        return aes256_gcm_enc_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
+                                  (const s2n_bignum_AES_KEY *)key,
+                                  (const uint64_t *)Htable);
       }
 #endif
-      aes256_gcm_enc(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
-                     (const s2n_bignum_AES_KEY *)key, (const uint64_t *)Htable);
-      break;
+      return aes256_gcm_enc(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
+                            (const s2n_bignum_AES_KEY *)key,
+                            (const uint64_t *)Htable);
     default:
       // The subsequent logic after returning can process
       // the input or return an error.
       return 0;
   }
-
-  return len_blocks;
 }
 
 static size_t hw_gcm_decrypt(const uint8_t *in, uint8_t *out, size_t len,
@@ -180,48 +177,45 @@ static size_t hw_gcm_decrypt(const uint8_t *in, uint8_t *out, size_t len,
 
   // The 8x-unrolled kernels are used on CPUs that support them: for all input
   // lengths for AES-128 and AES-256, and from 256 bytes for AES-192, whose
-  // OpenSSL 8x kernel is only faster from there. The 8x path is only taken on
-  // Linux and Apple, the only platforms whose CPU detection sets the CPU-model
-  // bits it needs; elsewhere, e.g. on Windows, the 4x kernels are used.
+  // OpenSSL 8x kernel is only faster from there. For AES-128 and AES-256 the 8x
+  // kernels are only used where |HW_GCM_S2N_BIGNUM_8X| is defined, i.e. on
+  // Linux and Apple; elsewhere, e.g. on Windows, the 4x kernels are used.
   switch (key->rounds) {
     case 10:
 #if defined(HW_GCM_S2N_BIGNUM_8X)
       if (CRYPTO_is_ARMv8_GCM_8x_capable()) {
-        aes128_gcm_dec_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
-                           (const s2n_bignum_AES_KEY *)key,
-                           (const uint64_t *)Htable);
-        break;
+        return aes128_gcm_dec_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
+                                  (const s2n_bignum_AES_KEY *)key,
+                                  (const uint64_t *)Htable);
       }
 #endif
-      aes128_gcm_dec(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
-                     (const s2n_bignum_AES_KEY *)key, (const uint64_t *)Htable);
-      break;
+      return aes128_gcm_dec(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
+                            (const s2n_bignum_AES_KEY *)key,
+                            (const uint64_t *)Htable);
     case 12:
       if (CRYPTO_is_ARMv8_GCM_8x_capable() && len >= 256) {
-        aesv8_gcm_8x_dec_192(in, len_blocks * 8, out, Xi, ivec, key, Htable);
-      } else {
-        aes192_gcm_dec_kernel(in, len_blocks * 8, out, Xi, ivec, key, Htable);
+        return aesv8_gcm_8x_dec_192(in, len_blocks * 8, out, Xi, ivec, key,
+                                    Htable);
       }
-      break;
+      // This kernel returns nothing and processes every whole block.
+      aes192_gcm_dec_kernel(in, len_blocks * 8, out, Xi, ivec, key, Htable);
+      return len_blocks;
     case 14:
 #if defined(HW_GCM_S2N_BIGNUM_8X)
       if (CRYPTO_is_ARMv8_GCM_8x_capable()) {
-        aes256_gcm_dec_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
-                           (const s2n_bignum_AES_KEY *)key,
-                           (const uint64_t *)Htable);
-        break;
+        return aes256_gcm_dec_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
+                                  (const s2n_bignum_AES_KEY *)key,
+                                  (const uint64_t *)Htable);
       }
 #endif
-      aes256_gcm_dec(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
-                     (const s2n_bignum_AES_KEY *)key, (const uint64_t *)Htable);
-      break;
+      return aes256_gcm_dec(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
+                            (const s2n_bignum_AES_KEY *)key,
+                            (const uint64_t *)Htable);
     default:
       // The subsequent logic after returning can process
       // the input or return an error.
       return 0;
   }
-
-  return len_blocks;
 }
 
 #endif  // HW_GCM && AARCH64
