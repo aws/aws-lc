@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
   actions: read
+  pull-requests: read
 
 env:
   WORK_DIR: ${{ github.workspace }}/autofix-work
@@ -23,6 +24,7 @@ jobs:
         image:linux-5.0
         instance-size:small
     outputs:
+      failing: ${{ steps.targets.outputs.failing }}
       targets: ${{ steps.targets.outputs.targets }}
     steps:
       - &checkout
@@ -42,7 +44,14 @@ jobs:
         working-directory: tests/ci/integration
         env:
           AWSLC_SHA: ${{ github.event.workflow_run.head_sha }}
-        run: echo "targets=$(python3 -m autofix recognize "$GITHUB_WORKSPACE/autofix-reports")" >> "$GITHUB_OUTPUT"
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          failing=$(python3 -m autofix recognize "$GITHUB_WORKSPACE/autofix-reports")
+          open=$(gh pr list --repo "$GITHUB_REPOSITORY" --limit 1000 --json headRefName,headRepositoryOwner \
+            --jq 'map(select(.headRepositoryOwner.login == "crypto-alg") | .headRefName)')
+          targets=$(jq -c --argjson open "$open" 'map(select("autofix/" + .name | IN($open[]) | not))' <<< "$failing")
+          echo "failing=$(jq -r 'map(.name) | join(" ")' <<< "$failing")" >> "$GITHUB_OUTPUT"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
       - name: Download each failing integration's logs
         env:
           GH_TOKEN: ${{ github.token }}
@@ -137,6 +146,7 @@ jobs:
         working-directory: tests/ci/integration
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+          FAILING_TARGETS: ${{ needs.get-failing-integrations.outputs.failing }}
         run: python3 -m autofix reason
       - &upload
         uses: actions/upload-artifact@v7
@@ -178,7 +188,7 @@ jobs:
         env:
           NAME: ${{ matrix.name }}
         run: |
-          aws s3 cp "$WORK_DIR/out" "s3://${AWS_ACCOUNT_ID}-aws-lc-autofix-integration-failures/$(date -u +%F)-$NAME" \
+          aws s3 cp "$WORK_DIR/out" "s3://${AWS_ACCOUNT_ID}-aws-lc-autofix-integration-failures/$(date -u +%F)-$NAME-$GITHUB_RUN_ID" \
             --recursive --exclude "logs/*"
 
   resolve:
