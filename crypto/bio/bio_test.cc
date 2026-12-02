@@ -105,8 +105,8 @@ static void CheckBase64ChainIO() {
     ASSERT_EQ(1, BIO_flush(encoder.get()));
     memory.reset(BIO_pop(encoder.get()));
     ASSERT_TRUE(memory);
-    const uint8_t *contents;
-    size_t len;
+    const uint8_t *contents = nullptr;
+    size_t len = 0;
     ASSERT_TRUE(BIO_mem_contents(memory.get(), &contents, &len));
     EXPECT_EQ(Bytes(no_newline ? "aGVsbG8=" : "aGVsbG8=\n"),
               Bytes(contents, len));
@@ -292,7 +292,6 @@ TEST(BIOTest, ChainNotificationsWithoutCtrl) {
     EXPECT_EQ(0u, ERR_get_error());
   }
 }
-
 
 TEST(BIOTest, RetrySpecial) {
   bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
