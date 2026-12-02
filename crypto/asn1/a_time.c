@@ -181,7 +181,7 @@ int ASN1_TIME_diff(int *out_days, int *out_seconds, const ASN1_TIME *from,
 }
 
 int ASN1_TIME_compare(const ASN1_TIME *a, const ASN1_TIME *b) {
-  int days, seconds;
+  int days = 0, seconds = 0;
   if (!ASN1_TIME_diff(&days, &seconds, b, a)) {
     return -2;
   }

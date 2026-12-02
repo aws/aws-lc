@@ -3672,8 +3672,8 @@ int SSL_set_tlsext_status_ocsp_resp(SSL *ssl, uint8_t *resp, size_t resp_len) {
 }
 
 size_t SSL_get_tlsext_status_ocsp_resp(const SSL *ssl, void *out) {
-  const uint8_t *response;
-  size_t response_len;
+  const uint8_t *response = nullptr;
+  size_t response_len = 0;
   SSL_get0_ocsp_response(ssl, &response, &response_len);
   // |out| may point to either a mutable or a const byte pointer. Copy its
   // representation to avoid accessing the pointer object through the wrong
