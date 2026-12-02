@@ -620,86 +620,98 @@ if(FIPS_STATIC)
   file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bcm_extern_objects.rsp"
        CONTENT "$<JOIN:${BCM_EXTERN_OBJECTS},\n>\n")
 
-  add_custom_command(
-    OUTPUT bcm_redirectors.S bcm_redefine_syms.txt
-    COMMAND ./bcm_static_symbols -redirect
-            -in $<TARGET_FILE:bcm_library>
-            -extern-objects bcm_extern_objects.rsp
-            -out-asm bcm_redirectors.S
-            -out-syms bcm_redefine_syms.txt
-    DEPENDS
-    bcm_library
-    bcm_static_symbols
-    ${BCM_EXTERN_TARGETS}
-    ${BCM_EXTERN_OBJECTS}
-    ${CMAKE_CURRENT_BINARY_DIR}/bcm_extern_objects.rsp
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  )
-
-  add_library(
-    bcm_redirectors
-
-    OBJECT
-
-    ${CMAKE_CURRENT_BINARY_DIR}/bcm_redirectors.S
-  )
-
-  add_custom_command(
-    OUTPUT libbcm_library_redirected.a
-    COMMAND ${CMAKE_OBJCOPY} --redefine-syms=bcm_redefine_syms.txt
-            $<TARGET_FILE:bcm_library> libbcm_library_redirected.a
-    DEPENDS bcm_library bcm_redefine_syms.txt
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  )
-
-  add_custom_command(
-    OUTPUT bcm_hashunset.o
-    COMMAND ${CMAKE_LINKER} -r -T ${CMAKE_CURRENT_SOURCE_DIR}/fips_static.lds
-            -o bcm_hashunset.o
-            $<TARGET_OBJECTS:bcm_redirectors>
-            --whole-archive libbcm_library_redirected.a --no-whole-archive
-    DEPENDS
-    bcm_redirectors
-    $<TARGET_OBJECTS:bcm_redirectors>
-    libbcm_library_redirected.a
-    ${CMAKE_CURRENT_SOURCE_DIR}/fips_static.lds
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-    COMMAND_EXPAND_LISTS
-  )
-
-  add_custom_command(
-    OUTPUT bcm_sample_defs.S
-    COMMAND ./bcm_static_symbols -verify -in bcm_hashunset.o -out-defs bcm_sample_defs.S
-    DEPENDS bcm_hashunset.o bcm_static_symbols
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  )
-
-  # bcm_hashunset.o may contain relocations in the hashed region, just
-  # link-independent ones, which |ld -r| does not evaluate. Link a sample shared
-  # object to evaluate them before computing the hash.
-  set(BCM_SAMPLE_LINK_FLAGS "")
-  if(CMAKE_C_COMPILER_TARGET)
-    list(APPEND BCM_SAMPLE_LINK_FLAGS "--target=${CMAKE_C_COMPILER_TARGET}")
-  endif()
-  separate_arguments(BCM_SAMPLE_C_FLAGS UNIX_COMMAND "${CMAKE_C_FLAGS}")
-  add_custom_command(
-    OUTPUT bcm_relocated.so
-    COMMAND ${CMAKE_C_COMPILER} ${BCM_SAMPLE_LINK_FLAGS} ${BCM_SAMPLE_C_FLAGS}
-            -shared -nostdlib -Wl,--no-undefined
-            -o bcm_relocated.so bcm_hashunset.o bcm_sample_defs.S
-    DEPENDS bcm_hashunset.o bcm_sample_defs.S
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-    COMMAND_EXPAND_LISTS
-  )
-
   go_executable(inject_hash
                 github.com/aws/aws-lc/util/fipstools/inject_hash)
-  add_custom_command(
-    OUTPUT bcm.o
-    COMMAND ./inject_hash -o bcm.o -in-object bcm_hashunset.o -in-hash bcm_relocated.so
-    DEPENDS bcm_hashunset.o bcm_relocated.so inject_hash
-    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
-  )
+
+  # fips_static_module(NAME <name> LIBRARY <target> OUTPUT <object>)
+  #
+  # Runs steps 2 to 7 on LIBRARY, a static library of a module's objects, and
+  # writes the module to OUTPUT. NAME prefixes the files in between.
+  function(fips_static_module)
+    cmake_parse_arguments(arg "" "NAME;LIBRARY;OUTPUT" "" ${ARGN})
+    set(n ${arg_NAME})
+
+    add_custom_command(
+      OUTPUT ${n}_redirectors.S ${n}_redefine_syms.txt
+      COMMAND ./bcm_static_symbols -redirect
+              -in $<TARGET_FILE:${arg_LIBRARY}>
+              -extern-objects bcm_extern_objects.rsp
+              -out-asm ${n}_redirectors.S
+              -out-syms ${n}_redefine_syms.txt
+      DEPENDS
+      ${arg_LIBRARY}
+      bcm_static_symbols
+      ${BCM_EXTERN_TARGETS}
+      ${BCM_EXTERN_OBJECTS}
+      ${CMAKE_CURRENT_BINARY_DIR}/bcm_extern_objects.rsp
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+
+    add_library(
+      ${n}_redirectors
+
+      OBJECT
+
+      ${CMAKE_CURRENT_BINARY_DIR}/${n}_redirectors.S
+    )
+
+    add_custom_command(
+      OUTPUT lib${arg_LIBRARY}_redirected.a
+      COMMAND ${CMAKE_OBJCOPY} --redefine-syms=${n}_redefine_syms.txt
+              $<TARGET_FILE:${arg_LIBRARY}> lib${arg_LIBRARY}_redirected.a
+      DEPENDS ${arg_LIBRARY} ${n}_redefine_syms.txt
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+
+    add_custom_command(
+      OUTPUT ${n}_hashunset.o
+      COMMAND ${CMAKE_LINKER} -r -T ${CMAKE_CURRENT_SOURCE_DIR}/fips_static.lds
+              -o ${n}_hashunset.o
+              $<TARGET_OBJECTS:${n}_redirectors>
+              --whole-archive lib${arg_LIBRARY}_redirected.a --no-whole-archive
+      DEPENDS
+      ${n}_redirectors
+      $<TARGET_OBJECTS:${n}_redirectors>
+      lib${arg_LIBRARY}_redirected.a
+      ${CMAKE_CURRENT_SOURCE_DIR}/fips_static.lds
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+      COMMAND_EXPAND_LISTS
+    )
+
+    add_custom_command(
+      OUTPUT ${n}_sample_defs.S
+      COMMAND ./bcm_static_symbols -verify -in ${n}_hashunset.o -out-defs ${n}_sample_defs.S
+      DEPENDS ${n}_hashunset.o bcm_static_symbols
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+
+    # ${n}_hashunset.o may contain relocations in the hashed region, just
+    # link-independent ones, which |ld -r| does not evaluate. Link a sample shared
+    # object to evaluate them before computing the hash.
+    set(BCM_SAMPLE_LINK_FLAGS "")
+    if(CMAKE_C_COMPILER_TARGET)
+      list(APPEND BCM_SAMPLE_LINK_FLAGS "--target=${CMAKE_C_COMPILER_TARGET}")
+    endif()
+    separate_arguments(BCM_SAMPLE_C_FLAGS UNIX_COMMAND "${CMAKE_C_FLAGS}")
+    add_custom_command(
+      OUTPUT ${n}_relocated.so
+      COMMAND ${CMAKE_C_COMPILER} ${BCM_SAMPLE_LINK_FLAGS} ${BCM_SAMPLE_C_FLAGS}
+              -shared -nostdlib -Wl,--no-undefined
+              -o ${n}_relocated.so ${n}_hashunset.o ${n}_sample_defs.S
+      DEPENDS ${n}_hashunset.o ${n}_sample_defs.S
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+      COMMAND_EXPAND_LISTS
+    )
+
+    add_custom_command(
+      OUTPUT ${arg_OUTPUT}
+      COMMAND ./inject_hash -o ${arg_OUTPUT} -in-object ${n}_hashunset.o -in-hash ${n}_relocated.so
+      DEPENDS ${n}_hashunset.o ${n}_relocated.so inject_hash
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+  endfunction()
+
+  fips_static_module(NAME bcm LIBRARY bcm_library OUTPUT bcm.o)
 
   # The outputs of add_custom_command cannot be referenced outside of the
   # CMakeLists.txt that defines it. Thus we have to wrap bcm.o in a custom target
