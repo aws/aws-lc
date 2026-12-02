@@ -458,9 +458,9 @@ static void rand_state_initialize(struct rand_thread_local_state *state) {
 // cause the content of |user_pred_resistance| to be mixed in as prediction
 // resistance. The latter ensures that |user_pred_resistance| is not used.
 //
-// If the state has just been initialized, then |ctr_drbg_state_is_fresh| is 1.
-// Otherwise, 0. In that case, |unavailable_before_initial_seed| is 1 if UBE
-// detection was already unavailable before the initial seed was sourced.
+// If the state has just been initialized, then |ctr_drbg_state_is_fresh| is 1
+// and |unavailable_before_initial_seed| is 1 if UBE detection was already
+// unavailable before the initial seed was sourced. Otherwise, both are 0.
 static void rand_bytes_core(
   struct rand_thread_local_state *state,
   uint8_t *out, size_t out_len,
