@@ -42,3 +42,27 @@ const EVP_PKEY_METHOD *const *AWSLC_non_fips_pkey_evp_methods(void) {
 const EVP_PKEY_ASN1_METHOD *const *AWSLC_non_fips_pkey_evp_asn1_methods(void) {
   return asn1_evp_pkey_methods;
 }
+
+const EVP_PKEY_ASN1_METHOD *AWSLC_ed25519_asn1_meth(void) {
+  return &ed25519_asn1_meth;
+}
+
+const EVP_PKEY_ASN1_METHOD *AWSLC_ed25519ph_asn1_meth(void) {
+  return &ed25519ph_asn1_meth;
+}
+
+const EVP_PKEY_ASN1_METHOD *AWSLC_x25519_asn1_meth(void) {
+  return &x25519_asn1_meth;
+}
+
+const EVP_PKEY_ASN1_METHOD *AWSLC_hmac_asn1_meth(void) {
+  return &hmac_asn1_meth;
+}
+
+const EVP_PKEY_ASN1_METHOD *AWSLC_kem_asn1_meth(void) {
+  return &kem_asn1_meth;
+}
+
+const EVP_PKEY_ASN1_METHOD *AWSLC_pqdsa_asn1_meth(void) {
+  return &pqdsa_asn1_meth;
+}

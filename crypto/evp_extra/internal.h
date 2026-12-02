@@ -55,4 +55,16 @@ const EVP_PKEY_METHOD *const *AWSLC_non_fips_pkey_evp_methods(void);
 // size |ASN1_EVP_PKEY_METHODS|.
 const EVP_PKEY_ASN1_METHOD *const *AWSLC_non_fips_pkey_evp_asn1_methods(void);
 
+// The following return the corresponding |*_asn1_meth| tables, which are
+// defined outside of the FIPS module. The module must use these functions
+// rather than take the address of the tables directly: in the static FIPS
+// build, a direct reference to data outside of the module would be a
+// link-dependent relocation inside the module's hashed code.
+const EVP_PKEY_ASN1_METHOD *AWSLC_ed25519_asn1_meth(void);
+const EVP_PKEY_ASN1_METHOD *AWSLC_ed25519ph_asn1_meth(void);
+const EVP_PKEY_ASN1_METHOD *AWSLC_x25519_asn1_meth(void);
+const EVP_PKEY_ASN1_METHOD *AWSLC_hmac_asn1_meth(void);
+const EVP_PKEY_ASN1_METHOD *AWSLC_kem_asn1_meth(void);
+const EVP_PKEY_ASN1_METHOD *AWSLC_pqdsa_asn1_meth(void);
+
 #endif

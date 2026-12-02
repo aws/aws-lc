@@ -182,8 +182,9 @@ jobs:
       fail-fast: false
       matrix:
         # Every compiler version gets the FIPS static build, the most
-        # compiler-sensitive configuration because delocate rewrites the
-        # compiler's own assembly output. The fips and shared axes exercise build
+        # compiler-sensitive configuration because its integrity hash is fixed
+        # before the final link, so the compiler's output must contain only
+        # link-independent relocations in the module. The fips and shared axes exercise build
         # plumbing rather than codegen, so crossing them with all 17 versions cost
         # 68 cells and 688 minutes per push. The range endpoints of each compiler
         # family keep the full grid, where a config-specific compiler bug is most
@@ -229,6 +230,8 @@ jobs:
       image: ghcr.io/mattkretz/cplusplus-ci/${{ matrix.compiler }}
     steps:
       - uses: actions/checkout@v7
+      - name: Install Rust
+        run: ./tests/ci/install_rust.sh
       - uses: actions/setup-go@v7
         with:
           go-version: ">=1.18"
@@ -393,6 +396,8 @@ jobs:
         run: |
           apt-get update
           apt-get install -y cmake ninja-build
+      - name: Install Rust
+        run: ./tests/ci/install_rust.sh
       - name: GCC 14 hack
         if: matrix.gcc_version == '14'
         # Suppress false positive stringop-overflow and array-bounds warnings w/ GCC-14
@@ -469,9 +474,11 @@ jobs:
           MATRIX_CLANG_VERSION: ${{ matrix.clang_version }}
         run: |
           apt-get update
-          apt-get install -y build-essential cmake ninja-build "clang-${MATRIX_CLANG_VERSION}"
+          apt-get install -y build-essential cmake ninja-build curl "clang-${MATRIX_CLANG_VERSION}"
           echo "CC=/usr/bin/clang-${MATRIX_CLANG_VERSION}" >> $GITHUB_ENV
           echo "CXX=/usr/bin/clang++-${MATRIX_CLANG_VERSION}" >> $GITHUB_ENV
+      - name: Install Rust
+        run: ./tests/ci/install_rust.sh
       - name: Setup ${{ (matrix.fips == 1 && 'FIPS') || 'non-FIPS' }} Build
         env:
           MATRIX_FIPS: ${{ matrix.fips }}
@@ -508,9 +515,11 @@ jobs:
           MATRIX_CLANG_VERSION: ${{ matrix.clang_version }}
         run: |
           apt-get update
-          apt-get install -y build-essential cmake ninja-build "clang-${MATRIX_CLANG_VERSION}"
+          apt-get install -y build-essential cmake ninja-build curl "clang-${MATRIX_CLANG_VERSION}"
           echo "CC=/usr/bin/clang-${MATRIX_CLANG_VERSION}" >> $GITHUB_ENV
           echo "CXX=/usr/bin/clang++-${MATRIX_CLANG_VERSION}" >> $GITHUB_ENV
+      - name: Install Rust
+        run: ./tests/ci/install_rust.sh
       - name: Setup ${{ (matrix.fips == 1 && 'FIPS') || 'non-FIPS' }} Build
         env:
           MATRIX_FIPS: ${{ matrix.fips }}
@@ -550,9 +559,11 @@ jobs:
           MATRIX_CLANG_VERSION: ${{ matrix.clang_version }}
         run: |
           apt-get update
-          apt-get install -y build-essential cmake ninja-build "clang-${MATRIX_CLANG_VERSION}"
+          apt-get install -y build-essential cmake ninja-build curl "clang-${MATRIX_CLANG_VERSION}"
           echo "CC=/usr/bin/clang-${MATRIX_CLANG_VERSION}" >> $GITHUB_ENV
           echo "CXX=/usr/bin/clang++-${MATRIX_CLANG_VERSION}" >> $GITHUB_ENV
+      - name: Install Rust
+        run: ./tests/ci/install_rust.sh
       - name: Setup ${{ (matrix.fips == 1 && 'FIPS') || 'non-FIPS' }} Build
         env:
           MATRIX_FIPS: ${{ matrix.fips }}
@@ -578,6 +589,8 @@ jobs:
     container: gcc:14.4
     steps:
       - uses: actions/checkout@v7
+      - name: Install Rust
+        run: ./tests/ci/install_rust.sh
       - uses: actions/setup-go@v7
         with:
           go-version: ">=1.18"
@@ -625,6 +638,8 @@ jobs:
       image: ghcr.io/mattkretz/cplusplus-ci/${{ matrix.compiler }}
     steps:
       - uses: actions/checkout@v7
+      - name: Install Rust
+        run: ./tests/ci/install_rust.sh
       - uses: actions/setup-go@v7
         with:
           go-version: ">=1.18"

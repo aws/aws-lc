@@ -22,6 +22,18 @@ const uint8_t BORINGSSL_bcm_text_hash[32] = {
     0xf6, 0x94, 0x9a, 0xfc, 0x83, 0x68, 0x27, 0xcb, 0xa0, 0xa0, 0x9f,
     0x6b, 0x6f, 0xde, 0x52, 0xcd, 0xe2, 0xcd, 0xff, 0x31, 0x80,
 };
+#elif defined(BORINGSSL_FIPS) && defined(AWSLC_FIPS_FAILURE_CALLBACK) && \
+    defined(__ELF__) && defined(__GNUC__)
+#include "../internal.h"
+
+// The static FIPS module cannot reference the weak, link-time resolved
+// |AWS_LC_fips_failure_callback| directly. This accessor lives outside of the
+// module and is called from it instead.
+void AWS_LC_fips_failure_callback(const char *message) __attribute__((weak));
+
+void (*AWSLC_fips_failure_callback_get(void))(const char *message) {
+  return AWS_LC_fips_failure_callback;
+}
 #else
 // C requires a translation unit to contain at least one declaration. Since
 // BORINGSSL_FIPS or BORINGSSL_SHARED_LIBRARY is not defined, this file is

@@ -140,7 +140,6 @@ static void handle_cpu_env(uint32_t *out, const char *in) {
   }
 }
 
-extern uint8_t OPENSSL_cpucap_initialized;
 
 static int amd_rdrand_maybe_apply_restrictions(const uint32_t family,
                                                const uint32_t model) {

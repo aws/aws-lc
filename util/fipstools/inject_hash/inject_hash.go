@@ -3,7 +3,9 @@
 
 // inject_hash parses an archive containing a file object file. It finds a FIPS
 // module inside that object, calculates its hash and replaces the default hash
-// value in the object with the calculated value.
+// value in the object with the calculated value. With -rust, it does the same
+// in a shared library for the module region of bcm-rust.o, bcm.o's Rust
+// counterpart.
 package main
 
 import (
@@ -12,6 +14,7 @@ import (
 	"crypto/sha256"
 	"debug/elf"
 	"debug/macho"
+	"debug/pe"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -24,7 +27,11 @@ import (
 	"github.com/aws/aws-lc/util/fipstools/fipscommon"
 )
 
-func doLinux(objectBytes []byte, isStatic bool) ([]byte, []byte, error) {
+// doLinux extracts the module from an ELF object or shared library, between
+// the |markers|_text_start and |markers|_text_end symbols. If |textOnly| is
+// true, the module is a single range in .text, which also contains the
+// module's read-only data, and any .rodata section is ignored.
+func doLinux(objectBytes []byte, isStatic, textOnly bool, markers string) ([]byte, []byte, error) {
 
 	object, err := elf.NewFile(bytes.NewReader(objectBytes))
 	if err != nil {
@@ -41,6 +48,9 @@ func doLinux(objectBytes []byte, isStatic bool) ([]byte, []byte, error) {
 			textSectionIndex = elf.SectionIndex(i)
 			textSection = section
 		case ".rodata":
+			if textOnly {
+				continue
+			}
 			rodataSectionIndex = elf.SectionIndex(i)
 			rodataSection = section
 		}
@@ -83,22 +93,22 @@ func doLinux(objectBytes []byte, isStatic bool) ([]byte, []byte, error) {
 
 		value := symbol.Value - base
 		switch symbol.Name {
-		case "BORINGSSL_bcm_text_start":
+		case markers + "_text_start":
 			if textStart != nil {
 				return nil, nil, errors.New("duplicate start symbol found")
 			}
 			textStart = &value
-		case "BORINGSSL_bcm_text_end":
+		case markers + "_text_end":
 			if textEnd != nil {
 				return nil, nil, errors.New("duplicate end symbol found")
 			}
 			textEnd = &value
-		case "BORINGSSL_bcm_rodata_start":
+		case markers + "_rodata_start":
 			if rodataStart != nil {
 				return nil, nil, errors.New("duplicate rodata start symbol found")
 			}
 			rodataStart = &value
-		case "BORINGSSL_bcm_rodata_end":
+		case markers + "_rodata_end":
 			if rodataEnd != nil {
 				return nil, nil, errors.New("duplicate rodata end symbol found")
 			}
@@ -157,11 +167,25 @@ func doLinux(objectBytes []byte, isStatic bool) ([]byte, []byte, error) {
 	return moduleText, moduleROData, nil
 }
 
-func doAppleOS(objectBytes []byte) ([]byte, []byte, error) {
+func doAppleOS(objectBytes []byte, rust bool) ([]byte, []byte, error) {
 
 	object, err := macho.NewFile(bytes.NewReader(objectBytes))
 	if err != nil {
 		return nil, nil, errors.New("failed to parse object: " + err.Error())
+	}
+
+	// bcm-rust.o's module region is a section of its own, which its partial
+	// link makes from its code and constants (cmake/cargo.cmake).
+	if rust {
+		section := object.Section("__bcm_rust")
+		if section == nil || section.Seg != "__TEXT" {
+			return nil, nil, errors.New("failed to find __TEXT,__bcm_rust section in object")
+		}
+		moduleText, err := section.Data()
+		if err != nil {
+			return nil, nil, errors.New("failed to read __bcm_rust: " + err.Error())
+		}
+		return moduleText, nil, nil
 	}
 
 	// Find the __text and, optionally, __const sections.
@@ -349,7 +373,96 @@ func doWindows(objectBytes []byte, mapPath string) ([]byte, []byte, error) {
 	return moduleText, moduleROData, nil
 }
 
-func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, mapFile string) error {
+// doWindowsRust finds bcm-rust.o's module region in a DLL, from its markers in
+// the linker map file (cmake/rust_crate_object_fold.cmake). The module has no
+// separate rodata region: its constants are in the region too.
+func doWindowsRust(objectBytes []byte, mapPath string) ([]byte, error) {
+	symbolAddrs, err := fipscommon.ParseMapFile(mapPath)
+	if err != nil {
+		return nil, err
+	}
+	peInfo, err := fipscommon.ParsePE(objectBytes)
+	if err != nil {
+		return nil, err
+	}
+	const startSym, endSym = "BORINGSSL_bcm_rust_text_start", "BORINGSSL_bcm_rust_text_end"
+	startOff, err := peInfo.ResolveSymbolFileOffset(symbolAddrs, startSym)
+	if err != nil {
+		return nil, err
+	}
+	endOff, err := peInfo.ResolveSymbolFileOffset(symbolAddrs, endSym)
+	if err != nil {
+		return nil, err
+	}
+	if startOff >= endOff || endOff > uint64(len(objectBytes)) {
+		return nil, fmt.Errorf("invalid boundaries: start=0x%x end=0x%x filesize=%d", startOff, endOff, len(objectBytes))
+	}
+	if err := checkNoBaseRelocations(peInfo, symbolAddrs[startSym]-peInfo.ImageBase, symbolAddrs[endSym]-peInfo.ImageBase); err != nil {
+		return nil, err
+	}
+	return objectBytes[startOff:endOff], nil
+}
+
+// checkNoBaseRelocations fails if the loader would patch any byte from RVA
+// start to end, which happens to an absolute address in a DLL that doesn't
+// load at its preferred base. COFF has no .data.rel.ro, so a constant that
+// holds a pointer stays in the module region, and only this catches it.
+func checkNoBaseRelocations(peInfo *fipscommon.PEInfo, start, end uint64) error {
+	var dir pe.DataDirectory
+	switch oh := peInfo.File.OptionalHeader.(type) {
+	case *pe.OptionalHeader64:
+		if len(oh.DataDirectory) > pe.IMAGE_DIRECTORY_ENTRY_BASERELOC {
+			dir = oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC]
+		}
+	case *pe.OptionalHeader32:
+		if len(oh.DataDirectory) > pe.IMAGE_DIRECTORY_ENTRY_BASERELOC {
+			dir = oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC]
+		}
+	}
+	if dir.Size == 0 {
+		return nil
+	}
+	var relocs []byte
+	for _, section := range peInfo.File.Sections {
+		if dir.VirtualAddress >= section.VirtualAddress && dir.VirtualAddress < section.VirtualAddress+section.VirtualSize {
+			data, err := section.Data()
+			if err != nil {
+				return err
+			}
+			offset := dir.VirtualAddress - section.VirtualAddress
+			if uint64(offset)+uint64(dir.Size) > uint64(len(data)) {
+				return errors.New("base relocation table runs past its section")
+			}
+			relocs = data[offset : offset+dir.Size]
+			break
+		}
+	}
+	if relocs == nil {
+		return errors.New("base relocation table not found in any section")
+	}
+	for len(relocs) >= 8 {
+		page := uint64(binary.LittleEndian.Uint32(relocs))
+		size := binary.LittleEndian.Uint32(relocs[4:])
+		if size < 8 || uint64(size) > uint64(len(relocs)) {
+			return errors.New("malformed base relocation block")
+		}
+		for entries := relocs[8:size]; len(entries) >= 2; entries = entries[2:] {
+			entry := binary.LittleEndian.Uint16(entries)
+			if entry>>12 == 0 { // IMAGE_REL_BASED_ABSOLUTE, padding
+				continue
+			}
+			rva := page + uint64(entry&0xfff)
+			// The widest field a base relocation patches is 8 bytes.
+			if rva+8 > start && rva < end {
+				return fmt.Errorf("the loader patches RVA 0x%x, in bcm-rust.o's module region 0x%x-0x%x", rva, start, end)
+			}
+		}
+		relocs = relocs[size:]
+	}
+	return nil
+}
+
+func do(outPath, oInput string, arInput string, hashInput string, appleOS bool, windowsOS bool, mapFile string, rust bool) error {
 	var objectBytes []byte
 	var isStatic bool
 	var perm os.FileMode
@@ -360,6 +473,10 @@ func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, ma
 
 	if windowsOS && len(mapFile) == 0 {
 		return fmt.Errorf("-map is required when -windows is set")
+	}
+
+	if rust && len(oInput) == 0 {
+		return fmt.Errorf("-rust takes an object with -in-object")
 	}
 
 	if len(arInput) > 0 {
@@ -416,14 +533,35 @@ func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, ma
 		return fmt.Errorf("exactly one of -in-archive or -in-object is required")
 	}
 
+	markers := "BORINGSSL_bcm"
+	if rust {
+		markers = "BORINGSSL_bcm_rust"
+	}
 	var moduleText, moduleROData []byte
 	var err error
-	if windowsOS {
+	if len(hashInput) > 0 {
+		// The object to patch is a partially-linked static module whose
+		// hashed region may contain link-independent relocations, which
+		// |ld -r| leaves unevaluated. |hashInput| is a sample executable
+		// linked from it, in which the linker has evaluated them. Since they
+		// are link-independent, the relocated bytes are the same in every
+		// final link. See util/fipstools/bcm_static_symbols.
+		if appleOS || windowsOS || len(oInput) == 0 {
+			return fmt.Errorf("-in-hash requires -in-object and is only supported for ELF")
+		}
+		hashBytes, err := os.ReadFile(hashInput)
+		if err != nil {
+			return err
+		}
+		moduleText, moduleROData, err = doLinux(hashBytes, false, true, markers)
+	} else if windowsOS && rust {
+		moduleText, err = doWindowsRust(objectBytes, mapFile)
+	} else if windowsOS {
 		moduleText, moduleROData, err = doWindows(objectBytes, mapFile)
 	} else if appleOS {
-		moduleText, moduleROData, err = doAppleOS(objectBytes)
+		moduleText, moduleROData, err = doAppleOS(objectBytes, rust)
 	} else {
-		moduleText, moduleROData, err = doLinux(objectBytes, isStatic)
+		moduleText, moduleROData, err = doLinux(objectBytes, isStatic, rust, markers)
 	}
 
 	if err != nil {
@@ -450,12 +588,16 @@ func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, ma
 	// Replace the default hash value in the object with the calculated
 	// value and write it out.
 
-	offset := bytes.Index(objectBytes, fipscommon.UninitHashValue[:])
+	uninitHashValue := fipscommon.UninitHashValue
+	if rust {
+		uninitHashValue = fipscommon.RustUninitHashValue
+	}
+	offset := bytes.Index(objectBytes, uninitHashValue[:])
 	if offset < 0 {
 		return errors.New("did not find uninitialised hash value in object file")
 	}
 
-	if bytes.Index(objectBytes[offset+1:], fipscommon.UninitHashValue[:]) >= 0 {
+	if bytes.Index(objectBytes[offset+1:], uninitHashValue[:]) >= 0 {
 		return errors.New("found two occurrences of uninitialised hash value in object file")
 	}
 
@@ -467,14 +609,16 @@ func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, ma
 func main() {
 	arInput := flag.String("in-archive", "", "Path to a .a file")
 	oInput := flag.String("in-object", "", "Path to a .o file")
+	hashInput := flag.String("in-hash", "", "Path to a sample position-independent executable linked from -in-object, from which the module is read and hashed. The hash is injected into -in-object.")
 	outPath := flag.String("o", "", "Path to output object")
 	appleOS := flag.Bool("apple", false, "Whether the FIPS module is built for macOS/iOS or not.")
 	windowsOS := flag.Bool("windows", false, "Whether the FIPS module is built for Windows or not.")
 	mapFile := flag.String("map", "", "Path to linker .map file (required for Windows)")
+	rust := flag.Bool("rust", false, "Whether the object is bcm-rust.o, the Rust FIPS module.")
 
 	flag.Parse()
 
-	if err := do(*outPath, *oInput, *arInput, *appleOS, *windowsOS, *mapFile); err != nil {
+	if err := do(*outPath, *oInput, *arInput, *hashInput, *appleOS, *windowsOS, *mapFile, *rust); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", err)
 		os.Exit(1)
 	}
