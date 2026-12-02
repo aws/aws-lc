@@ -182,9 +182,10 @@ static int overrideGetSeedBumpUbeOnFirstCall(
 
   // Bump only on the initial seed, so that the UBE lands strictly before the
   // uniqueness check that re-syncs |state->generation_number|. A bump during
-  // the forced reseed, or in a second thread, would instead advance the
-  // process-global generation number mid-call and make |rand_ensure_valid_state|
-  // abort rather than fail the assertion below.
+  // the forced reseed would instead make the request regenerate, changing the
+  // seed count this test asserts on. A bump in a second thread would advance
+  // the process-global generation number mid-call and make the other thread's
+  // request regenerate as well.
   if (get_seed_count == 1) {
     set_vm_ube_generation_number_FOR_TESTING(1);
   }
@@ -598,6 +599,65 @@ TEST_F(randIsolatedTest, ExitCheckRegeneratesWhenDetectionDisabledMidRequest) {
     });
 
     exit(test1 ? 0 : 1);
+  };
+
+  EXPECT_EXIT(testFunc(), ::testing::ExitedWithCode(0), "");
+}
+
+// Disables detection while sourcing seed material, standing in for another
+// thread disabling it after a UBE that this request's seed may predate.
+static int overrideGetSeedDisableUbe(
+  const struct entropy_source_t *entropy_source,
+  uint8_t seed[CTR_DRBG_ENTROPY_LEN]) {
+  get_seed_count++;
+  CRYPTO_ube_detection_disable();
+  return 1;
+}
+
+TEST_F(randIsolatedTest, ExitCheckRegeneratesWhenDetectionDisabledDuringEntryReseed) {
+
+  if (runtimeEmulationIsIntelSde() && addressSanitizerIsEnabled()) {
+    GTEST_SKIP() << "Test not supported under Intel SDE + ASAN";
+  }
+
+  auto testFunc = []() {
+    setupMockedUbeWithOverriddenEntropy(false);
+    entropy_methods.get_seed = &overrideGetSeedDisableUbe;
+
+    // Entry detects a UBE and reseeds, and detection is disabled while that
+    // seed is sourced. The seed may predate a further UBE, so the exit check
+    // must not accept it: the output is discarded and regenerated from another
+    // reseed.
+    set_vm_ube_generation_number_FOR_TESTING(++mocked_vm_ube_gn);
+    bool test1 = assertSeedOrReseed(2, []() {
+      return generateRandomness(request_len);
+    });
+
+    exit(test1 ? 0 : 1);
+  };
+
+  EXPECT_EXIT(testFunc(), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(randIsolatedTest, ExitCheckRegeneratesWhenDetectionDisabledDuringInitialSeed) {
+
+  if (runtimeEmulationIsIntelSde() && addressSanitizerIsEnabled()) {
+    GTEST_SKIP() << "Test not supported under Intel SDE + ASAN";
+  }
+
+  auto testFunc = []() {
+    setupMockedUbeWithOverriddenEntropy(false);
+    entropy_methods.get_seed = &overrideGetSeedDisableUbe;
+
+    std::function<void(bool*)> threadFunc = [](bool *result) {
+      // Detection is disabled while the initial seed is sourced, so that seed
+      // is not known to postdate a UBE. Expect the initial seed plus one reseed.
+      *result = assertSeedOrReseed(2, []() {
+        return generateRandomness(request_len);
+      }, "fresh state with detection disabled during initial seed");
+    };
+
+    exit(threadTest(1, threadFunc) ? 0 : 1);
   };
 
   EXPECT_EXIT(testFunc(), ::testing::ExitedWithCode(0), "");
