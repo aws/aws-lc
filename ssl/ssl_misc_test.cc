@@ -5,6 +5,8 @@
 
 #include <tuple>
 
+#include <openssl/base.h>
+
 #if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
 #include <sys/socket.h>
 #endif

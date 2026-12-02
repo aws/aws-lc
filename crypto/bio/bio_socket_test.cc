@@ -719,7 +719,7 @@ static void TestStreamBIOEOF(const BIO_METHOD *method) {
 
 TEST(BIOTest, SocketEOF) { TestStreamBIOEOF(BIO_s_socket()); }
 
-TEST(BIOTest, ConnectEOF) { TestStreamBIOEOF(BIO_s_connect()); }
+TEST(BIOTest, SocketConnectEOF) { TestStreamBIOEOF(BIO_s_connect()); }
 
 static constexpr int kNonEOFFlags =
     BIO_FLAGS_BASE64_NO_NL | BIO_FLAGS_WRITE | BIO_FLAGS_SHOULD_RETRY;
@@ -790,9 +790,9 @@ static void TestStreamBIOEOFReassign(const BIO_METHOD *method) {
 TEST(BIOTest, SocketEOFReassign) { TestStreamBIOEOFReassign(BIO_s_socket()); }
 
 #if !defined(OPENSSL_WINDOWS) && !defined(OPENSSL_NO_POSIX_IO)
-TEST(BIOTest, FDEOF) { TestStreamBIOEOF(BIO_s_fd()); }
+TEST(BIOTest, SocketFDEOF) { TestStreamBIOEOF(BIO_s_fd()); }
 
-TEST(BIOTest, FDEOFReassign) { TestStreamBIOEOFReassign(BIO_s_fd()); }
+TEST(BIOTest, SocketFDEOFReassign) { TestStreamBIOEOFReassign(BIO_s_fd()); }
 
 TEST(BIOTest, FDEOFRewind) {
   if (SkipTempFileTests()) {
