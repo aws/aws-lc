@@ -5,8 +5,8 @@
 //! (`crypto/fipsmodule/cpucap`). Rust reads the same flags as C, so the
 //! `OPENSSL_ia32cap` and `OPENSSL_armcap` overrides reach it too, and repeats
 //! the tests C's SHA-256 dispatch makes (`crypto/fipsmodule/sha/internal.h`
-//! and `cpucap/internal.h`). The flags are atomics here because C writes them
-//! while Rust may hold a reference; C writes them only once, at startup.
+//! and `cpucap/internal.h`). Rust declares the flags atomic because C writes
+//! them, once, at startup.
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 mod flags {
