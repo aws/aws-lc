@@ -22,9 +22,9 @@ publish = false
 crate-type = ["staticlib"]
 
 # CMake sets these cfgs (src/lib.rs). awslc_fips makes the crate a FIPS
-# module of its own, in FIPS builds.
+# module of its own, in FIPS builds, and awslc_fips_static marks static ones.
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(awslc_prefix)", "cfg(awslc_asm)", "cfg(awslc_no_avx)", "cfg(awslc_fips)"] }
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(awslc_prefix)", "cfg(awslc_asm)", "cfg(awslc_no_avx)", "cfg(awslc_fips)", "cfg(awslc_fips_static)"] }
 
 # The staticlib is linked into libcrypto, which has no Rust runtime to unwind
 # into. Unwinding across the C ABI is undefined behaviour, so abort instead.

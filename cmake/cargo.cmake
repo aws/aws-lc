@@ -270,7 +270,7 @@ endif()
 
 # cargo_add_rust_object(OUTPUT <object> MANIFEST_PATH <Cargo.toml>
 #                       LIB_NAME <name> [CFGS <cfg>...] EXPORTS <sym>...
-#                       [ASM <target> [ASM_OUTPUT <object>]]
+#                       [ASM <target> [ASM_OUTPUT <object>] | EMIT_OBJ]
 #                       [FIPS_MODULE [COFF_SECTIONS <coff_sections>]])
 #
 # Adds a custom command producing OUTPUT, built with each of CFGS set as a
@@ -286,8 +286,15 @@ endif()
 # puts all its code and constants in one section, the module region, or
 # COFF_SECTIONS does in the crate object fold. Shared FIPS builds hash that
 # region in the final library.
+#
+# Static FIPS builds make the module from the crate's object, with EMIT_OBJ
+# (crypto/fipsmodule/CMakeLists.txt). OUTPUT is then rustc's object for the
+# crate after fat LTO, which holds the code it needs from core too, with only
+# EXPORTS global and hidden. The staticlib's other members, such as
+# compiler_builtins, stay out: some of their helpers read data outside the
+# module.
 function(cargo_add_rust_object)
-  cmake_parse_arguments(arg "FIPS_MODULE" "OUTPUT;MANIFEST_PATH;LIB_NAME;ASM;ASM_OUTPUT;COFF_SECTIONS"
+  cmake_parse_arguments(arg "FIPS_MODULE;EMIT_OBJ" "OUTPUT;MANIFEST_PATH;LIB_NAME;ASM;ASM_OUTPUT;COFF_SECTIONS"
                         "CFGS;EXPORTS" ${ARGN})
   get_filename_component(crate_dir "${arg_MANIFEST_PATH}" DIRECTORY)
   file(GLOB_RECURSE rust_sources "${crate_dir}/*.rs" "${crate_dir}/Cargo.toml" "${crate_dir}/Cargo.lock")
@@ -337,6 +344,15 @@ function(cargo_add_rust_object)
   endforeach()
   if(arg_FIPS_MODULE)
     list(APPEND rustflags --cfg=awslc_fips)
+  endif()
+  # On ELF, rustc calls the functions it doesn't define through the GOT under
+  # full RELRO, its default, and directly under partial RELRO, as C does.
+  # Static FIPS builds reject a GOT reference in module code
+  # (crypto/rust/fipsmodule/src/fips.rs). rustc doesn't link here, so this
+  # changes only the calls. Calls LLVM inserts, such as memcpy, still go
+  # through the GOT under fat LTO.
+  if(NOT APPLE AND NOT WIN32 AND NOT rust_triple MATCHES "^wasm")
+    list(APPEND rustflags -Crelro-level=partial)
   endif()
   set(symbol_prefix "")
   set(export_prefix "")
@@ -420,6 +436,12 @@ function(cargo_add_rust_object)
   if(arg_ASM)
     set(asm_lib "$<TARGET_FILE:${arg_ASM}>")
   endif()
+  if(arg_EMIT_OBJ)
+    # One codegen unit after fat LTO, so one object. The fold takes it in
+    # place of the staticlib.
+    set(staticlib "${output_dir}/${output_name}_rustc.o")
+    list(APPEND rustflags "--emit=obj=${staticlib}")
+  endif()
   if(APPLE)
     # Same -arch, -platform_version and SDK as the C code. Pass 1 makes every
     # symbol but the exports local: hidden but global would still clash with
@@ -470,12 +492,20 @@ function(cargo_add_rust_object)
     # On ELF, a stub of .hidden directives makes the exports hidden in the
     # object itself, whether or not C calls them. COFF (MinGW) has no
     # visibility, and Windows exports only functions marked for export.
+    # clang before 10 leaves out of the stub's object a symbol that only a
+    # .hidden directive names, so the stub also refers to each export, from a
+    # section the objcopy below removes.
     set(hidden_stub "")
+    set(remove_hidden_refs "")
     if(NOT WIN32)
       set(hidden_stub "${CMAKE_CURRENT_BINARY_DIR}/rust_exports_hidden.s")
       string(REPLACE ";" "\n.hidden " hidden_text "${export_syms}")
+      string(REPLACE ";" "\n.long " refs_text "${export_syms}")
       # Without the note, the linker would give the stub an executable stack.
-      file(WRITE "${hidden_stub}" ".hidden ${hidden_text}\n.section .note.GNU-stack,\"\",%progbits\n")
+      file(WRITE "${hidden_stub}" ".hidden ${hidden_text}\n"
+           ".section .awslc_hidden_refs,\"\",%progbits\n.long ${refs_text}\n"
+           ".section .note.GNU-stack,\"\",%progbits\n")
+      set(remove_hidden_refs --remove-section=.awslc_hidden_refs)
     endif()
     # MinGW reaches C data through a pointer, .refptr.<symbol>, in a COMDAT
     # that C's objects define too. It stays global: the linker keeps one copy
@@ -484,9 +514,10 @@ function(cargo_add_rust_object)
     if(WIN32)
       set(keep_refptr --wildcard "--keep-global-symbol=.refptr.*")
     endif()
-    # A FIPS module's partial link puts everything in one section.
+    # A FIPS module's partial link puts everything in one section. Static FIPS
+    # builds do that later, with fips_static.lds.
     set(lds_args "")
-    if(arg_FIPS_MODULE)
+    if(arg_FIPS_MODULE AND NOT arg_EMIT_OBJ)
       set(lds_args "-Wl,-T,${crate_dir}/bcm-rust.lds")
     endif()
     # Code that keeps core's unwind paths (opt-level 1 does) puts
@@ -497,7 +528,7 @@ function(cargo_add_rust_object)
     set(fold_commands
       COMMAND ${partial_link} ${undefined_args} ${lds_args} -o "${linked_obj}"
         ${hidden_stub} ${staticlib} ${asm_lib}
-      COMMAND ${CMAKE_OBJCOPY} "--keep-global-symbols=${exports_file}" ${keep_refptr}
+      COMMAND ${CMAKE_OBJCOPY} "--keep-global-symbols=${exports_file}" ${keep_refptr} ${remove_hidden_refs}
         "--redefine-sym=DW.ref.rust_eh_personality=${export_prefix}awslc_DW.ref.rust_eh_personality"
         "${linked_obj}" "${arg_OUTPUT}")
   endif()
@@ -506,7 +537,7 @@ function(cargo_add_rust_object)
   if(arg_ASM)
     list(APPEND fold_depends ${arg_ASM} "$<TARGET_FILE:${arg_ASM}>")
   endif()
-  if(arg_FIPS_MODULE)
+  if(arg_FIPS_MODULE AND NOT arg_EMIT_OBJ)
     list(APPEND fold_depends "${crate_dir}/bcm-rust.lds" ${arg_COFF_SECTIONS})
   endif()
 
@@ -519,6 +550,18 @@ function(cargo_add_rust_object)
       ${cargo_target_args}
       ${forced_config}
       -- ${rustflags})
+  if(arg_EMIT_OBJ)
+    # Cargo doesn't track the object, so a fresh crate would leave it missing
+    # or stale. Cleaning the crate first makes rustc write it each time the
+    # sources change.
+    file(STRINGS "${arg_MANIFEST_PATH}" package_name REGEX "^name = \"[^\"]+\"" LIMIT_COUNT 1)
+    string(REGEX REPLACE "^name = \"([^\"]+)\".*" "\\1" package_name "${package_name}")
+    set(cargo_command
+      COMMAND ${cargo_env} ${CARGO_EXECUTABLE} clean -p "${package_name}"
+        --manifest-path "${arg_MANIFEST_PATH}" --target-dir "${target_dir}"
+        --release ${cargo_target_args}
+      ${cargo_command})
+  endif()
   add_custom_command(
     OUTPUT "${arg_OUTPUT}" ${arg_ASM_OUTPUT}
     COMMAND ${CMAKE_COMMAND} -E make_directory "${output_dir}"

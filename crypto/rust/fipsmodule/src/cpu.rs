@@ -7,21 +7,27 @@
 //! the tests C's SHA-256 dispatch makes (`crypto/fipsmodule/sha/internal.h`
 //! and `cpucap/internal.h`). Rust declares the flags atomic because C writes
 //! them, once, at startup.
+//!
+//! The flags are outside the module, in libcrypto. Module code reaches them
+//! through C's accessors, outside the module too, because a static FIPS
+//! module can't read data outside itself: its hash is computed before the
+//! final link places that data. Every build does the same.
 
 #[cfg(any(target_arch = "x86_64", target_arch = "x86"))]
 mod flags {
     use core::sync::atomic::{AtomicU32, Ordering};
 
     unsafe extern "C" {
-        #[link_name = c_name!("OPENSSL_ia32cap_P")]
-        static OPENSSL_ia32cap_P: [AtomicU32; 4];
+        // Returns `OPENSSL_ia32cap_P`.
+        #[link_name = c_name!("AWSLC_ia32cap_P_addr")]
+        fn AWSLC_ia32cap_P_addr() -> *const [AtomicU32; 4];
     }
 
     /// Word `i` of `OPENSSL_ia32cap_P`.
     fn word(i: usize) -> u32 {
         // SAFETY: C defines `OPENSSL_ia32cap_P` as four `uint32_t`, which
-        // have AtomicU32's layout.
-        unsafe { OPENSSL_ia32cap_P[i].load(Ordering::Relaxed) }
+        // have AtomicU32's layout, and it lives as long as the process.
+        unsafe { (*AWSLC_ia32cap_P_addr())[i].load(Ordering::Relaxed) }
     }
 
     // CRYPTO_is_*_capable in cpucap/internal.h.
@@ -73,8 +79,9 @@ mod flags {
     use core::sync::atomic::{AtomicU32, Ordering};
 
     unsafe extern "C" {
-        #[link_name = c_name!("OPENSSL_armcap_P")]
-        static OPENSSL_armcap_P: AtomicU32;
+        // Returns `&OPENSSL_armcap_P`.
+        #[link_name = c_name!("AWSLC_armcap_P_addr")]
+        fn AWSLC_armcap_P_addr() -> *const AtomicU32;
     }
 
     // include/openssl/arm_arch.h.
@@ -84,8 +91,8 @@ mod flags {
 
     fn armcap() -> u32 {
         // SAFETY: C defines `OPENSSL_armcap_P` as a `uint32_t`, which has
-        // AtomicU32's layout.
-        unsafe { OPENSSL_armcap_P.load(Ordering::Relaxed) }
+        // AtomicU32's layout, and it lives as long as the process.
+        unsafe { (*AWSLC_armcap_P_addr()).load(Ordering::Relaxed) }
     }
 
     // CRYPTO_is_NEON_capable and CRYPTO_is_ARMv8_SHA256_capable in

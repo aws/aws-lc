@@ -890,7 +890,8 @@ endif()
 # (crypto/rust/fipsmodule/src/sha256.rs). A FIPS module's code has to be inside
 # it, so bcm-rust.o has its own copy in every build, the same way. Windows MSVC
 # and gnullvm toolchains have no partial link, so there the copy is an object
-# of its own (cmake/rust_crate_object_fold.cmake).
+# of its own (cmake/rust_crate_object_fold.cmake). Static FIPS builds build
+# the copy into bcm_rust_library instead.
 set(BCM_RUST_ASM_SOURCES "")
 if(RUST_ASM)
   if(ARCH STREQUAL "x86_64")
@@ -903,7 +904,7 @@ if(RUST_ASM)
     set(BCM_RUST_ASM_SOURCES sha256-armv4.${ASM_EXT})
   endif()
 endif()
-if(BCM_RUST_ASM_SOURCES)
+if(BCM_RUST_ASM_SOURCES AND NOT (RUST_FIPS_MODULE AND FIPS_STATIC))
   set(BCM_RUST_ASM_OBJECTS "")
   if(ARCH STREQUAL "aarch64" AND CMAKE_GENERATOR MATCHES "Visual Studio")
     msbuild_aarch64_asm(TARGET bcm_rust_asm ASM_FILES ${BCM_RUST_ASM_SOURCES} OUTPUT_OBJECTS BCM_RUST_ASM_OBJECTS)
@@ -920,4 +921,63 @@ if(BCM_RUST_ASM_SOURCES)
   else()
     add_dependencies(bcm_rust_asm fipsmodule)
   endif()
+endif()
+
+# bcm-rust.o as a static FIPS module goes through bcm.o's steps
+# (fips_static_module), from a library that holds the crate's object and the
+# copy of its assembly, and the same rules apply to it. Two steps are added:
+#
+#  - On x86_64, rust_got_calls first turns rustc's calls through the GOT into
+#    direct calls, which bcm_static_symbols needs. It rewrites rustc's output
+#    to fit the module, so it's a small delocator for rustc's output, until
+#    rustc stops making these calls through the GOT.
+#  - Last, objcopy makes everything but the exports local, so that bcm.o's and
+#    bcm-rust.o's markers, hashes and stubs don't clash, and gives bcm-rust.o's
+#    markers its own names.
+if(RUST_FIPS_MODULE AND FIPS_STATIC)
+  cargo_add_rust_object(
+    OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bcm-rust-crate.o"
+    MANIFEST_PATH "${AWSLC_SOURCE_DIR}/crypto/rust/fipsmodule/Cargo.toml"
+    LIB_NAME bcm_rust
+    CFGS ${RUST_CFGS} awslc_fips_static
+    EXPORTS ${RUST_EXPORTS}
+    FIPS_MODULE
+    EMIT_OBJ)
+  set(BCM_RUST_CRATE_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/bcm-rust-crate.o")
+  if(ARCH STREQUAL "x86_64")
+    go_executable(rust_got_calls github.com/aws/aws-lc/util/fipstools/rust_got_calls)
+    add_custom_command(
+      OUTPUT bcm-rust-crate-direct.o
+      COMMAND ./rust_got_calls -in bcm-rust-crate.o -out bcm-rust-crate-direct.o
+      DEPENDS rust_got_calls "${BCM_RUST_CRATE_OBJECT}"
+      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+    )
+    set(BCM_RUST_CRATE_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/bcm-rust-crate-direct.o")
+  endif()
+  set_source_files_properties("${BCM_RUST_CRATE_OBJECT}" PROPERTIES EXTERNAL_OBJECT true GENERATED true)
+
+  add_library(bcm_rust_library STATIC ${BCM_RUST_ASM_SOURCES} "${BCM_RUST_CRATE_OBJECT}")
+  target_compile_definitions(bcm_rust_library PRIVATE BORINGSSL_IMPLEMENTATION)
+  target_add_awslc_include_paths(TARGET bcm_rust_library SCOPE PRIVATE)
+  set_target_properties(bcm_rust_library PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  set_target_properties(bcm_rust_library PROPERTIES LINKER_LANGUAGE C)
+  # bcm.o's build generates the same assembly source. Makefile generators
+  # would run the generator for both targets at once, so build bcm.o's first.
+  add_dependencies(bcm_rust_library bcm_library)
+
+  fips_static_module(NAME bcm_rust LIBRARY bcm_rust_library OUTPUT bcm-rust-hashed.o)
+
+  add_custom_command(
+    OUTPUT bcm-rust.o
+    COMMAND ${CMAKE_OBJCOPY} --keep-global-symbols=rust_exports.txt
+            --redefine-sym=BORINGSSL_bcm_text_start=BORINGSSL_bcm_rust_text_start
+            --redefine-sym=BORINGSSL_bcm_text_end=BORINGSSL_bcm_rust_text_end
+            --redefine-sym=BORINGSSL_bcm_text_hash=BORINGSSL_bcm_rust_text_hash
+            bcm-rust-hashed.o bcm-rust.o
+    DEPENDS bcm-rust-hashed.o "${CMAKE_CURRENT_BINARY_DIR}/rust_exports.txt"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  )
+  # crypto takes bcm-rust.o with bcm.o.
+  add_custom_target(bcm_rust_o_target DEPENDS bcm-rust.o)
+  add_dependencies(bcm_o_target bcm_rust_o_target)
 endif()
