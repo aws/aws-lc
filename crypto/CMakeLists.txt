@@ -218,19 +218,15 @@ endif()
 
 # Rust in a FIPS build has to be FIPS module code, or Rust being found would
 # break the build's validation. bcm-rust.o is a FIPS module of its own in
-# shared FIPS builds, which hash it after the final link on any CPU
-# (rust/fipsmodule/src/fips.rs). Any other FIPS build that finds Rust fails
-# configure, with AUTO too.
+# static FIPS builds, which build it as they build bcm.o, and in shared ones,
+# which hash it after the final link on any CPU (rust/fipsmodule/src/fips.rs).
+# FIPS builds with ASan or MSan that find Rust fail configure, with AUTO too.
 set(RUST_FIPS_MODULE OFF)
 if(ENABLE_RUST AND FIPS)
-  if(FIPS_SHARED)
+  if(FIPS_STATIC OR FIPS_SHARED)
     set(RUST_FIPS_MODULE ON)
   else()
-    if(FIPS_STATIC)
-      set(rust_fips_gap "bcm-rust.o isn't a static FIPS module yet")
-    else()
-      set(rust_fips_gap "FIPS builds with ASan or MSan have no integrity check, and bcm-rust.o has no such mode")
-    endif()
+    set(rust_fips_gap "FIPS builds with ASan or MSan have no integrity check, and bcm-rust.o has no such mode")
     message(FATAL_ERROR "ENABLE_RUST: this FIPS build can't use Rust: ${rust_fips_gap}. "
                         "Rust in a FIPS build has to be FIPS module code. "
                         "Configure with -DENABLE_RUST=OFF to build C only.")
@@ -246,7 +242,8 @@ if(ENABLE_RUST AND NOT ARCH STREQUAL "generic" AND NOT MSAN AND
   set(RUST_ASM ON)
 endif()
 
-# The crate's cfgs and exports.
+# The crate's cfgs and exports, which fipsmodule needs too: static FIPS builds
+# build bcm-rust.o there, with bcm.o.
 set(RUST_CFGS "")
 set(RUST_EXPORTS "")
 if(ENABLE_RUST)
@@ -274,38 +271,45 @@ if(ENABLE_RUST)
   # One relocatable object holding all library Rust code, entered into
   # build_libcrypto() like bcm.o. Only the listed C-ABI entry points stay
   # global, and hidden, so libcrypto doesn't export them.
-  set(RUST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}${RUST_CONFIG_DIR}/bcm-rust${CMAKE_C_OUTPUT_EXTENSION}")
-  set(rust_object_args "")
   set(RUST_ASM_OBJECT "")
-  if(TARGET bcm_rust_asm)
-    list(APPEND rust_object_args ASM bcm_rust_asm)
-    if(RUST_CRATE_OBJECT_FOLD)
-      # Without a partial link, bcm-rust.o's copy of its assembly is an object
-      # of its own (cmake/rust_crate_object_fold.cmake).
-      set(RUST_ASM_OBJECT "${CMAKE_CURRENT_BINARY_DIR}${RUST_CONFIG_DIR}/bcm-rust-asm${CMAKE_C_OUTPUT_EXTENSION}")
-      list(APPEND rust_object_args ASM_OUTPUT "${RUST_ASM_OBJECT}")
-    endif()
-  endif()
-  if(RUST_FIPS_MODULE)
-    list(APPEND rust_object_args FIPS_MODULE)
-    # Shared FIPS builds hash bcm-rust.o in libcrypto, as for bcm.o.
-    if(RUST_CRATE_OBJECT_FOLD)
-      # Run on the build host, which finds programs only by their .exe on Windows.
-      set(coff_sections coff_sections)
-      if(CMAKE_HOST_WIN32)
-        set(coff_sections coff_sections.exe)
+  if(RUST_FIPS_MODULE AND FIPS_STATIC)
+    # fipsmodule builds bcm-rust.o as a static FIPS module, with bcm.o.
+    set(RUST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/fipsmodule/bcm-rust.o")
+    set_source_files_properties("${RUST_OBJECT}" PROPERTIES EXTERNAL_OBJECT true GENERATED true)
+  else()
+    set(RUST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}${RUST_CONFIG_DIR}/bcm-rust${CMAKE_C_OUTPUT_EXTENSION}")
+    set(rust_object_args "")
+    if(TARGET bcm_rust_asm)
+      list(APPEND rust_object_args ASM bcm_rust_asm)
+      if(RUST_CRATE_OBJECT_FOLD)
+        # Without a partial link, bcm-rust.o's copy of its assembly is an
+        # object of its own (cmake/rust_crate_object_fold.cmake).
+        set(RUST_ASM_OBJECT "${CMAKE_CURRENT_BINARY_DIR}${RUST_CONFIG_DIR}/bcm-rust-asm${CMAKE_C_OUTPUT_EXTENSION}")
+        list(APPEND rust_object_args ASM_OUTPUT "${RUST_ASM_OBJECT}")
       endif()
-      go_executable(${coff_sections} github.com/aws/aws-lc/util/fipstools/coff_sections)
-      list(APPEND rust_object_args COFF_SECTIONS "${CMAKE_CURRENT_BINARY_DIR}/${coff_sections}")
     endif()
+    if(RUST_FIPS_MODULE)
+      # Shared FIPS builds hash bcm-rust.o in libcrypto, as for bcm.o.
+      list(APPEND rust_object_args FIPS_MODULE)
+      if(RUST_CRATE_OBJECT_FOLD)
+        # Run on the build host, which finds programs only by their .exe on
+        # Windows.
+        set(coff_sections coff_sections)
+        if(CMAKE_HOST_WIN32)
+          set(coff_sections coff_sections.exe)
+        endif()
+        go_executable(${coff_sections} github.com/aws/aws-lc/util/fipstools/coff_sections)
+        list(APPEND rust_object_args COFF_SECTIONS "${CMAKE_CURRENT_BINARY_DIR}/${coff_sections}")
+      endif()
+    endif()
+    cargo_add_rust_object(
+      OUTPUT "${RUST_OBJECT}"
+      MANIFEST_PATH "${AWSLC_SOURCE_DIR}/crypto/rust/fipsmodule/Cargo.toml"
+      LIB_NAME bcm_rust
+      CFGS ${RUST_CFGS}
+      EXPORTS ${RUST_EXPORTS}
+      ${rust_object_args})
   endif()
-  cargo_add_rust_object(
-    OUTPUT "${RUST_OBJECT}"
-    MANIFEST_PATH "${AWSLC_SOURCE_DIR}/crypto/rust/fipsmodule/Cargo.toml"
-    LIB_NAME bcm_rust
-    CFGS ${RUST_CFGS}
-    EXPORTS ${RUST_EXPORTS}
-    ${rust_object_args})
 endif()
 
 if(FIPS_STATIC OR FIPS_SHARED)

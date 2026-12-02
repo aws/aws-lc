@@ -52,6 +52,10 @@ extern uint8_t OPENSSL_cpucap_initialized;
 // never changes.
 uint32_t *AWSLC_ia32cap_P_addr(void) __attribute__((const));
 uint8_t *AWSLC_cpucap_initialized_addr(void) __attribute__((const));
+#elif defined(AWSLC_RUST)
+// bcm-rust.o reads the flags through this accessor in every build
+// (crypto/rust/fipsmodule/src/cpu.rs).
+uint32_t *AWSLC_ia32cap_P_addr(void);
 #endif
 #if defined(AWSLC_FIPS_STATIC_MODULE)
 #define OPENSSL_ia32cap_P (AWSLC_ia32cap_P_addr())
@@ -213,6 +217,9 @@ extern uint8_t OPENSSL_cpucap_initialized;
 // See the comment on |AWSLC_ia32cap_P_addr|.
 uint32_t *AWSLC_armcap_P_addr(void) __attribute__((const));
 uint8_t *AWSLC_cpucap_initialized_addr(void) __attribute__((const));
+#elif defined(AWSLC_RUST)
+// See the comment on |AWSLC_ia32cap_P_addr|.
+uint32_t *AWSLC_armcap_P_addr(void);
 #endif
 #if defined(AWSLC_FIPS_STATIC_MODULE)
 #define OPENSSL_armcap_P (*AWSLC_armcap_P_addr())

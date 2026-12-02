@@ -7,39 +7,60 @@
 //! prototype. The check works the way bcm.o's does, but the module isn't
 //! validated and its hash isn't FIPS-valid.
 //!
-//! The module region holds the crate's code and constants, from `TEXT_START`
-//! to `TEXT_END`. `inject_hash -rust` writes the region's HMAC-SHA256 into
-//! `TEXT_HASH`, and at load time the module recomputes the HMAC and compares.
-//! Shared FIPS builds hash the region in the final library, once the link has
-//! fixed every reference, as they hash bcm.o's. There the fold's linker script
-//! makes the region (cmake/cargo.cmake).
+//! The module region holds the crate's code and constants, between a start and
+//! an end marker. inject_hash writes the region's HMAC-SHA256 into the
+//! expected hash after the region, and at load time the module recomputes the
+//! HMAC and compares. Shared FIPS builds hash the region in the final library,
+//! once the link has fixed every reference, as they hash bcm.o's. There the
+//! fold's linker script makes the region (cmake/cargo.cmake).
 //!
-//! Module code follows C's module rules, which a static FIPS build needs to
-//! hash a module before the final link. The crate is built the same way in
+//! Static FIPS builds hash the region in `bcm-rust.o`, before the consumer's
+//! final link, so every reference module code makes has to resolve the same
+//! way in every link. They build `bcm-rust.o` from the crate's object and its
+//! copy of the SHA-256 assembly through bcm.o's steps
+//! (crypto/fipsmodule/CMakeLists.txt): `bcm_static_symbols -redirect` sends
+//! calls out of the module through stubs outside the region, fips_static.lds
+//! puts the stubs, the region and the hash in one section, and
+//! `bcm_static_symbols -verify` checks that every relocation left in the
+//! region stays inside it. x86_64 builds first turn rustc's calls through the
+//! GOT into direct ones (util/fipstools/rust_got_calls).
+//!
+//! So module code follows C's module rules. The crate is built the same way in
 //! every build, so they bind all of it:
 //!
-//! - **Mutable statics start zeroed and are reached only through an accessor,
-//!   `<name>_bss_get()`**, as with C's `DEFINE_BSS_GET`. The crate has no
-//!   mutable statics yet.
+//! - **Data outside the module is reached only through accessor functions**,
+//!   such as the CPU flags' (`cpu.rs`). bcm_static_symbols rejects a direct
+//!   reference.
+//! - **Mutable statics start zeroed and are reached only through an
+//!   accessor**, as with C's `DEFINE_BSS_GET`: module code calls an undefined
+//!   `<name>_bss_get`, and `<name>_bss_get_impl`, which returns the static's
+//!   address, sits in the `.text.awslc_bcm_support` section and stays global,
+//!   as the exports do. In static FIPS builds `bcm_static_symbols -redirect`
+//!   connects the two outside the region, and rejects a direct reference. The
+//!   crate has no mutable statics yet.
+//! - **Module code takes the address only of the crate's private functions**,
+//!   not of an extern function or of one the crate exports. rustc reads those
+//!   addresses from the GOT, which static FIPS builds reject.
 //! - **No data the loader patches** in module code: no statics holding
-//!   pointers, no trait objects, no panic messages or locations. Windows
-//!   shared builds check this rule: COFF has no `.data.rel.ro`, so a constant
-//!   that holds a pointer stays in the region, and inject_hash fails on the
-//!   fix-up the loader would make to it.
+//!   pointers, no trait objects, no panic messages or locations. The partial
+//!   link discards `.data.rel.ro`, and bcm_static_symbols rejects it. Windows
+//!   shared builds check this rule as well: COFF has no `.data.rel.ro`, so a
+//!   constant that holds a pointer stays in the region, and inject_hash fails
+//!   on the fix-up the loader would make to it.
 
 use crate::sha256::{SHA256_IV, Sha256Ctx};
 
-// The module region's bounds. On ELF, bcm-rust.lds puts these sections first
-// and last in the module's one section, and module code reads their addresses
-// PC-relative, from inside it. On COFF the fold does the same by renaming
-// sections (cmake/rust_crate_object_fold.cmake), and inject_hash finds the
-// bounds by these names in the linker's map file.
-#[cfg(not(target_vendor = "apple"))]
+// The module region's bounds outside static FIPS builds. On ELF, bcm-rust.lds
+// puts these sections first and last in the module's one section, and module
+// code reads their addresses PC-relative, from inside it. On COFF the fold
+// does the same by renaming sections (cmake/rust_crate_object_fold.cmake), and
+// inject_hash finds the bounds by these names in the linker's map file.
+#[cfg(not(any(target_vendor = "apple", awslc_fips_static)))]
 #[cfg_attr(windows, unsafe(export_name = "BORINGSSL_bcm_rust_text_start"))]
 #[unsafe(link_section = ".bcm_rust_text_start")]
 static TEXT_START: u8 = 0;
 
-#[cfg(not(target_vendor = "apple"))]
+#[cfg(not(any(target_vendor = "apple", awslc_fips_static)))]
 #[cfg_attr(windows, unsafe(export_name = "BORINGSSL_bcm_rust_text_end"))]
 #[unsafe(link_section = ".bcm_rust_text_end")]
 static TEXT_END: u8 = 0;
@@ -57,6 +78,7 @@ unsafe extern "C" {
 
 /// inject_hash replaces this placeholder (`RustUninitHashValue`) with the
 /// region's HMAC-SHA256. Its section comes after the module region.
+#[cfg(not(awslc_fips_static))]
 #[cfg_attr(
     not(target_vendor = "apple"),
     unsafe(link_section = ".bcm_rust_text_hash")
@@ -69,6 +91,56 @@ static TEXT_HASH: [u8; 32] = [
     0xeb, 0xa0, 0xdc, 0x87, 0x3f, 0x90, 0x5a, 0x73, 0xae, 0x32, 0xd8, 0xb2, 0x74, 0xd9, 0x4c, 0x7c,
     0x50, 0x48, 0x00, 0xe1, 0xb2, 0xee, 0x1c, 0x96, 0x64, 0x35, 0x99, 0x82, 0xae, 0xfc, 0x2d, 0xd8,
 ];
+
+/// The region's start and end, and where its expected hash is.
+#[cfg(not(awslc_fips_static))]
+fn region() -> (*const u8, *const u8, *const u8) {
+    (
+        core::ptr::addr_of!(TEXT_START),
+        core::ptr::addr_of!(TEXT_END),
+        (&raw const TEXT_HASH).cast(),
+    )
+}
+
+/// The address of the symbol `$name`, which bcm-rust.o's partial link defines
+/// in the module's one section. rustc would read an extern static's address
+/// from the GOT, so module code computes it PC-relative, as C's hidden
+/// declarations do.
+#[cfg(awslc_fips_static)]
+macro_rules! module_symbol {
+    ($name:literal) => {{
+        let address: *const u8;
+        // SAFETY: the instructions only compute an address.
+        unsafe {
+            #[cfg(target_arch = "x86_64")]
+            core::arch::asm!(
+                concat!("lea {}, [rip + ", $name, "]"),
+                out(reg) address,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+            #[cfg(target_arch = "aarch64")]
+            core::arch::asm!(
+                concat!("adrp {0}, ", $name, "\nadd {0}, {0}, :lo12:", $name),
+                out(reg) address,
+                options(pure, nomem, nostack, preserves_flags),
+            );
+        }
+        address
+    }};
+}
+
+/// In static FIPS builds, fips_static.lds defines the region's markers, and
+/// bcm_static_symbols writes the hash placeholder, under bcm.o's names. The
+/// last step of bcm-rust.o's build makes them local and gives them bcm-rust.o's
+/// names (crypto/fipsmodule/CMakeLists.txt).
+#[cfg(awslc_fips_static)]
+fn region() -> (*const u8, *const u8, *const u8) {
+    (
+        module_symbol!("BORINGSSL_bcm_text_start"),
+        module_symbol!("BORINGSSL_bcm_text_end"),
+        module_symbol!("BORINGSSL_bcm_text_hash"),
+    )
+}
 
 /// The SHA-256 digest of the concatenation of `parts`.
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
@@ -130,26 +202,26 @@ fn hmac_sha256_kat() -> bool {
 /// Checks the module's code and constants against the HMAC-SHA256 that
 /// inject_hash embedded, with bcm.o's key of 64 zero bytes.
 fn integrity_check() -> bool {
-    let start = core::ptr::addr_of!(TEXT_START).expose_provenance();
-    let end = core::ptr::addr_of!(TEXT_END).expose_provenance();
+    let (start, end, hash) = region();
+    let start = start.expose_provenance();
+    let end = end.expose_provenance();
     let Some(len) = end.checked_sub(start) else {
         return false;
     };
-    // SAFETY: TEXT_START and TEXT_END are the start and end of the region,
-    // in one section, so the `len` bytes from TEXT_START are mapped and never
-    // written: they are the module's own code and constants. Like bcm.o's
-    // check, this reads machine code, which Rust's memory model doesn't
-    // describe; the exposed address keeps the optimizer from assuming the
-    // read stays inside TEXT_START.
+    // SAFETY: `start` and `end` are the start and end of the region, in one
+    // section, so the `len` bytes from `start` are mapped and never written:
+    // they are the module's own code and constants. Like bcm.o's check, this
+    // reads machine code, which Rust's memory model doesn't describe; the
+    // exposed address keeps the optimizer from assuming the read stays inside
+    // the start marker.
     let text = unsafe {
         core::slice::from_raw_parts(core::ptr::with_exposed_provenance::<u8>(start), len)
     };
-    let hash = (&raw const TEXT_HASH).cast::<u8>();
     let mut expected = [0u8; 32];
     for (i, expected) in expected.iter_mut().enumerate() {
         // A volatile read, so the compiler can't use the placeholder's value,
         // which inject_hash replaces after compilation.
-        // SAFETY: TEXT_HASH is 32 bytes.
+        // SAFETY: the expected hash is 32 bytes.
         *expected = unsafe { core::ptr::read_volatile(hash.add(i)) };
     }
     hmac_sha256(&[0; 64], text) == expected

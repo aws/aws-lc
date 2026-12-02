@@ -94,18 +94,24 @@ HIDDEN uint32_t OPENSSL_armcap_P = 0;
 // constructor is executed and the capability variable is initialized.
 HIDDEN uint8_t OPENSSL_cpucap_initialized = 0;
 
-#if defined(BORINGSSL_FIPS) && !defined(BORINGSSL_SHARED_LIBRARY)
+#if (defined(BORINGSSL_FIPS) && !defined(BORINGSSL_SHARED_LIBRARY)) || \
+    defined(AWSLC_RUST)
 // Out-of-line accessors for the CPU capability storage. The static FIPS module
 // may not reference this mutable data directly (see cpucap/internal.h), so it
-// calls these functions, which live outside of the module, instead.
+// calls these functions, which live outside of the module, instead. bcm-rust.o
+// reads the flags through AWSLC_*cap_P_addr in every build
+// (crypto/rust/fipsmodule/src/cpu.rs).
 #if defined(OPENSSL_X86) || defined(OPENSSL_X86_64)
+#if defined(BORINGSSL_FIPS) && !defined(BORINGSSL_SHARED_LIBRARY)
 const uint32_t *OPENSSL_ia32cap_get(void) { return OPENSSL_ia32cap_P; }
+#endif
 uint32_t *AWSLC_ia32cap_P_addr(void) { return OPENSSL_ia32cap_P; }
 #elif defined(OPENSSL_ARM) || defined(OPENSSL_AARCH64)
 uint32_t *AWSLC_armcap_P_addr(void) { return &OPENSSL_armcap_P; }
 #endif
-#if defined(OPENSSL_X86) || defined(OPENSSL_X86_64) || \
-    defined(OPENSSL_ARM) || defined(OPENSSL_AARCH64)
+#if defined(BORINGSSL_FIPS) && !defined(BORINGSSL_SHARED_LIBRARY) && \
+    (defined(OPENSSL_X86) || defined(OPENSSL_X86_64) ||           \
+     defined(OPENSSL_ARM) || defined(OPENSSL_AARCH64))
 uint8_t *AWSLC_cpucap_initialized_addr(void) {
   return &OPENSSL_cpucap_initialized;
 }
