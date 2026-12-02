@@ -151,11 +151,8 @@ TEST(PBKDFTest, ZeroIterations) {
   EXPECT_EQ(expected_first_byte, key[0]);
 }
 
-// Tests iteration counts that do not fit in an |int|.
-//
-// OpenSSL's PKCS5_PBKDF2_HMAC() takes a signed count, so a caller written
-// against it can pass a negative number that reaches us as a value above
-// INT_MAX. Running that many iterations takes hours, so it fails instead.
+// Tests iteration counts that do not fit in an |int|, which is what a caller
+// using OpenSSL's signed prototype gets when it passes a negative count.
 TEST(PBKDFTest, IterationsAboveIntMax) {
   static const char kPassword[] = "password";
   const size_t password_len = strlen(kPassword);
@@ -164,12 +161,18 @@ TEST(PBKDFTest, IterationsAboveIntMax) {
   const EVP_MD *digest = EVP_sha1();
 
   uint8_t key[10] = {0};
-  const size_t key_len = sizeof(key);
+
+  // Check both sides of the cutoff with key_len == 0, which derives no block.
+  // Should the range check ever go away, these assertions fail right away
+  // rather than leaving the derivation below to run for hours.
+  ASSERT_TRUE(PKCS5_PBKDF2_HMAC(kPassword, password_len, kSalt, salt_len,
+                                INT_MAX, digest, 0, key));
+  ASSERT_FALSE(PKCS5_PBKDF2_HMAC(kPassword, password_len, kSalt, salt_len,
+                                 (uint32_t)INT_MAX + 1, digest, 0, key));
+  ASSERT_FALSE(PKCS5_PBKDF2_HMAC(kPassword, password_len, kSalt, salt_len,
+                                 UINT32_MAX, digest, 0, key));
 
   // What a caller passing -1 through OpenSSL's signed prototype ends up with.
   ASSERT_FALSE(PKCS5_PBKDF2_HMAC(kPassword, password_len, kSalt, salt_len,
-                                 UINT32_MAX, digest, key_len, key));
-
-  ASSERT_FALSE(PKCS5_PBKDF2_HMAC(kPassword, password_len, kSalt, salt_len,
-                                 (uint32_t)INT_MAX + 1, digest, key_len, key));
+                                 UINT32_MAX, digest, sizeof(key), key));
 }
