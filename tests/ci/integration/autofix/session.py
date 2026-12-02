@@ -46,7 +46,7 @@ class Session(BaseModel):
                 match block:
                     case {"reasoningContent": {"reasoningText": {"text": text}}} | {"text": text}:
                         lines.append(f"{text}\n")
-                    case {"toolUse": {"name": "run_command" as name, "input": {"argv": argv}}}:
+                    case {"toolUse": {"name": "run_command" as name, "input": {"argv": list() as argv}}}:
                         lines.append(f"[tool] **{name}**\n```\n{shlex.join(argv)}\n```\n")
                     case {"toolUse": {"name": name, "input": tool_input}}:
                         arg = tool_input.get("path") or tool_input.get("name") or json.dumps(tool_input)

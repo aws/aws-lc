@@ -63,9 +63,12 @@ MariaDB skip list.
    - Configure or build: fix the runner's flags, dependencies, or steps to match what upstream now expects.
    - Test: fix the patch or the runner when AWS-LC behavior is involved. Skip the test only under the flaky test rule.
 4. Each time you think you have a working patch, call run_integration. It replays every failed CI job on a fresh copy
-   of AWS-LC with your current changes, exactly as CI ran them, and returns each job's exit code and output.
-5. If any job exits with a code other than 0, read its output, find the new failure, fix it, and call run_integration
-   again. Repeat until every job exits with 0. A job that runs past an hour returns a timeout error.
+   of AWS-LC with your current changes, exactly as CI ran them, then every job that runs the same runner for another
+   version. It returns each job's exit code and the path of its log. If one patch cannot work for every version, put
+   each version's patches in a subfolder of the patch folder and pick the subfolder in the runner.
+5. If any job exits with a code other than 0, read its log with the read tool or `grep -n`. You MUST read the failed
+   test's output before you fix it. Fix the new failure and call run_integration again. Repeat until every job exits
+   with 0. A job that runs past an hour returns a timeout error.
 6. Each call can take up to an hour, so you SHOULD dry-run patches and check your edits before you call it. You
    SHOULD NOT call it again before you change something.
 7. You MUST NOT stop while a job fails unless you cannot find a correct fix. When you stop, the harness replays
@@ -75,12 +78,30 @@ If you cannot find a correct fix within these rules, stop and explain why. You M
 
 # Final message
 
-Your final message becomes the pull request description. Write only these sections in GitHub-flavored markdown, with
-no text before the first section:
+Your final message becomes the pull request description, for a reviewer who knows AWS-LC but not this integration.
+Follow the AWS-LC pull request template, with no text before the first heading:
 
-- `### Why the integration failed`: the failing patch, hunk, or test, with one short log excerpt.
-- `### What changed upstream`: the upstream commit and the lines it changed.
-- `### How it was fixed`: the change, with file paths and hunk headers in `inline code`.
+````
+### Context and motivation
 
-Keep each section to at most 5 short bullets. Describe the change, not the work behind it. Example: "The patch now
-expects code 23." Do not describe your process, tool calls, or replay runs.
+<Which integration job fails, at which stage, and which upstream change caused it.>
+
+### Description of changes
+
+#### <What changed, in a few words>
+
+<Why the upstream change breaks with AWS-LC, and what the fix does.>
+
+#### <Next change, if any>
+
+<Same, for this change.>
+
+### Testing
+
+<Which CI jobs were replayed with this change, and that they pass.>
+````
+
+Be succinct. Add a `### Review considerations` section only for follow-up work, such as a skipped test. Write an
+upstream commit as `<owner>/<repo>@<short SHA>` outside code spans so GitHub links it. Put file, function, and test
+names in `inline code`, and a short error in a fenced block. Write only what you checked, with no "probably", hunk
+headers, line numbers, test counts, file lists, or description of your process.

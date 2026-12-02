@@ -106,12 +106,6 @@ jobs:
           GH_TOKEN: ${{ steps.pr-token.outputs.token }}
           PUSH_TOKEN: ${{ steps.push-token.outputs.token }}
         run: |
-          open_prs=$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --json number --jq length)
-          if [ "$open_prs" != 0 ]; then
-            echo "::notice::$BRANCH already has an open PR."
-            exit 0
-          fi
-
           GH_TOKEN="$PUSH_TOKEN" gh auth setup-git
           GH_TOKEN="$PUSH_TOKEN" git -c core.hooksPath=/dev/null push -q \
             https://github.com/crypto-alg/aws-lc.git "+HEAD:refs/heads/$BRANCH"
