@@ -4,6 +4,7 @@
 
 #include <openssl/evp.h>
 
+#include <limits.h>
 #include <string.h>
 
 #include <openssl/hmac.h>
@@ -23,6 +24,15 @@ int PKCS5_PBKDF2_HMAC(const char *password, size_t password_len,
   HMAC_CTX hctx;
   HMAC_CTX_init(&hctx);
   uint8_t digest_tmp[EVP_MAX_MD_SIZE];
+
+  // OpenSSL's PKCS5_PBKDF2_HMAC() takes a signed iteration count, so a caller
+  // written against it can pass a negative number that arrives here as a huge
+  // |uint32_t|. Such a count would keep the CPU busy for hours, so reject
+  // anything above INT_MAX the same way |iterations| == 0 is rejected below.
+  const int bad_iterations = iterations == 0 || iterations > (uint32_t)INT_MAX;
+  if (bad_iterations) {
+    iterations = 1;
+  }
 
   // We have to avoid the underlying SHA services updating the indicator
   // state, so we lock the state here.
@@ -77,11 +87,12 @@ int PKCS5_PBKDF2_HMAC(const char *password, size_t password_len,
   // value, expecting it to succeed and unconditionally using |out_key|.  As a
   // precaution for such callsites in external code, the old behavior of
   // iterations < 1 being treated as iterations == 1 is preserved, but
-  // additionally an error result is returned.
+  // additionally an error result is returned. Counts above INT_MAX get the
+  // same treatment.
   //
   // TODO(eroman): Figure out how to remove this compatibility hack, or change
   // the default to something more sensible like 2048.
-  if (iterations == 0) {
+  if (bad_iterations) {
     goto err;
   }
 

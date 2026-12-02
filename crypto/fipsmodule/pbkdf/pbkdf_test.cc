@@ -3,6 +3,8 @@
 
 #include <gtest/gtest.h>
 
+#include <limits.h>
+
 #include <openssl/crypto.h>
 #include <openssl/digest.h>
 #include <openssl/evp.h>
@@ -147,4 +149,27 @@ TEST(PBKDFTest, ZeroIterations) {
   // For backwards compatibility, the iterations == 0 case still fills in
   // the out key.
   EXPECT_EQ(expected_first_byte, key[0]);
+}
+
+// Tests iteration counts that do not fit in an |int|.
+//
+// OpenSSL's PKCS5_PBKDF2_HMAC() takes a signed count, so a caller written
+// against it can pass a negative number that reaches us as a value above
+// INT_MAX. Running that many iterations takes hours, so it fails instead.
+TEST(PBKDFTest, IterationsAboveIntMax) {
+  static const char kPassword[] = "password";
+  const size_t password_len = strlen(kPassword);
+  static const uint8_t kSalt[] = {1, 2, 3, 4};
+  const size_t salt_len = sizeof(kSalt);
+  const EVP_MD *digest = EVP_sha1();
+
+  uint8_t key[10] = {0};
+  const size_t key_len = sizeof(key);
+
+  // What a caller passing -1 through OpenSSL's signed prototype ends up with.
+  ASSERT_FALSE(PKCS5_PBKDF2_HMAC(kPassword, password_len, kSalt, salt_len,
+                                 UINT32_MAX, digest, key_len, key));
+
+  ASSERT_FALSE(PKCS5_PBKDF2_HMAC(kPassword, password_len, kSalt, salt_len,
+                                 (uint32_t)INT_MAX + 1, digest, key_len, key));
 }
