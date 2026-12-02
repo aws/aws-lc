@@ -905,6 +905,15 @@ Input = "0123456789ABCDEF1234"
 Output = 3080022100b1d1cb1a577035bccdd5a86c6148c2cc7c633cd42b7234139b593076d041e15202201898cdd52b41ca502098184b409cf83a21bc945006746e3b7cea52234e043ec80000
 Error = BAD_SIGNATURE
 
+# ECDSA signing is non-deterministic, so this is checked by round-tripping
+# through verification. A P-521 signature is always shorter than the maximum
+# length reported by the size query, so this also checks the output is
+# truncated to the returned length.
+Sign = P-521-ExplicitParameters
+Digest = SHA512
+Input = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+CheckVerify
+
 
 # Additional RSA-PSS and RSA-OAEP tests converted from
 # ftp://ftp.rsasecurity.com/pub/pkcs/pkcs-1/pkcs-1v2-1-vec.zip

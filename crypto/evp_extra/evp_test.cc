@@ -647,7 +647,7 @@ static bool TestEVP(FileTest *t, KeyMap *key_map) {
     // Test both |ctx| and |copy|, to check |EVP_MD_CTX_copy_ex| duplicated
     // everything.
     for (EVP_MD_CTX *sign_ctx : {ctx.get(), copy.get()}) {
-      size_t len;
+      size_t len = 0;
       if (!EVP_DigestSign(sign_ctx, nullptr, &len, input.data(),
                           input.size())) {
         return false;
@@ -662,9 +662,10 @@ static bool TestEVP(FileTest *t, KeyMap *key_map) {
         // Some signature schemes are non-deterministic, so we check by
         // verifying.
         bssl::ScopedEVP_MD_CTX verify_ctx;
-        if (!EVP_DigestVerifyInit(verify_ctx.get(), &pctx, digest, nullptr,
-                                  key) ||
-            !SetupContext(t, key_map, pctx)) {
+        EVP_PKEY_CTX *verify_pctx = nullptr;
+        if (!EVP_DigestVerifyInit(verify_ctx.get(), &verify_pctx, digest,
+                                  nullptr, key) ||
+            !SetupContext(t, key_map, verify_pctx)) {
           return false;
         }
         EXPECT_EQ(1, EVP_DigestVerify(verify_ctx.get(), signature.data(),
