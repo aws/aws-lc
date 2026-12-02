@@ -459,12 +459,14 @@ static void rand_state_initialize(struct rand_thread_local_state *state) {
 // resistance. The latter ensures that |user_pred_resistance| is not used.
 //
 // If the state has just been initialized, then |ctr_drbg_state_is_fresh| is 1.
-// Otherwise, 0.
+// Otherwise, 0. In that case, |unavailable_before_initial_seed| is 1 if UBE
+// detection was already unavailable before the initial seed was sourced.
 static void rand_bytes_core(
   struct rand_thread_local_state *state,
   uint8_t *out, size_t out_len,
   const uint8_t user_pred_resistance[RAND_PRED_RESISTANCE_LEN],
-  int use_user_pred_resistance, int ctr_drbg_state_is_fresh) {
+  int use_user_pred_resistance, int ctr_drbg_state_is_fresh,
+  int unavailable_before_initial_seed) {
 
   GUARD_PTR_ABORT(state);
   GUARD_PTR_ABORT(out);
@@ -509,11 +511,14 @@ static void rand_bytes_core(
   CRYPTO_MUTEX_lock_read(&state->state_clear_lock);
 
   // |randomized| is only set when detection is already unavailable before the
-  // seed is sourced. Otherwise a UBE could land after the reseed, and another
+  // seed is sourced. Otherwise a UBE could land after the seed, and another
   // thread disabling detection would let the exit check accept pre-UBE output.
-  int randomized = (must_reseed_before_generate == 1 ||
-                    ctr_drbg_state_is_fresh == 1) &&
-                   CRYPTO_ube_detection_unavailable() == 1;
+  // A fresh state was seeded before this point, so use the value captured
+  // before that seed.
+  int randomized = ctr_drbg_state_is_fresh == 1
+                       ? unavailable_before_initial_seed
+                       : (must_reseed_before_generate == 1 &&
+                          CRYPTO_ube_detection_unavailable() == 1);
 
   for (size_t attempt = 1;; attempt++) {
 
@@ -619,6 +624,7 @@ static void rand_bytes_impl(thread_local_data_t tls_key, uint8_t *out,
       CRYPTO_get_thread_local(tls_key);
 
   int ctr_drbg_state_is_fresh = 0;
+  int unavailable_before_initial_seed = 0;
 
   if (state == NULL) {
     state = OPENSSL_zalloc(sizeof(struct rand_thread_local_state));
@@ -628,6 +634,7 @@ static void rand_bytes_impl(thread_local_data_t tls_key, uint8_t *out,
       abort();
     }
 
+    unavailable_before_initial_seed = CRYPTO_ube_detection_unavailable();
     rand_state_initialize(state);
     thread_local_list_add_node(state);
 
@@ -635,7 +642,8 @@ static void rand_bytes_impl(thread_local_data_t tls_key, uint8_t *out,
   }
 
   rand_bytes_core(state, out, out_len, user_pred_resistance,
-    use_user_pred_resistance, ctr_drbg_state_is_fresh);
+    use_user_pred_resistance, ctr_drbg_state_is_fresh,
+    unavailable_before_initial_seed);
 
   FIPS_service_indicator_unlock_state();
   FIPS_service_indicator_update_state();
