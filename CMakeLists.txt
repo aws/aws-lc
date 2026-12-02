@@ -1839,6 +1839,9 @@ if(INSTALL_OPENSSL_SHIM)
   install_pkgconfig_file(TEMPLATE product.pc.in DEST openssl.pc
                          ${OPENSSL_SHIM_PC_OVERRIDES})
 
+  set(SYMLINK_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/install_symlinks")
+  file(MAKE_DIRECTORY "${SYMLINK_STAGE_DIR}")
+
   # Create OpenSSL compatibility symlinks. Like the compat pc files above,
   # these are only needed when the native libraries carry a suffix.
   if(SET_LIB_SONAME)
@@ -1851,23 +1854,31 @@ if(INSTALL_OPENSSL_SHIM)
       # are assigned to the Development component.
       set(SHIM_LINK_COMPONENT COMPONENT Development)
     endif()
-    install(CODE "
-      execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink
-        lib${CRYPTO_LIB_NAME}.${SHIM_LIB_EXT} \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/libcrypto.${SHIM_LIB_EXT}\")
-    " ${SHIM_LINK_COMPONENT})
+
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink
+      "lib${CRYPTO_LIB_NAME}.${SHIM_LIB_EXT}"
+      "${SYMLINK_STAGE_DIR}/libcrypto.${SHIM_LIB_EXT}")
+    install(FILES "${SYMLINK_STAGE_DIR}/libcrypto.${SHIM_LIB_EXT}"
+      DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+      ${SHIM_LINK_COMPONENT})
+  
     if(BUILD_LIBSSL)
-      install(CODE "
-        execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink
-          lib${SSL_LIB_NAME}.${SHIM_LIB_EXT} \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/libssl.${SHIM_LIB_EXT}\")
-      " ${SHIM_LINK_COMPONENT})
+      execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink
+        "lib${SSL_LIB_NAME}.${SHIM_LIB_EXT}"
+        "${SYMLINK_STAGE_DIR}/libssl.${SHIM_LIB_EXT}")
+      install(FILES "${SYMLINK_STAGE_DIR}/libssl.${SHIM_LIB_EXT}"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        ${SHIM_LINK_COMPONENT})
     endif()
   endif()
 
   if(COHABITANT_HEADERS)
     # Always create the include directory symlink for OpenSSL compatibility
-    install(CODE "
-      execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink
-        aws-lc/openssl \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}/openssl\")
-    " COMPONENT Development)
+    execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink
+      "aws-lc/openssl"
+      "${SYMLINK_STAGE_DIR}/openssl")
+    install(FILES "${SYMLINK_STAGE_DIR}/openssl"
+      DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+      COMPONENT Development)
   endif()
 endif()
