@@ -278,7 +278,7 @@ function(target_add_awslc_include_paths)
     message(FATAL_ERROR "Missing value(s) for keyword(s) to target_add_awslc_include_paths: ${arg_KEYWORDS_MISSING_VALUES}")
   endif()
 
-  if(EXCLUDE_PREFIX_HEADERS)
+  if(arg_EXCLUDE_PREFIX_HEADERS)
     set(INCLUDE_PREFIX_HEADERS 0)
   else()
     set(INCLUDE_PREFIX_HEADERS 1)
@@ -1473,6 +1473,7 @@ if(BUILD_TESTING)
   set(RWLOCK_STATIC_INIT_TEST_EXEC rwlock_static_init${TEST_EXECUTABLE_EXT})
   set(RANDOM_ISOLATED_EXEC rand_isolated_test${TEST_EXECUTABLE_EXT})
   set(TREE_DRBG_JITTER_ENTROPY_ISOLATED_EXEC tree_drbg_jitter_entropy_isolated_test${TEST_EXECUTABLE_EXT})
+  set(KEM_ISOLATED_EXEC kem_isolated_test${TEST_EXECUTABLE_EXT})
 
   add_subdirectory(util/fipstools/acvp/modulewrapper)
 

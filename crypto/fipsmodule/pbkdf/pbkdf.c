@@ -4,6 +4,7 @@
 
 #include <openssl/evp.h>
 
+#include <limits.h>
 #include <string.h>
 
 #include <openssl/hmac.h>
@@ -16,6 +17,15 @@
 int PKCS5_PBKDF2_HMAC(const char *password, size_t password_len,
                       const uint8_t *salt, size_t salt_len, uint32_t iterations,
                       const EVP_MD *digest, size_t key_len, uint8_t *out_key) {
+  // OpenSSL's PKCS5_PBKDF2_HMAC() takes a signed iteration count, so a caller
+  // written against it can pass a negative number that arrives here as a
+  // |uint32_t| near 2^32 and spins for hours. Unlike |iterations| == 0 below,
+  // there is no historical one-iteration result to hand back, so fail before
+  // writing |out_key|.
+  if (iterations > (uint32_t)INT_MAX) {
+    return 0;
+  }
+
   // See RFC 8018, section 5.2.
   int ret = 0;
   size_t md_len = EVP_MD_size(digest);
