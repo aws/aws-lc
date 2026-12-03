@@ -40,3 +40,26 @@
 [suppress_function]
   symbol_name = SHAKE128_Init_x4
   change_kind = deleted-function
+
+# Parameter type suppressions
+#
+# These cover public functions whose declared parameter type changed while the
+# calling convention did not: the argument is still a single pointer, so a
+# caller built against the old header passes exactly what the function now
+# expects. abidiff reports the pointed-to type changing and cannot tell whether
+# the function still uses the object compatibly. Before adding an entry,
+# confirm from the implementation that it does.
+#
+# Every entry names a single symbol and sets change_kind =
+# function-subtype-change, so removing the symbol is still reported. An entry
+# matches the function rather than one particular change to it, so it also
+# hides any later change to the same function's parameter or return types.
+# Review those by hand.
+
+# aws/aws-lc#3783 loosened the output parameter of
+# SSL_get_tlsext_status_ocsp_resp from const uint8_t ** to void *, as in
+# OpenSSL's untyped control macro. The function still stores one byte pointer
+# through it.
+[suppress_function]
+  symbol_name = SSL_get_tlsext_status_ocsp_resp
+  change_kind = function-subtype-change
