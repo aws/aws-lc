@@ -146,9 +146,8 @@ static size_t hw_gcm_encrypt(const uint8_t *in, uint8_t *out, size_t len,
         return aesv8_gcm_8x_enc_192(in, len_blocks * 8, out, Xi, ivec, key,
                                     Htable);
       }
-      // This kernel returns nothing and processes every whole block.
-      aes192_gcm_enc_kernel(in, len_blocks * 8, out, Xi, ivec, key, Htable);
-      return len_blocks;
+      return aes192_gcm_enc_kernel(in, len_blocks * 8, out, Xi, ivec, key,
+                                   Htable);
     case 14:
 #if defined(HW_GCM_S2N_BIGNUM_8X)
       if (CRYPTO_is_ARMv8_GCM_8x_capable()) {
@@ -197,9 +196,8 @@ static size_t hw_gcm_decrypt(const uint8_t *in, uint8_t *out, size_t len,
         return aesv8_gcm_8x_dec_192(in, len_blocks * 8, out, Xi, ivec, key,
                                     Htable);
       }
-      // This kernel returns nothing and processes every whole block.
-      aes192_gcm_dec_kernel(in, len_blocks * 8, out, Xi, ivec, key, Htable);
-      return len_blocks;
+      return aes192_gcm_dec_kernel(in, len_blocks * 8, out, Xi, ivec, key,
+                                   Htable);
     case 14:
 #if defined(HW_GCM_S2N_BIGNUM_8X)
       if (CRYPTO_is_ARMv8_GCM_8x_capable()) {
