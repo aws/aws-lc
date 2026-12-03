@@ -98,7 +98,7 @@ enable_language(C)
 
 if(ENABLE_DIST_PKG)
   if(APPLE OR NOT (UNIX OR MSVC))
-    message(FATAL_ERROR "ENABLE_DIST_PKG is only supported on Linux and BSD, and on Windows when building with MSVC.")
+    message(FATAL_ERROR "ENABLE_DIST_PKG is only supported on Linux and BSD, and on Windows when building with MSVC or clang-cl.")
   elseif(WIN32 AND ENABLE_DIST_PKG_OPENSSL_SHIM)
     # The shim is made of symlinks and pkg-config modules that assume ELF
     # library names (libcrypto.so), none of which is usable on Windows.
@@ -1052,7 +1052,9 @@ endif()
 
 # If we're using MSVC on Windows in FIPS mode with RelWithDebInfo then we want to override some of the default RelWithDebInfo flags.
 # This fixes the problem we run into with RelWithDebInfo and FIPS mode on Windows where the FIPS module wouldn't span the expected symbol.
-if(MSVC AND CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo" AND FIPS)
+# Distribution packaging also ships RelWithDebInfo binaries with their PDBs, so they get the same optimized link.
+# These variables only affect RelWithDebInfo, so this also covers multi-config generators.
+if(MSVC AND (FIPS OR ENABLE_DIST_PKG))
   # /Zi requires the /debug flag for executables/libraries that we want .pdb files for.
   # We want to replace the default /debug flag with /DEBUG:FULL, to explicitly make sure that the .pdb files can be used on machines other than one on which it's built.
   string(REPLACE "/debug" "/DEBUG:FULL" CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO}")
