@@ -159,16 +159,11 @@ int X509V3_EXT_add_alias(int nid_to, int nid_from) {
 
 int X509V3_add_standard_extensions(void) { return 1; }
 
-// Return an extension internal structure
-
-void *X509V3_EXT_d2i(const X509_EXTENSION *ext) {
-  const X509V3_EXT_METHOD *method;
-  const unsigned char *p;
-
-  if (!(method = X509V3_EXT_get(ext))) {
-    return NULL;
-  }
-  p = ext->value->data;
+// x509v3_ext_d2i_with_method decodes |ext| with |method|, which must be the
+// method for |ext|'s type.
+static void *x509v3_ext_d2i_with_method(const X509V3_EXT_METHOD *method,
+                                        const X509_EXTENSION *ext) {
+  const unsigned char *p = ext->value->data;
   void *ret = NULL;
   if (method->it) {
     ret =
@@ -192,6 +187,28 @@ void *X509V3_EXT_d2i(const X509_EXTENSION *ext) {
     return NULL;
   }
   return ret;
+}
+
+// Return an extension internal structure
+
+void *X509V3_EXT_d2i(const X509_EXTENSION *ext) {
+  const X509V3_EXT_METHOD *method = X509V3_EXT_get(ext);
+  if (method == NULL) {
+    return NULL;
+  }
+  return x509v3_ext_d2i_with_method(method, ext);
+}
+
+void *x509v3_ext_d2i_with_nid(const X509_EXTENSION *ext, int nid) {
+  // Match the checks in |X509V3_EXT_get|.
+  if (ext == NULL || nid == NID_undef) {
+    return NULL;
+  }
+  const X509V3_EXT_METHOD *method = X509V3_EXT_get_nid(nid);
+  if (method == NULL) {
+    return NULL;
+  }
+  return x509v3_ext_d2i_with_method(method, ext);
 }
 
 void *X509V3_get_d2i(const STACK_OF(X509_EXTENSION) *extensions, int nid,
