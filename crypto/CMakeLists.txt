@@ -420,6 +420,7 @@ add_library(
   evp_extra/p_hmac_asn1.c
   evp_extra/p_kem_asn1.c
   evp_extra/p_pqdsa_asn1.c
+  evp_extra/p_slhdsa_asn1.c
   evp_extra/p_rsa_asn1.c
   evp_extra/p_x25519.c
   evp_extra/p_x25519_asn1.c
@@ -804,6 +805,7 @@ if(BUILD_TESTING)
     evp_extra/evp_extra_test.cc
     evp_extra/evp_test.cc
     evp_extra/p_pqdsa_test.cc
+    evp_extra/p_slhdsa_test.cc
     evp_extra/p_kem_test.cc
     evp_extra/scrypt_test.cc
     evp_extra/mldsa_test.cc
@@ -831,6 +833,7 @@ if(BUILD_TESTING)
     fipsmodule/service_indicator/service_indicator_test.cc
     fipsmodule/sha/sha_test.cc
     fipsmodule/sha/sha3_test.cc
+    fipsmodule/slh_dsa/slh_dsa_test.cc
     fipsmodule/cpucap/cpu_arm_linux_test.cc
     fipsmodule/cpucap/cpu_aarch64_dit_test.cc
     fipsmodule/hkdf/hkdf_test.cc

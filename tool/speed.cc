@@ -862,28 +862,16 @@ static bool SpeedKEM(std::string selected) {
 
 #if AWSLC_API_VERSION > 31
 
-static bool SpeedDigestSignNID(const std::string &name, int nid,
-                            const std::string &selected) {
-  if (!selected.empty() && name.find(selected) == std::string::npos) {
-    return true;
-  }
-
-  // Setup CTX for Sign/Verify Operations of type EVP_PKEY_PQDSA
-  BM_NAMESPACE::UniquePtr<EVP_PKEY_CTX> pkey_ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, nullptr));
-
-  // Setup CTX for specific signature alg NID
-  EVP_PKEY_CTX_pqdsa_set_params(pkey_ctx.get(), nid);
-
-  // Setup CTX for Keygen Operations
-  if (!pkey_ctx || EVP_PKEY_keygen_init(pkey_ctx.get()) != 1) {
-    return false;
-  }
-
+// SpeedDigestSignKeygenCtx times key generation with |pkey_ctx|, which must be
+// initialized for key generation, and then one-shot |EVP_DigestSign| and
+// |EVP_DigestVerify| with the resulting key.
+static bool SpeedDigestSignKeygenCtx(const std::string &name,
+                                     EVP_PKEY_CTX *pkey_ctx) {
   EVP_PKEY *key = NULL;
 
   TimeResults results;
-  if (!TimeFunction(&results, [&pkey_ctx, &key]() -> bool {
-        return EVP_PKEY_keygen(pkey_ctx.get(), &key);
+  if (!TimeFunction(&results, [pkey_ctx, &key]() -> bool {
+        return EVP_PKEY_keygen(pkey_ctx, &key);
       })) {
     return false;
   }
@@ -925,11 +913,52 @@ static bool SpeedDigestSignNID(const std::string &name, int nid,
   return true;
 }
 
+static bool SpeedDigestSignNID(const std::string &name, int nid,
+                               const std::string &selected) {
+  if (!selected.empty() && name.find(selected) == std::string::npos) {
+    return true;
+  }
+
+  BM_NAMESPACE::UniquePtr<EVP_PKEY_CTX> pkey_ctx(
+      EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, nullptr));
+  if (!pkey_ctx || !EVP_PKEY_CTX_pqdsa_set_params(pkey_ctx.get(), nid) ||
+      EVP_PKEY_keygen_init(pkey_ctx.get()) != 1) {
+    return false;
+  }
+  return SpeedDigestSignKeygenCtx(name, pkey_ctx.get());
+}
+
 static bool SpeedDigestSign(const std::string &selected) {
   return SpeedDigestSignNID("MLDSA44", NID_MLDSA44, selected) &&
          SpeedDigestSignNID("MLDSA65", NID_MLDSA65, selected) &&
          SpeedDigestSignNID("MLDSA87", NID_MLDSA87, selected);
 }
+
+#if AWSLC_API_VERSION > 38
+static bool SpeedSLHDSANID(const std::string &name, int nid,
+                           const std::string &selected) {
+  if (!selected.empty() && name.find(selected) == std::string::npos) {
+    return true;
+  }
+
+  BM_NAMESPACE::UniquePtr<EVP_PKEY_CTX> pkey_ctx(
+      EVP_PKEY_CTX_new_id(EVP_PKEY_SLHDSA, nullptr));
+  if (!pkey_ctx || EVP_PKEY_keygen_init(pkey_ctx.get()) != 1 ||
+      !EVP_PKEY_CTX_slhdsa_set_params(pkey_ctx.get(), nid)) {
+    return false;
+  }
+  return SpeedDigestSignKeygenCtx(name, pkey_ctx.get());
+}
+
+static bool SpeedSLHDSA(const std::string &selected) {
+  return SpeedSLHDSANID("SLH-DSA-SHAKE-128s", NID_SLH_DSA_SHAKE_128s,
+                        selected) &&
+         SpeedSLHDSANID("SLH-DSA-SHAKE-192s", NID_SLH_DSA_SHAKE_192s,
+                        selected) &&
+         SpeedSLHDSANID("SLH-DSA-SHAKE-256s", NID_SLH_DSA_SHAKE_256s,
+                        selected);
+}
+#endif  // AWSLC_API_VERSION > 38
 #endif // AWSLC_API_VERSION > 31
 
 #endif // !defined(OPENSSL_BENCHMARK)
@@ -3040,6 +3069,9 @@ bool Speed(const std::vector<std::string> &args) {
 #endif
 #if AWSLC_API_VERSION > 31
        !SpeedDigestSign(selected) ||
+#endif
+#if AWSLC_API_VERSION > 38
+       !SpeedSLHDSA(selected) ||
 #endif
        !SpeedAEADSeal(EVP_aead_aes_128_gcm(), "AEAD-AES-128-GCM", kTLSADLen, selected) ||
        !SpeedAEADOpen(EVP_aead_aes_128_gcm(), "AEAD-AES-128-GCM", kTLSADLen, selected) ||
