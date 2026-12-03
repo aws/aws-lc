@@ -138,6 +138,8 @@ headers are installed to `include/aws-lc/openssl/` and the tools get an
   `lib/`.
 - **Debug symbols**: `RelWithDebInfo` builds install each `.pdb` next to its
   binary in `bin/`, with the same base name (for example, `crypto-awslc-1.pdb`).
+  This applies to the DLLs and the tools; static library builds
+  (`-DBUILD_SHARED_LIBS=0`) do not install debug symbols for the libraries.
 
 Symbol versioning is specific to ELF, and `ENABLE_DIST_PKG_OPENSSL_SHIM` is not
 supported on Windows.

@@ -297,7 +297,8 @@ function(install_target_pdb target)
   if(NOT MSVC)
     return()
   endif()
-  # A static library is not linked, so it has no linker PDB.
+  # A static library is not linked, so it has no linker PDB. Its compile PDB is
+  # not installed, so static builds ship without library debug symbols.
   get_target_property(target_type ${target} TYPE)
   if(target_type STREQUAL "STATIC_LIBRARY")
     return()
