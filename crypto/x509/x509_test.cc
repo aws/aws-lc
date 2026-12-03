@@ -3202,6 +3202,35 @@ TEST(X509Test, NameConstraintsExcludedUnfoldableScope) {
   }
 }
 
+// The fail-closed check walks the attributes of both names, so an excluded
+// dirName packed with attributes costs far more than the one subtree it would
+// otherwise count as. The complexity bound must account for them.
+TEST(X509Test, NameConstraintsExcludedDirNameAttributeBound) {
+  auto packed_name = [](size_t attributes) {
+    bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+    if (!name) {
+      return bssl::UniquePtr<X509_NAME>();
+    }
+    for (size_t i = 0; i < attributes; i++) {
+      if (!X509_NAME_add_entry_by_NID(
+              name.get(), NID_commonName, V_ASN1_UTF8STRING,
+              reinterpret_cast<const unsigned char *>("x"), 1, -1,
+              /*set=*/i == 0 ? 0 : -1)) {
+        return bssl::UniquePtr<X509_NAME>();
+      }
+    }
+    return name;
+  };
+
+  // A modest pair stays within the bound and is evaluated normally.
+  EXPECT_EQ(X509_V_OK, CheckExcludedDirName(packed_name(4), packed_name(8)));
+
+  // A dirName whose attribute count pushes the product past the bound is
+  // refused rather than walked.
+  EXPECT_EQ(X509_V_ERR_UNSPECIFIED,
+            CheckExcludedDirName(packed_name(2000), packed_name(2000)));
+}
+
 // End-to-end form: a signed chain whose leaf subject carries the excluded name
 // under an unfoldable value type must not verify.
 TEST(X509Test, NameConstraintsExcludedUnfoldableValueChain) {
