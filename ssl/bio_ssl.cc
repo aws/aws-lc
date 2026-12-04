@@ -31,23 +31,22 @@ static SSL *get_ssl(BIO *bio) {
   return reinterpret_cast<SSL *>(bio->ptr);
 }
 
-static int ssl_read(BIO *bio, char *out, int outl) {
-  SSL *ssl = get_ssl(bio);
-  if (ssl == NULL) {
-    return 0;
-  }
-
-  BIO_clear_retry_flags(bio);
-
-  const int ret = SSL_read(ssl, out, outl);
-
-  switch (SSL_get_error(ssl, ret)) {
+// set_retry_from_ssl_error sets |bio|'s retry state from |ssl_error|, the
+// |SSL_get_error| result of an operation on |bio|'s |SSL|. It only adds to the
+// retry state, so the caller must clear it before starting the operation.
+static void set_retry_from_ssl_error(BIO *bio, int ssl_error) {
+  switch (ssl_error) {
     case SSL_ERROR_WANT_READ:
       BIO_set_retry_read(bio);
       break;
 
     case SSL_ERROR_WANT_WRITE:
       BIO_set_retry_write(bio);
+      break;
+
+    case SSL_ERROR_WANT_X509_LOOKUP:
+      BIO_set_retry_special(bio);
+      BIO_set_retry_reason(bio, BIO_RR_SSL_X509_LOOKUP);
       break;
 
     case SSL_ERROR_WANT_ACCEPT:
@@ -60,14 +59,38 @@ static int ssl_read(BIO *bio, char *out, int outl) {
       BIO_set_retry_reason(bio, BIO_RR_CONNECT);
       break;
 
-    case SSL_ERROR_NONE:
-    case SSL_ERROR_SYSCALL:
-    case SSL_ERROR_SSL:
-    case SSL_ERROR_ZERO_RETURN:
+    // These pause on an application callback rather than on the transport, so
+    // they are special retries with no |BIO_RR_*| reason. OpenSSL's SSL BIO
+    // does not report its equivalents, such as |SSL_ERROR_WANT_ASYNC|, as
+    // retries.
+    case SSL_ERROR_PENDING_SESSION:
+    case SSL_ERROR_PENDING_CERTIFICATE:
+    case SSL_ERROR_WANT_PRIVATE_KEY_OPERATION:
+    case SSL_ERROR_PENDING_TICKET:
+    case SSL_ERROR_WANT_CERTIFICATE_VERIFY:
+      BIO_set_retry_special(bio);
+      break;
+
+    // Everything else is not a retry of the same call. That includes
+    // |SSL_ERROR_EARLY_DATA_REJECTED|, |SSL_ERROR_WANT_RENEGOTIATE|,
+    // |SSL_ERROR_HANDOFF|, |SSL_ERROR_HANDBACK| and
+    // |SSL_ERROR_HANDSHAKE_HINTS_READY|, where the caller must first act on the
+    // |SSL| itself.
     default:
       break;
   }
+}
 
+static int ssl_read(BIO *bio, char *out, int outl) {
+  SSL *ssl = get_ssl(bio);
+  if (ssl == NULL) {
+    return 0;
+  }
+
+  BIO_clear_retry_flags(bio);
+
+  const int ret = SSL_read(ssl, out, outl);
+  set_retry_from_ssl_error(bio, SSL_get_error(ssl, ret));
   return ret;
 }
 
@@ -80,28 +103,7 @@ static int ssl_write(BIO *bio, const char *out, int outl) {
   BIO_clear_retry_flags(bio);
 
   const int ret = SSL_write(ssl, out, outl);
-
-  switch (SSL_get_error(ssl, ret)) {
-    case SSL_ERROR_WANT_WRITE:
-      BIO_set_retry_write(bio);
-      break;
-
-    case SSL_ERROR_WANT_READ:
-      BIO_set_retry_read(bio);
-      break;
-
-    case SSL_ERROR_WANT_CONNECT:
-      BIO_set_retry_special(bio);
-      BIO_set_retry_reason(bio, BIO_RR_CONNECT);
-      break;
-
-    case SSL_ERROR_NONE:
-    case SSL_ERROR_SYSCALL:
-    case SSL_ERROR_SSL:
-    default:
-      break;
-  }
-
+  set_retry_from_ssl_error(bio, SSL_get_error(ssl, ret));
   return ret;
 }
 
@@ -120,10 +122,9 @@ static long ssl_ctrl(BIO *bio, int cmd, long num, void *ptr) {
         return 0;
       }
 
-      // Note this differs from upstream OpenSSL, which synchronizes
-      // |bio->next_bio| with |ssl|'s rbio here, and on |BIO_CTRL_PUSH|. We call
-      // into the corresponding |BIO| directly. (We can implement the upstream
-      // behavior if it ends up necessary.)
+      // Unlike OpenSSL, setting |ssl| does not insert its existing rbio into
+      // |bio|'s chain. |BIO_CTRL_PUSH| attaches a transport added later;
+      // otherwise, I/O uses |ssl|'s BIOs directly.
       bio->shutdown = static_cast<int>(num);
       bio->ptr = ptr;
       bio->init = 1;
@@ -167,8 +168,35 @@ static long ssl_ctrl(BIO *bio, int cmd, long num, void *ptr) {
       return ret;
     }
 
-    case BIO_CTRL_PUSH:
+    case BIO_C_DO_STATE_MACHINE: {
+      BIO_clear_retry_flags(bio);
+      const int ret = SSL_do_handshake(ssl);
+      set_retry_from_ssl_error(bio, SSL_get_error(ssl, ret));
+      return ret;
+    }
+
+    case BIO_CTRL_PUSH: {
+      BIO *next = BIO_next(bio);
+      // As in OpenSSL, |ptr| is ignored, nothing is forwarded to |next|, and a
+      // |next| that is already the rbio leaves the wbio unchanged.
+      if (next != nullptr && next != SSL_get_rbio(ssl)) {
+        // |SSL_set_bio| consumes one reference when given the same BIO twice,
+        // but none if that BIO is already the wbio.
+        if (next != SSL_get_wbio(ssl)) {
+          BIO_up_ref(next);
+        }
+        SSL_set_bio(ssl, next, next);
+      }
+      return 1;
+    }
+
     case BIO_CTRL_POP:
+      // An earlier filter may forward its own POP through this SSL BIO.
+      if (ptr == bio) {
+        SSL_set_bio(ssl, nullptr, nullptr);
+      }
+      return 1;
+
     case BIO_CTRL_DUP:
       return -1;
 
