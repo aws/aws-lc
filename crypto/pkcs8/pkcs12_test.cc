@@ -727,3 +727,41 @@ TEST(PKCS12Test, SetMac) {
                               nullptr));
 }
 
+static std::vector<uint8_t> PKCS12ToBytes(const PKCS12 *p12) {
+  uint8_t *der = nullptr;
+  int len = i2d_PKCS12(p12, &der);
+  if (len <= 0) {
+    return {};
+  }
+  bssl::UniquePtr<uint8_t> free_der(der);
+  return std::vector<uint8_t>(der, der + len);
+}
+
+TEST(PKCS12Test, SetMacFailureKeepsP12) {
+  bssl::UniquePtr<EVP_PKEY> key = MakeTestKey();
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> cert = MakeTestCert(key.get());
+  ASSERT_TRUE(cert);
+  bssl::UniquePtr<PKCS12> p12;
+  ASSERT_TRUE(PKCS12CreateVector(p12, key.get(), {cert.get()}));
+  std::vector<uint8_t> before = PKCS12ToBytes(p12.get());
+  ASSERT_FALSE(before.empty());
+
+  // A non-NULL salt with zero length must not be read as a default-length salt.
+  uint8_t salt[16] = {0};
+  EXPECT_FALSE(PKCS12_set_mac(p12.get(), kPassword, strlen(kPassword), salt, 0,
+                              1, nullptr));
+  EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_PKCS8,
+                          ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED));
+  EXPECT_EQ(Bytes(before), Bytes(PKCS12ToBytes(p12.get())));
+
+  EXPECT_FALSE(PKCS12_set_mac(p12.get(), kUnicodePassword,
+                              strlen(kUnicodePassword), nullptr, 0, 1,
+                              nullptr));
+  EXPECT_EQ(Bytes(before), Bytes(PKCS12ToBytes(p12.get())));
+  EXPECT_TRUE(PKCS12_verify_mac(p12.get(), kPassword, strlen(kPassword)));
+
+  EXPECT_TRUE(PKCS12_set_mac(p12.get(), kPassword, strlen(kPassword), salt,
+                             sizeof(salt), 1, nullptr));
+  EXPECT_TRUE(PKCS12_verify_mac(p12.get(), kPassword, strlen(kPassword)));
+}
