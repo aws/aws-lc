@@ -642,6 +642,13 @@ OPENSSL_EXPORT int SHAKE256_x4(const uint8_t *data0, const uint8_t *data1,
  * Keccak1600_ APIs implement Keccak absorb and squeeze phases
  */
 
+// KeccakF1600 applies the Keccak-f[1600] permutation to |A|.
+void KeccakF1600(uint64_t A[KECCAK1600_ROWS][KECCAK1600_ROWS]);
+
+// Keccak1600_x4 applies the Keccak-f[1600] permutation to each of the four
+// states in |A|, using batched assembly where available.
+void Keccak1600_x4(uint64_t A[4][KECCAK1600_ROWS][KECCAK1600_ROWS]);
+
 // Keccak1600_Absorb processes the largest multiple of |r| (block size) out of
 // |len| bytes and returns the remaining number of bytes.
 size_t Keccak1600_Absorb(uint64_t A[KECCAK1600_ROWS][KECCAK1600_ROWS],

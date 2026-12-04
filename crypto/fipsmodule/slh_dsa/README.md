@@ -78,14 +78,18 @@ number and page.
 
 ## Changes from slhdsa-c
 
-* SHAKE only. SHAKE256 is AWS-LC's own implementation, and the SHA2 parameter
-  sets and bundled SHA-2/SHA-3 code are not ported.
+* SHAKE only, on AWS-LC's Keccak. The SHA2 parameter sets and bundled
+  SHA-2/SHA-3 code are not ported.
+* F, H and PRF fit in one Keccak block, so they are absorbed straight into the
+  Keccak-f[1600] state. WOTS+ chains and FORS leaves are computed four at a
+  time with `Keccak1600_x4`, which uses AVX2 on x86_64, and on AArch64 a Neon
+  or SHA-3 implementation chosen for the CPU.
 * Parameter sets are plain integers rather than tables of function pointers,
   so they need no relocations in the FIPS module.
-* Every secret, including the shared SHAKE256 state, lives in one `SLHDSA_STATE`
-  that is cleansed at the end of each operation. The WOTS+, XMSS and FORS
-  computations also cleanse their own buffers of values derived from SK.seed
-  (FIPS 205, Section 3.1).
+* Every secret, including the Keccak states, lives in one `SLHDSA_STATE` that is
+  cleansed at the end of each operation. The WOTS+, XMSS and FORS computations
+  also cleanse their own buffers of values derived from SK.seed (FIPS 205,
+  Section 3.1).
 * Explicit lengths on every buffer, and AWS-LC's 1/0 return convention.
 * `gen_len2` (Algorithm 1) is not computed at runtime; `len2` is in the
   parameter table and checked against Algorithm 1 in the tests.
