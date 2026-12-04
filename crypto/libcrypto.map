@@ -2627,6 +2627,7 @@ AWS_LC_1.0 {
     X509v3_get_ext_by_OBJ;
     X509v3_get_ext_by_critical;
     X509v3_get_ext_count;
+    X963KDF;
     a2i_ASN1_INTEGER;
     a2i_IPADDRESS;
     a2i_IPADDRESS_NC;
