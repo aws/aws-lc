@@ -3002,6 +3002,274 @@ static bssl::UniquePtr<NAME_CONSTRAINTS> MakeNameConstraint(
   return nc;
 }
 
+// kUnfoldableAttributeValues are the attribute value types B_ASN1_PRINTABLE
+// admits into a name but ASN1_MASK_CANON does not fold, so they keep their own
+// tag in a name's canonical encoding. The first three are explicit members of
+// the mask; the rest are tags ASN1_tag2bit maps to B_ASN1_UNKNOWN or to zero.
+// SEQUENCE needs a validly-encoded value rather than text, so it alone cannot
+// render identically to a folded value; it is here because the guard must still
+// refuse to compare it.
+static const struct {
+  const char *name;
+  int tag;
+  const char *contents;
+  size_t contents_len;
+} kUnfoldableAttributeValues[] = {
+    {"NumericString", V_ASN1_NUMERICSTRING, "Forbidden Zone", 14},
+    {"BIT STRING", V_ASN1_BIT_STRING, "Forbidden Zone", 14},
+    {"SEQUENCE", V_ASN1_SEQUENCE, "\x30\x00", 2},
+    {"ENUMERATED", V_ASN1_ENUMERATED, "Forbidden Zone", 14},
+    {"NEG_ENUMERATED", V_ASN1_NEG_ENUMERATED, "Forbidden Zone", 14},
+    {"ObjectDescriptor", 7, "Forbidden Zone", 14},
+    {"EXTERNAL", 8, "Forbidden Zone", 14},
+    {"REAL", 9, "Forbidden Zone", 14},
+    {"EMBEDDED PDV", 11, "Forbidden Zone", 14},
+    {"RELATIVE-OID", 13, "Forbidden Zone", 14},
+    {"TIME", 14, "Forbidden Zone", 14},
+    {"reserved tag 15", 15, "Forbidden Zone", 14},
+    {"CHARACTER STRING", 29, "Forbidden Zone", 14},
+};
+
+// kFoldableAttributeValues are in ASN1_MASK_CANON. They are the control for the
+// table above: if these ever stop failing closed, the unfoldable cases prove
+// nothing.
+static const struct {
+  const char *name;
+  int tag;
+} kFoldableAttributeValues[] = {
+    {"UTF8String", V_ASN1_UTF8STRING},
+    {"PrintableString", V_ASN1_PRINTABLESTRING},
+    {"IA5String", V_ASN1_IA5STRING},
+};
+
+// MakeSingleAttributeName returns a name with one RDN holding |nid| with the
+// given value type and contents.
+static bssl::UniquePtr<X509_NAME> MakeSingleAttributeName(int nid, int tag,
+                                                          const char *contents,
+                                                          size_t len) {
+  bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+  if (!name ||
+      !X509_NAME_add_entry_by_NID(
+          name.get(), nid, tag,
+          reinterpret_cast<const unsigned char *>(contents),
+          static_cast<int>(len), -1, 0)) {
+    return nullptr;
+  }
+  return name;
+}
+
+// MakeExcludedDirNameConstraint wraps |name| in a single excluded dirName
+// subtree.
+static bssl::UniquePtr<NAME_CONSTRAINTS> MakeExcludedDirNameConstraint(
+    bssl::UniquePtr<X509_NAME> name) {
+  bssl::UniquePtr<NAME_CONSTRAINTS> nc(NAME_CONSTRAINTS_new());
+  bssl::UniquePtr<GENERAL_SUBTREE> subtree(GENERAL_SUBTREE_new());
+  if (!nc || !subtree || !name) {
+    return nullptr;
+  }
+  GENERAL_NAME_free(subtree->base);
+  subtree->base = GENERAL_NAME_new();
+  if (subtree->base == nullptr) {
+    return nullptr;
+  }
+  GENERAL_NAME_set0_value(subtree->base, GEN_DIRNAME, name.release());
+  nc->excludedSubtrees = sk_GENERAL_SUBTREE_new_null();
+  if (nc->excludedSubtrees == nullptr ||
+      !bssl::PushToStack(nc->excludedSubtrees, std::move(subtree))) {
+    return nullptr;
+  }
+  return nc;
+}
+
+// CheckExcludedDirName runs |subject| against an excluded dirName subtree of
+// |base|.
+static int CheckExcludedDirName(bssl::UniquePtr<X509_NAME> subject,
+                                bssl::UniquePtr<X509_NAME> base) {
+  bssl::UniquePtr<NAME_CONSTRAINTS> nc =
+      MakeExcludedDirNameConstraint(std::move(base));
+  bssl::UniquePtr<X509> cert(X509_new());
+  if (!nc || !cert || !subject ||
+      !X509_set_subject_name(cert.get(), subject.get())) {
+    return -1;
+  }
+  return NAME_CONSTRAINTS_check(cert.get(), nc.get());
+}
+
+// A value whose type name canonicalization cannot fold keeps its own tag in the
+// canonical encoding, so the prefix comparison in nc_dn misses a name that
+// renders inside an excluded subtree. Such a name must fail closed.
+TEST(X509Test, NameConstraintsExcludedUnfoldableValue) {
+  static const char kText[] = "Forbidden Zone";
+
+  // Control: a folded value already matches the excluded subtree.
+  for (const auto &t : kFoldableAttributeValues) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(
+                  MakeSingleAttributeName(NID_commonName, t.tag, kText, 14),
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kText, 14)));
+  }
+
+  // An unfoldable value must not slip past, on either side of the comparison.
+  for (const auto &t : kUnfoldableAttributeValues) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(
+                  MakeSingleAttributeName(NID_commonName, t.tag, t.contents,
+                                          t.contents_len),
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kText, 14)));
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kText, 14),
+                  MakeSingleAttributeName(NID_commonName, t.tag, t.contents,
+                                          t.contents_len)));
+  }
+}
+
+// The guard must not reject names the comparison could never have matched. An
+// unfoldable value only matters where the constraint shares the attribute type
+// at the same RDN, so x500UniqueIdentifier (a BIT STRING) and x121Address (a
+// NumericString) must not make unrelated names fail.
+TEST(X509Test, NameConstraintsExcludedUnfoldableScope) {
+  static const char kBad[] = "Forbidden";
+  static const char kOk[] = "Allowed";
+
+  // Different attribute type in the same RDN: cannot match, must be accepted.
+  EXPECT_EQ(X509_V_OK,
+            CheckExcludedDirName(
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "123", 3),
+                MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kBad,
+                                        strlen(kBad))));
+
+  // An unfoldable value in a constraint RDN whose attribute type the subject
+  // does not carry must not reject every name under the CA.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "DE", 2);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
+        subject.get(), NID_commonName, V_ASN1_UTF8STRING,
+        reinterpret_cast<const unsigned char *>(kOk),
+        static_cast<int>(strlen(kOk)), -1, -1));
+    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
+        base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+        reinterpret_cast<const unsigned char *>("1"), 1, -1, -1));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+
+  // A value past the constraint's RDN count is beyond the compared bytes.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_UTF8STRING, kOk, strlen(kOk));
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
+        subject.get(), NID_x500UniqueIdentifier, V_ASN1_BIT_STRING,
+        reinterpret_cast<const unsigned char *>("abcd"), 4, -1, -1));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(
+                  std::move(subject),
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kBad, strlen(kBad))));
+  }
+
+  // A shared attribute type in a later RDN the match still reaches must fail
+  // closed.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
+        subject.get(), NID_commonName, V_ASN1_ENUMERATED,
+        reinterpret_cast<const unsigned char *>(kBad),
+        static_cast<int>(strlen(kBad)), -1, -1));
+    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
+        base.get(), NID_commonName, V_ASN1_UTF8STRING,
+        reinterpret_cast<const unsigned char *>(kBad),
+        static_cast<int>(strlen(kBad)), -1, -1));
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+}
+
+// The fail-closed check walks the attributes of both names, so an excluded
+// dirName packed with attributes costs far more than the one subtree it would
+// otherwise count as. The complexity bound must account for them.
+TEST(X509Test, NameConstraintsExcludedDirNameAttributeBound) {
+  auto packed_name = [](size_t attributes) {
+    bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+    if (!name) {
+      return bssl::UniquePtr<X509_NAME>();
+    }
+    for (size_t i = 0; i < attributes; i++) {
+      if (!X509_NAME_add_entry_by_NID(
+              name.get(), NID_commonName, V_ASN1_UTF8STRING,
+              reinterpret_cast<const unsigned char *>("x"), 1, -1,
+              /*set=*/i == 0 ? 0 : -1)) {
+        return bssl::UniquePtr<X509_NAME>();
+      }
+    }
+    return name;
+  };
+
+  // A modest pair stays within the bound and is evaluated normally.
+  EXPECT_EQ(X509_V_OK, CheckExcludedDirName(packed_name(4), packed_name(8)));
+
+  // A dirName whose attribute count pushes the product past the bound is
+  // refused rather than walked.
+  EXPECT_EQ(X509_V_ERR_UNSPECIFIED,
+            CheckExcludedDirName(packed_name(2000), packed_name(2000)));
+}
+
+// End-to-end form: a signed chain whose leaf subject carries the excluded name
+// under an unfoldable value type must not verify.
+TEST(X509Test, NameConstraintsExcludedUnfoldableValueChain) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  static const char kText[] = "Forbidden Zone";
+
+  auto verify_with = [&](int tag, const char *contents, size_t len) {
+    bssl::UniquePtr<NAME_CONSTRAINTS> nc = MakeExcludedDirNameConstraint(
+        MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kText, 14));
+    bssl::UniquePtr<X509> root =
+        MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+    bssl::UniquePtr<X509> leaf =
+        MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+    bssl::UniquePtr<X509_NAME> subject =
+        MakeSingleAttributeName(NID_commonName, tag, contents, len);
+    if (!nc || !root || !leaf || !subject ||
+        !X509_add1_ext_i2d(root.get(), NID_name_constraints, nc.get(),
+                           /*crit=*/1, /*flags=*/0) ||
+        !X509_sign(root.get(), key.get(), EVP_sha256()) ||
+        !X509_set_subject_name(leaf.get(), subject.get()) ||
+        !X509_sign(leaf.get(), key.get(), EVP_sha256())) {
+      return -1;
+    }
+    return Verify(leaf.get(), {root.get()}, /*intermediates=*/{}, /*crls=*/{},
+                  /*flags=*/0);
+  };
+
+  for (const auto &t : kFoldableAttributeValues) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION, verify_with(t.tag, kText, 14));
+  }
+  for (const auto &t : kUnfoldableAttributeValues) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              verify_with(t.tag, t.contents, t.contents_len));
+  }
+}
+
 TEST(X509Test, NameConstraints) {
   bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
   ASSERT_TRUE(key);
