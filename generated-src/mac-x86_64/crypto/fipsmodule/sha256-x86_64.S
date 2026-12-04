@@ -1770,10 +1770,6 @@ K256:
 .p2align	6
 _sha256_block_data_order_hw:
 
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	movb	$1,_BORINGSSL_function_hit+6(%rip)
-#endif
 _CET_ENDBR
 	leaq	K256+128(%rip),%rcx
 	movdqu	(%rdi),%xmm1

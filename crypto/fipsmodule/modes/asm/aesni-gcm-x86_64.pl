@@ -715,10 +715,6 @@ aesni_gcm_encrypt:
 .cfi_startproc
 .seh_startproc
 	_CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern	BORINGSSL_function_hit
-	movb \$1,BORINGSSL_function_hit+2(%rip)
-#endif
 	xor	%rax,%rax
 
 	# We call |_aesni_ctr32_6x| twice, each call consuming 96 bytes of
