@@ -1098,7 +1098,8 @@ BSSL_NAMESPACE_BEGIN
 
 void SSL_CUSTOM_EXTENSION_free(SSL_CUSTOM_EXTENSION *custom_extension);
 
-int custom_ext_add_clienthello(SSL_HANDSHAKE *hs, CBB *extensions);
+int custom_ext_add_clienthello(SSL_HANDSHAKE *hs, CBB *extensions,
+                               bool *last_was_empty);
 int custom_ext_parse_serverhello(SSL_HANDSHAKE *hs, int *out_alert,
                                  uint16_t value, const CBS *extension);
 int custom_ext_parse_clienthello(SSL_HANDSHAKE *hs, int *out_alert,

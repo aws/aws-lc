@@ -49,7 +49,8 @@ static int default_add_callback(SSL *ssl, unsigned extension_value,
   return 1;
 }
 
-static int custom_ext_add_hello(SSL_HANDSHAKE *hs, CBB *extensions) {
+static int custom_ext_add_hello(SSL_HANDSHAKE *hs, CBB *extensions,
+                                bool *last_was_empty) {
   SSL *const ssl = hs->ssl;
   STACK_OF(SSL_CUSTOM_EXTENSION) *stack = ssl->ctx->client_custom_extensions;
   if (ssl->server) {
@@ -93,6 +94,9 @@ static int custom_ext_add_hello(SSL_HANDSHAKE *hs, CBB *extensions) {
           ext->free_callback(ssl, ext->value, contents, ext->add_arg);
         }
 
+        if (last_was_empty != nullptr) {
+          *last_was_empty = contents_len == 0;
+        }
         if (!ssl->server) {
           assert((hs->custom_extensions.sent & (1u << i)) == 0);
           hs->custom_extensions.sent |= (1u << i);
@@ -113,8 +117,9 @@ static int custom_ext_add_hello(SSL_HANDSHAKE *hs, CBB *extensions) {
   return 1;
 }
 
-int custom_ext_add_clienthello(SSL_HANDSHAKE *hs, CBB *extensions) {
-  return custom_ext_add_hello(hs, extensions);
+int custom_ext_add_clienthello(SSL_HANDSHAKE *hs, CBB *extensions,
+                               bool *last_was_empty) {
+  return custom_ext_add_hello(hs, extensions, last_was_empty);
 }
 
 int custom_ext_parse_serverhello(SSL_HANDSHAKE *hs, int *out_alert,
@@ -171,7 +176,7 @@ int custom_ext_parse_clienthello(SSL_HANDSHAKE *hs, int *out_alert,
 }
 
 int custom_ext_add_serverhello(SSL_HANDSHAKE *hs, CBB *extensions) {
-  return custom_ext_add_hello(hs, extensions);
+  return custom_ext_add_hello(hs, extensions, nullptr);
 }
 
 // MAX_NUM_CUSTOM_EXTENSIONS is the maximum number of custom extensions that

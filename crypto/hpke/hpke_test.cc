@@ -600,6 +600,9 @@ TEST(HPKETest, SetupSenderBufferTooSmall) {
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_INVALID_BUFFER_SIZE));
   ERR_clear_error();
+  EXPECT_EQ(EVP_HPKE_CTX_kem(sender_ctx.get()), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_kdf(sender_ctx.get()), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_aead(sender_ctx.get()), nullptr);
 }
 
 TEST(HPKETest, SetupSenderBufferTooLarge) {
@@ -632,6 +635,9 @@ TEST(HPKETest, SetupRecipientWrongLengthEnc) {
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_INVALID_PEER_KEY));
   ERR_clear_error();
+  EXPECT_EQ(EVP_HPKE_CTX_kem(recipient_ctx.get()), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_kdf(recipient_ctx.get()), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_aead(recipient_ctx.get()), nullptr);
 }
 
 TEST(HPKETest, SetupSenderWrongLengthPeerPublicValue) {
@@ -923,6 +929,7 @@ TEST_P(HPKEMLKEMTest, AuthModeNotSupported) {
 
   // Auth sender should fail.
   ScopedEVP_HPKE_CTX sender_ctx;
+  memset(sender_ctx.get(), 0xab, sizeof(EVP_HPKE_CTX));
   uint8_t enc[EVP_HPKE_MAX_ENC_LENGTH];
   size_t enc_len = 0;
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_sender(
@@ -935,6 +942,7 @@ TEST_P(HPKEMLKEMTest, AuthModeNotSupported) {
   // Auth recipient should fail.
   uint8_t fake_enc[EVP_HPKE_MAX_ENC_LENGTH] = {0};
   ScopedEVP_HPKE_CTX recipient_ctx;
+  memset(recipient_ctx.get(), 0xab, sizeof(EVP_HPKE_CTX));
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_recipient(
       recipient_ctx.get(), key.get(), kdf, aead, fake_enc,
       EVP_HPKE_KEM_enc_len(kem), nullptr, 0, public_key_r, public_key_r_len));
@@ -1192,20 +1200,28 @@ TEST(HPKETest, ZeroedKeyFailsCleanly) {
   expect_no_key_set();
 
   ScopedEVP_HPKE_CTX ctx;
+  auto poison_ctx = [&] {
+    ctx.Reset();
+    memset(ctx.get(), 0xab, sizeof(EVP_HPKE_CTX));
+  };
+  poison_ctx();
   EXPECT_FALSE(EVP_HPKE_CTX_setup_recipient(ctx.get(), key.get(), kdf, aead,
                                             kEnc, sizeof(kEnc), nullptr, 0));
   expect_no_key_set();
 
+  poison_ctx();
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_sender(
       ctx.get(), enc_out, &enc_out_len, sizeof(enc_out), key.get(), kdf, aead,
       buf, X25519_PUBLIC_VALUE_LEN, nullptr, 0));
   expect_no_key_set();
 
+  poison_ctx();
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_sender_with_seed_for_testing(
       ctx.get(), enc_out, &enc_out_len, sizeof(enc_out), key.get(), kdf, aead,
       buf, X25519_PUBLIC_VALUE_LEN, nullptr, 0, kSeed, sizeof(kSeed)));
   expect_no_key_set();
 
+  poison_ctx();
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_recipient(
       ctx.get(), key.get(), kdf, aead, kEnc, sizeof(kEnc), nullptr, 0, buf,
       X25519_PUBLIC_VALUE_LEN));
