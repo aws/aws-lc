@@ -353,6 +353,29 @@ OPENSSL_EXPORT void EC_GROUP_free(EC_GROUP *group);
 OPENSSL_EXPORT EC_GROUP *EC_GROUP_dup(const EC_GROUP *group);
 
 
+// ANSI X9.63 key derivation.
+
+// ECDH_KDF_X9_62 derives |out_len| bytes into |out| using the ANSI X9.63 KDF
+// (SEC 1 v2, section 3.6.1), which ECDH-based schemes such as CMS (RFC 5753)
+// use. Each block is the hash of |secret| (Z), a four-byte big-endian counter
+// starting at one, and |info| (SharedInfo), in that order. Unlike
+// |SSKDF_digest|, the counter follows the secret. The name matches OpenSSL's
+// and is historical: the function implements X9.63, not X9.62.
+//
+// |digest| must be |EVP_sha1|, |EVP_sha224|, |EVP_sha256|, |EVP_sha384|, or
+// |EVP_sha512|. SHA-1 is accepted for interoperability, e.g. with CMS messages
+// from OpenSSL, which defaults to it. All lengths are in bytes and must be at
+// most 2^30. |out_len| and |secret_len| must be nonzero. |info| may be NULL if
+// |info_len| is zero. The output must not overlap the inputs. It returns one on
+// success and zero on error.
+//
+// This function is available in FIPS builds but is not a FIPS-approved service.
+OPENSSL_EXPORT int ECDH_KDF_X9_62(uint8_t *out, size_t out_len,
+                                  const uint8_t *secret, size_t secret_len,
+                                  const uint8_t *info, size_t info_len,
+                                  const EVP_MD *digest);
+
+
 // Deprecated functions.
 
 // EC_GROUP_new_curve_GFp creates a new, arbitrary elliptic curve group based
