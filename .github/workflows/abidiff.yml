@@ -61,16 +61,21 @@ jobs:
     if: github.repository_owner == 'aws'
     name: libcrypto release ABI check
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v3
         with:
           repository: aws/aws-lc
           ref: ${{ github.event_name == 'push' && github.event.ref || github.event.pull_request.head.sha }}
           path: ${{ github.workspace }}/next
-      - name: Get latest release tag
+      - name: Get latest FIPS 4 release tag
         id: get-latest-tag
         uses: ./next/.github/actions/latest-semver-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
+          release: fips4
           path: ${{ github.workspace }}/next
       - uses: actions/checkout@v3
         with:
@@ -83,22 +88,27 @@ jobs:
           docker build -t abidiff .
       - name: Perform libcrypto ABI Diff against release
         run: |
-          docker run -v ${{ github.workspace }}/previous:/previous -v ${{ github.workspace }}/next:/next abidiff crypto
+          docker run -v ${{ github.workspace }}/previous:/previous -v ${{ github.workspace }}/next:/next abidiff crypto ignore-additions
 
   libssl-release:
     if: github.repository_owner == 'aws'
     name: libssl release ABI check
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v3
         with:
           repository: aws/aws-lc
           ref: ${{ github.event_name == 'push' && github.event.ref || github.event.pull_request.head.sha }}
           path: ${{ github.workspace }}/next
-      - name: Get latest release tag
+      - name: Get latest FIPS 4 release tag
         id: get-latest-tag
         uses: ./next/.github/actions/latest-semver-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         with:
+          release: fips4
           path: ${{ github.workspace }}/next
       - uses: actions/checkout@v3
         with:
@@ -111,7 +121,7 @@ jobs:
           docker build -t abidiff .
       - name: Perform libssl ABI Diff against release
         run: |
-          docker run -v ${{ github.workspace }}/previous:/previous -v ${{ github.workspace }}/next:/next abidiff ssl
+          docker run -v ${{ github.workspace }}/previous:/previous -v ${{ github.workspace }}/next:/next abidiff ssl ignore-additions
 
   libcrypto-symbols-incremental:
     if: github.repository_owner == 'aws'

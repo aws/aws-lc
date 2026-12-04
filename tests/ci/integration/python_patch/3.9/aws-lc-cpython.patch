@@ -352,7 +352,7 @@ index 02cfb67..04cd90a 100644
 +    -DUSE_SSL -I$(SSL)/include -I$(SSL)/include/openssl \
 +    -L$(SSL)/lib \
 +    -l:libssl.a -Wl,--exclude-libs,libssl.a \
-+    -l:libcrypto.a -Wl,--exclude-libs,libcrypto.a
++    -l:libcrypto.a -Wl,--exclude-libs,libcrypto.a AWS_LC_CXX_LIBS_PLACEHOLDER
  
  # The crypt module is now disabled by default because it breaks builds
  # on many systems (where -lcrypt is needed), e.g. Linux (I believe).

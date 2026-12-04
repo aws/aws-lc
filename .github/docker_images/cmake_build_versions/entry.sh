@@ -7,4 +7,4 @@ set -ex -o pipefail
 
 export PATH="/opt/cmake/bin:${PATH}"
 
-/awslc_build.sh "${argv[@]}"
+/awslc_build.sh "$@"
