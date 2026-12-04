@@ -53,11 +53,7 @@ target_add_awslc_include_paths(TARGET ssl SCOPE PUBLIC)
 set_target_properties(ssl PROPERTIES
     OUTPUT_NAME "${SSL_LIB_NAME}")
 
-if(SET_LIB_SONAME)
-  set_target_properties(ssl PROPERTIES
-      VERSION "${SOFTWARE_VERSION}"
-      SOVERSION "${ABI_VERSION}")
-endif()
+set_library_version(ssl)
 
 # Apply symbol versioning for shared libraries. The version script is a
 # checked-in source file, so if versioning is enabled it must be present;
@@ -152,9 +148,7 @@ else()
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
-if(MSVC AND CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo" AND FIPS)
-  install(FILES $<TARGET_FILE_DIR:ssl>/ssl.pdb DESTINATION ${CMAKE_INSTALL_LIBDIR})
-endif()
+install_target_pdb(ssl)
 
 configure_file("cmake/ssl-config.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/ssl-config.cmake"

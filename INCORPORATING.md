@@ -309,6 +309,16 @@ against later libraries in the same series; the only consumer-visible effect is
 a runtime error such as `symbol version 'AWS_LC_1.1' not found` if you deploy
 against an *older* AWS-LC than the one you built against.
 
+#### Windows
+
+Distribution packaging mode is also supported on Windows when AWS-LC is built
+with MSVC or clang-cl. Headers and pkg-config modules are named as described
+above. Link against the import libraries `ssl-awslc.lib` and `crypto-awslc.lib`,
+and ship `ssl-awslc-1.dll` and `crypto-awslc-1.dll` with your application. The
+DLL suffix follows `ABI_VERSION`; import library names remain unversioned. The
+OpenSSL compatibility shim and ELF symbol versioning are not available on
+Windows.
+
 ## Defines
 
 AWS-LC does not present a lot of configurability in order to reduce the

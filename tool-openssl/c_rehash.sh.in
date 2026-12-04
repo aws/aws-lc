@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+# SPDX-License-Identifier: Apache-2.0 OR ISC
+
+set -exo pipefail
+
+# Get absolute path to script directory
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+
+# Check for the configured openssl binary in the same directory. CMake
+# substitutes the cohabitant prefix and executable suffix for this build.
+OPENSSL_BINARY="${SCRIPT_DIR}/@AWSLC_BIN_PREFIX@openssl@CMAKE_EXECUTABLE_SUFFIX@"
+if [ -x "${OPENSSL_BINARY}" ]; then
+    "${OPENSSL_BINARY}" rehash "$@"
+else
+    echo "Error: AWS-LC openssl binary not found at '${OPENSSL_BINARY}'"
+    exit 1
+fi

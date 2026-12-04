@@ -633,11 +633,7 @@ function(build_libcrypto)
     set_target_properties(${arg_NAME} PROPERTIES OUTPUT_NAME "${CRYPTO_LIB_NAME}")
   endif()
 
-  if(SET_LIB_SONAME)
-    set_target_properties(${arg_NAME} PROPERTIES
-      VERSION "${SOFTWARE_VERSION}"
-      SOVERSION "${ABI_VERSION}")
-  endif()
+  set_library_version(${arg_NAME})
 
   # Apply symbol versioning for shared libraries. The version script is a
   # checked-in source file, so if versioning is enabled it must be present;
@@ -949,9 +945,7 @@ else()
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
-if(MSVC AND CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo" AND FIPS)
-  install (FILES $<TARGET_FILE_DIR:crypto>/crypto.pdb DESTINATION ${CMAKE_INSTALL_LIBDIR})
-endif()
+install_target_pdb(crypto)
 
 configure_file("cmake/crypto-config.cmake"
     "${CMAKE_CURRENT_BINARY_DIR}/crypto-config.cmake"

@@ -50,9 +50,7 @@ install(TARGETS bssl
         BUNDLE DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
 
-if(MSVC AND CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo" AND FIPS)
-  install (FILES $<TARGET_FILE_DIR:bssl>/bssl.pdb DESTINATION ${CMAKE_INSTALL_LIBDIR})
-endif()
+install_target_pdb(bssl)
 
 if(BUILD_TESTING)
   add_executable(
