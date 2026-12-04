@@ -151,8 +151,12 @@ OPENSSL_EXPORT int PKCS12_parse(const PKCS12 *p12, const char *password,
 // return 0.
 //
 // If |salt| is NULL, a random salt of |salt_len| bytes is generated. If
-// |salt_len| is zero, a default salt length is used instead.
+// |salt_len| is zero, a default salt length is used instead. A non-NULL |salt|
+// with a |salt_len| of zero is an error. OpenSSL instead reads the default
+// salt length from |salt|.
 // If |md| is NULL, the default is use SHA1 to align with OpenSSL.
+//
+// On error, |p12| is left unchanged.
 //
 // TODO (CryptoAlg-2897): Update the default |md| to SHA-256 to align with
 //                        OpenSSL 3.x.
