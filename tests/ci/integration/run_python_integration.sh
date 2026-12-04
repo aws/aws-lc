@@ -181,6 +181,12 @@ function python_patch() {
     local branch=${1}
     local src_dir="${PYTHON_SRC_FOLDER}/${branch}"
     local patch_dir="${PYTHON_PATCH_FOLDER}/${branch}"
+    local aws_lc_cxx_libs=""
+    if [[ ${branch} == "3.9" && ${BUILD_SHARED_LIBS} == "OFF" && $(uname -s) == "Linux" ]]; then
+        # GCC 15's libstdc++ assertions can be referenced by static libssl.
+        # CPython 3.9 uses the C linker driver, so link libstdc++ after the AWS-LC archives.
+        aws_lc_cxx_libs="-lstdc++"
+    fi
     if [[ ! $(find -L ${patch_dir} -type f -name '*.patch') ]]; then
         echo "No patch for ${branch}!"
         exit 1
@@ -192,6 +198,7 @@ function python_patch() {
       echo "Apply patch ${patchfile}..."
       cat ${patchfile} \
           | sed -e "s|AWS_LC_INSTALL_PLACEHOLDER|${AWS_LC_INSTALL_FOLDER}|g" \
+                -e "s|AWS_LC_CXX_LIBS_PLACEHOLDER|${aws_lc_cxx_libs}|g" \
           | patch -p1 --quiet -d ${src_dir}
     done
 }
