@@ -427,6 +427,7 @@ add_library(
   evp_extra/print.c
   evp_extra/scrypt.c
   evp_extra/sign.c
+  evp_extra/x963kdf.c
   ex_data.c
   hpke/hpke.c
   hrss/hrss.c
@@ -806,6 +807,7 @@ if(BUILD_TESTING)
     evp_extra/p_pqdsa_test.cc
     evp_extra/p_kem_test.cc
     evp_extra/scrypt_test.cc
+    evp_extra/x963kdf_test.cc
     evp_extra/mldsa_test.cc
     fips_callback_test.cc
     fipsmodule/aes/aes_test.cc

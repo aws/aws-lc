@@ -46,6 +46,22 @@ OPENSSL_EXPORT int CRYPTO_tls13_hkdf_expand_label(
     const uint8_t *label, size_t label_len,
     const uint8_t *hash, size_t hash_len);
 
+// X963KDF derives |out_len| bytes into |out_key| using the ANSI X9.63 KDF
+// (SEC 1 v2, section 3.6.1). Each block is the hash of |secret| (Z), a
+// four-byte big-endian counter starting at one, and |info| (SharedInfo), in
+// that order. Unlike |SSKDF_digest|, the counter follows the secret.
+//
+// |digest| must be |EVP_sha256|, |EVP_sha384|, or |EVP_sha512|. All lengths
+// are in bytes and must be at most 2^30. |out_len| and |secret_len| must be
+// nonzero. |info| may be NULL if |info_len| is zero. The output must not
+// overlap the inputs. It returns one on success and zero on error.
+//
+// This function is available in FIPS builds but is not a FIPS-approved service.
+OPENSSL_EXPORT int X963KDF(uint8_t *out_key, size_t out_len,
+                           const EVP_MD *digest, const uint8_t *secret,
+                           size_t secret_len, const uint8_t *info,
+                           size_t info_len);
+
 // SSKDF_digest computes the One-step key derivation using the
 // provided digest algorithm as the backing PRF. This algorithm
 // may be referred to as "Single-Step KDF" or "NIST Concatenation KDF" by other
