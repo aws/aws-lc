@@ -705,8 +705,9 @@ const EVP_PKEY_ASN1_METHOD *EVP_PKEY_asn1_find_str(ENGINE **_pe,
   if (len < 0) {
     return NULL;
   }
-  // OPENSSL_strnlen returns an i, where str[i] == 0
-  const size_t name_len = OPENSSL_strnlen(name, len);
+  // All |len| bytes have to match. Stopping at an embedded NUL would let
+  // "ED25519\0junk" find the ED25519 method, which OpenSSL rejects.
+  const size_t name_len = (size_t)len;
 
   for (size_t i = 0; i < (size_t)EVP_PKEY_asn1_get_count(); i++) {
     const EVP_PKEY_ASN1_METHOD *ameth = EVP_PKEY_asn1_get0(i);
