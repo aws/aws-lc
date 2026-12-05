@@ -189,10 +189,16 @@ endif()
 
 # Create binary symlinks for OpenSSL compatibility
 if(INSTALL_OPENSSL_SHIM AND COHABITANT_BINARIES)
-  install(CODE "
-    execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink
-      \"${AWSLC_BIN_PREFIX}openssl\" \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/openssl\")
-    execute_process(COMMAND \${CMAKE_COMMAND} -E create_symlink
-      \"${AWSLC_BIN_PREFIX}c_rehash\" \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_BINDIR}/c_rehash\")
-  ")
+  set(SYMLINK_STAGE_DIR "${CMAKE_CURRENT_BINARY_DIR}/install_symlinks")
+  file(MAKE_DIRECTORY "${SYMLINK_STAGE_DIR}")
+
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink
+    "${AWSLC_BIN_PREFIX}openssl" "${SYMLINK_STAGE_DIR}/openssl")
+  execute_process(COMMAND ${CMAKE_COMMAND} -E create_symlink
+    "${AWSLC_BIN_PREFIX}c_rehash" "${SYMLINK_STAGE_DIR}/c_rehash")
+
+  install(FILES
+    "${SYMLINK_STAGE_DIR}/openssl"
+    "${SYMLINK_STAGE_DIR}/c_rehash"
+    DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endif()
