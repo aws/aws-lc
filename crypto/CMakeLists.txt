@@ -5,7 +5,7 @@ include(CMakeParseArguments)
 function(msbuild_aarch64_asm)
   set(options "")
   set(oneValueArgs TARGET OUTPUT_OBJECTS)
-  set(multiValueArgs ASM_FILES)
+  set(multiValueArgs ASM_FILES DEFINES)
 
   cmake_parse_arguments(MSBUILD_AARCH64_ASM "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGV})
 
@@ -14,6 +14,10 @@ function(msbuild_aarch64_asm)
 
   # Initialize list to store assembled object files
   set(ASSEMBLED_OBJECTS "")
+  set(ASM_DEFINES "")
+  foreach(DEFINE ${MSBUILD_AARCH64_ASM_DEFINES})
+    list(APPEND ASM_DEFINES "/D${DEFINE}")
+  endforeach()
 
   foreach(ASM_FILE ${MSBUILD_AARCH64_ASM_ASM_FILES})
     # Get the filename without extension
@@ -25,6 +29,7 @@ function(msbuild_aarch64_asm)
       COMMAND "${CMAKE_ASM_COMPILER}"
               --target=arm64-pc-windows-msvc
               /c
+              ${ASM_DEFINES}
               /I "${AWSLC_BINARY_DIR}/symbol_prefix_include"
               /I "${AWSLC_SOURCE_DIR}/include"
               /I "${AWSLC_SOURCE_DIR}/third_party/s2n-bignum/s2n-bignum-imported/include"
@@ -242,11 +247,15 @@ if(ENABLE_RUST AND NOT ARCH STREQUAL "generic" AND NOT MSAN AND
   set(RUST_ASM ON)
 endif()
 
-# The crate's cfgs and exports, which fipsmodule needs too: static FIPS builds
-# build bcm-rust.o there, with bcm.o.
+# The crate's cfgs and exports, and the functions of its own copy of the
+# SHA-256 assembly, which fipsmodule renames with a _bcm_rust suffix. fipsmodule
+# needs them too: static FIPS builds build bcm-rust.o there, with bcm.o.
 set(RUST_CFGS "")
 set(RUST_EXPORTS "")
+set(RUST_ASM_FUNCTIONS "")
 if(ENABLE_RUST)
+  set(RUST_ASM_FUNCTIONS sha256_block_data_order_hw sha256_block_data_order_avx
+      sha256_block_data_order_ssse3 sha256_block_data_order_neon sha256_block_data_order_nohw)
   if(RUST_ASM)
     list(APPEND RUST_CFGS awslc_asm)
   endif()
@@ -269,29 +278,22 @@ add_subdirectory(fipsmodule)
 
 if(ENABLE_RUST)
   # One relocatable object holding all library Rust code, entered into
-  # build_libcrypto() like bcm.o. Only the listed C-ABI entry points stay
-  # global, and hidden, so libcrypto doesn't export them.
-  set(RUST_ASM_OBJECT "")
+  # build_libcrypto() like bcm.o, and where there's no partial link, the
+  # crate's copy of its assembly (cmake/cargo.cmake). Only the listed C-ABI
+  # entry points are global, and libcrypto doesn't export them.
   if(RUST_FIPS_MODULE AND FIPS_STATIC)
     # fipsmodule builds bcm-rust.o as a static FIPS module, with bcm.o.
-    set(RUST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/fipsmodule/bcm-rust.o")
-    set_source_files_properties("${RUST_OBJECT}" PROPERTIES EXTERNAL_OBJECT true GENERATED true)
+    set(RUST_OBJECTS "${CMAKE_CURRENT_BINARY_DIR}/fipsmodule/bcm-rust.o")
+    set_source_files_properties("${RUST_OBJECTS}" PROPERTIES EXTERNAL_OBJECT true GENERATED true)
   else()
-    set(RUST_OBJECT "${CMAKE_CURRENT_BINARY_DIR}${RUST_CONFIG_DIR}/bcm-rust${CMAKE_C_OUTPUT_EXTENSION}")
     set(rust_object_args "")
     if(TARGET bcm_rust_asm)
       list(APPEND rust_object_args ASM bcm_rust_asm)
-      if(RUST_CRATE_OBJECT_FOLD)
-        # Without a partial link, bcm-rust.o's copy of its assembly is an
-        # object of its own (cmake/rust_crate_object_fold.cmake).
-        set(RUST_ASM_OBJECT "${CMAKE_CURRENT_BINARY_DIR}${RUST_CONFIG_DIR}/bcm-rust-asm${CMAKE_C_OUTPUT_EXTENSION}")
-        list(APPEND rust_object_args ASM_OUTPUT "${RUST_ASM_OBJECT}")
-      endif()
     endif()
     if(RUST_FIPS_MODULE)
       # Shared FIPS builds hash bcm-rust.o in libcrypto, as for bcm.o.
       list(APPEND rust_object_args FIPS_MODULE)
-      if(RUST_CRATE_OBJECT_FOLD)
+      if(RUST_COFF)
         # Run on the build host, which finds programs only by their .exe on
         # Windows.
         set(coff_sections coff_sections)
@@ -303,11 +305,11 @@ if(ENABLE_RUST)
       endif()
     endif()
     cargo_add_rust_object(
-      OUTPUT "${RUST_OBJECT}"
+      OUTPUT "${CMAKE_CURRENT_BINARY_DIR}${RUST_CONFIG_DIR}/bcm-rust${CMAKE_C_OUTPUT_EXTENSION}"
       MANIFEST_PATH "${AWSLC_SOURCE_DIR}/crypto/rust/fipsmodule/Cargo.toml"
-      LIB_NAME bcm_rust
       CFGS ${RUST_CFGS}
       EXPORTS ${RUST_EXPORTS}
+      OBJECTS_VAR RUST_OBJECTS
       ${rust_object_args})
   endif()
 endif()
@@ -730,7 +732,7 @@ function(build_libcrypto)
   target_add_awslc_include_paths(TARGET ${arg_NAME} SCOPE PUBLIC)
 
   if(ENABLE_RUST)
-    target_sources(${arg_NAME} PRIVATE "${RUST_OBJECT}" ${RUST_ASM_OBJECT})
+    target_sources(${arg_NAME} PRIVATE ${RUST_OBJECTS})
   endif()
 
   if(arg_SET_OUTPUT_NAME)

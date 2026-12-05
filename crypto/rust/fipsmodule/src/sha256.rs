@@ -60,13 +60,14 @@ mod block {
     use crate::cpu;
 
     // The assembly functions, with the C prototypes in sha/internal.h. Each
-    // runs `num` blocks at `data` through `state`.
+    // runs `num` blocks at `data` through `state`. bcm-rust.o's copy names
+    // them with a `_bcm_rust` suffix, apart from C's.
     macro_rules! asm_fns {
         ($($(#[$cfg:meta])* $name:ident),* $(,)?) => {
             unsafe extern "C" {
                 $(
                     $(#[$cfg])*
-                    #[link_name = c_name!(stringify!($name))]
+                    #[link_name = c_name!(concat!(stringify!($name), "_bcm_rust"))]
                     fn $name(state: *mut u32, data: *const u8, num: usize);
                 )*
             }

@@ -18,6 +18,8 @@ publish = false
 # enclosing workspace, such as aws-lc-rs's, which holds AWS-LC as a submodule.
 [workspace]
 
+# rustc runs fat LTO only for a final artifact such as a staticlib. CMake
+# takes only rustc's object for the crate from the build (cmake/cargo.cmake).
 [lib]
 crate-type = ["staticlib"]
 
@@ -26,7 +28,7 @@ crate-type = ["staticlib"]
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(awslc_prefix)", "cfg(awslc_asm)", "cfg(awslc_no_avx)", "cfg(awslc_fips)", "cfg(awslc_fips_static)"] }
 
-# The staticlib is linked into libcrypto, which has no Rust runtime to unwind
+# The crate is linked into libcrypto, which has no Rust runtime to unwind
 # into. Unwinding across the C ABI is undefined behaviour, so abort instead.
 [profile.dev]
 panic = "abort"

@@ -6,15 +6,16 @@
  * section of its own, and the consumer's linker could separate or reorder
  * those. This puts all of them in one .text section, with the module region
  * from TEXT_START to TEXT_END and the expected hash after it (src/fips.rs).
- * inject_hash -rust reads the two symbols. Sections not named here, such as
- * .data, .init_array and .eh_frame, stay outside the region (src/fips.rs). */
+ * inject_hash -rust reads the two symbols, which are hidden so that libcrypto
+ * doesn't export them. Sections not named here, such as .data, .init_array
+ * and .eh_frame, stay outside the region (src/fips.rs). */
 SECTIONS
 {
   .text : {
-    BORINGSSL_bcm_rust_text_start = .;
+    HIDDEN(BORINGSSL_bcm_rust_text_start = .);
     *(.bcm_rust_text_start)
     *(.text .text.* .rodata .rodata.*)
-    BORINGSSL_bcm_rust_text_end = .;
+    HIDDEN(BORINGSSL_bcm_rust_text_end = .);
     *(.bcm_rust_text_end)
     *(.bcm_rust_text_hash)
   }

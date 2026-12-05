@@ -4,8 +4,8 @@
 // In Rust builds, libcrypto's SHA-224 and SHA-256 functions are Rust's, in
 // fipsmodule/src/sha256.rs. They're defined here in C, as calls into Rust,
 // because Rust can't define exported functions through the fold: Windows
-// exports only functions C marks for export, and Apple's fold hides every
-// symbol. bcm.c keeps C's sha256.c under private names for its own users
+// exports only functions C marks for export, and Apple's partial link hides
+// every Rust function (cmake/cargo.cmake). bcm.c keeps C's sha256.c under private names for its own users
 // (crypto/fipsmodule/sha/sha256_private_names.h).
 
 #include <openssl/sha.h>
