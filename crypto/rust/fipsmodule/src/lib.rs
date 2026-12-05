@@ -8,8 +8,9 @@
 //! CMake sets the `awslc_asm` cfg where AWS-LC builds its assembly, as
 //! `OPENSSL_NO_ASM` and `ARCH` decide for C, and `awslc_no_avx` with
 //! `MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX`. Rust then calls the assembly C uses,
-//! in bcm-rust.o's own copy (crypto/fipsmodule/CMakeLists.txt). If the cfgs
-//! disagree with C, the link fails on a missing function.
+//! in bcm-rust.o's own copy, whose functions carry a `_bcm_rust` suffix
+//! (crypto/fipsmodule/CMakeLists.txt). If the cfgs disagree with C, the link
+//! fails on a missing function.
 //!
 //! The crate is FIPS module code, built the same way in every build, so all
 //! of it follows C's module rules, which `fips.rs` lists. Only the integrity
@@ -77,20 +78,11 @@ mod rt {
         unsafe { abort() }
     }
 
+    // The prebuilt `core` is built for unwinding, but at the opt-level CMake
+    // forces, none of its unwinding code, and so no reference to the
+    // personality routine, stays in `bcm-rust.o` (cmake/cargo.cmake).
     #[panic_handler]
     fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
-        die()
-    }
-
-    /// The prebuilt `core` is built for unwinding, so it refers to the
-    /// personality routine even with `panic = "abort"`, and the real one needs
-    /// nightly. Nothing unwinds through Rust frames here, so this one stops
-    /// the process. MSVC and wasm targets don't reference it, and their fold
-    /// can't make it local, so it's left out there. On windows-gnullvm the
-    /// fold renames it.
-    #[cfg(not(any(all(windows, target_env = "msvc"), target_family = "wasm")))]
-    #[unsafe(no_mangle)]
-    extern "C" fn rust_eh_personality() -> ! {
         die()
     }
 }

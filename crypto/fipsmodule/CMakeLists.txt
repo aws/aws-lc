@@ -911,10 +911,10 @@ endif()
 
 # bcm-rust.o's own copy of the SHA-256 assembly, which its Rust calls
 # (crypto/rust/fipsmodule/src/sha256.rs). A FIPS module's code has to be inside
-# it, so bcm-rust.o has its own copy in every build, the same way. Windows MSVC
-# and gnullvm toolchains have no partial link, so there the copy is an object
-# of its own (cmake/rust_crate_object_fold.cmake). Static FIPS builds build
-# the copy into bcm_rust_library instead.
+# it, so bcm-rust.o has its own copy in every build, the same way. The copy is
+# C's source assembled again, with each function renamed by a _bcm_rust suffix
+# so that it doesn't clash with C's copy in libcrypto. The rename names the
+# symbol as the object has it, which BORINGSSL_PREFIX's headers expand to first.
 set(BCM_RUST_ASM_SOURCES "")
 if(RUST_ASM)
   if(ARCH STREQUAL "x86_64")
@@ -927,16 +927,21 @@ if(RUST_ASM)
     set(BCM_RUST_ASM_SOURCES sha256-armv4.${ASM_EXT})
   endif()
 endif()
-if(BCM_RUST_ASM_SOURCES AND NOT (RUST_FIPS_MODULE AND FIPS_STATIC))
+if(BCM_RUST_ASM_SOURCES)
+  set(BCM_RUST_ASM_RENAMES "")
+  rust_object_symbols(asm_symbols ${RUST_ASM_FUNCTIONS})
+  foreach(sym IN LISTS asm_symbols)
+    list(APPEND BCM_RUST_ASM_RENAMES "${sym}=${sym}_bcm_rust")
+  endforeach()
   set(BCM_RUST_ASM_OBJECTS "")
   if(ARCH STREQUAL "aarch64" AND CMAKE_GENERATOR MATCHES "Visual Studio")
-    msbuild_aarch64_asm(TARGET bcm_rust_asm ASM_FILES ${BCM_RUST_ASM_SOURCES} OUTPUT_OBJECTS BCM_RUST_ASM_OBJECTS)
+    msbuild_aarch64_asm(TARGET bcm_rust_asm ASM_FILES ${BCM_RUST_ASM_SOURCES}
+                        DEFINES ${BCM_RUST_ASM_RENAMES} OUTPUT_OBJECTS BCM_RUST_ASM_OBJECTS)
   endif()
-  add_library(bcm_rust_asm STATIC ${BCM_RUST_ASM_SOURCES} ${BCM_RUST_ASM_OBJECTS})
-  target_compile_definitions(bcm_rust_asm PRIVATE BORINGSSL_IMPLEMENTATION)
+  add_library(bcm_rust_asm OBJECT ${BCM_RUST_ASM_SOURCES} ${BCM_RUST_ASM_OBJECTS})
+  target_compile_definitions(bcm_rust_asm PRIVATE BORINGSSL_IMPLEMENTATION ${BCM_RUST_ASM_RENAMES})
   target_add_awslc_include_paths(TARGET bcm_rust_asm SCOPE PRIVATE)
   set_target_properties(bcm_rust_asm PROPERTIES POSITION_INDEPENDENT_CODE ON)
-  set_target_properties(bcm_rust_asm PROPERTIES LINKER_LANGUAGE C)
   # bcm.o's build generates the same assembly source. Makefile generators
   # would run the generator for both targets at once, so build bcm.o's first.
   if(FIPS_STATIC OR FIPS_SHARED)
@@ -947,8 +952,9 @@ if(BCM_RUST_ASM_SOURCES AND NOT (RUST_FIPS_MODULE AND FIPS_STATIC))
 endif()
 
 # bcm-rust.o as a static FIPS module goes through bcm.o's steps
-# (fips_static_module), from a library that holds the crate's object and the
-# copy of its assembly, and the same rules apply to it. Two steps are added:
+# (fips_static_module), from a library that holds the crate's object, with its
+# exports hidden (cmake/cargo.cmake), and the copy of its assembly, and the
+# same rules apply to it. Two steps are added:
 #
 #  - On x86_64, rust_got_calls first turns rustc's calls through the GOT into
 #    direct calls, which bcm_static_symbols needs. It rewrites rustc's output
@@ -961,11 +967,11 @@ if(RUST_FIPS_MODULE AND FIPS_STATIC)
   cargo_add_rust_object(
     OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/bcm-rust-crate.o"
     MANIFEST_PATH "${AWSLC_SOURCE_DIR}/crypto/rust/fipsmodule/Cargo.toml"
-    LIB_NAME bcm_rust
     CFGS ${RUST_CFGS} awslc_fips_static
     EXPORTS ${RUST_EXPORTS}
+    IMPORTS ${RUST_IMPORTS}
     FIPS_MODULE
-    EMIT_OBJ)
+    STATIC_MODULE)
   set(BCM_RUST_CRATE_OBJECT "${CMAKE_CURRENT_BINARY_DIR}/bcm-rust-crate.o")
   if(ARCH STREQUAL "x86_64")
     go_executable(rust_got_calls github.com/aws/aws-lc/util/fipstools/rust_got_calls)
@@ -979,14 +985,15 @@ if(RUST_FIPS_MODULE AND FIPS_STATIC)
   endif()
   set_source_files_properties("${BCM_RUST_CRATE_OBJECT}" PROPERTIES EXTERNAL_OBJECT true GENERATED true)
 
-  add_library(bcm_rust_library STATIC ${BCM_RUST_ASM_SOURCES} "${BCM_RUST_CRATE_OBJECT}")
-  target_compile_definitions(bcm_rust_library PRIVATE BORINGSSL_IMPLEMENTATION)
-  target_add_awslc_include_paths(TARGET bcm_rust_library SCOPE PRIVATE)
-  set_target_properties(bcm_rust_library PROPERTIES POSITION_INDEPENDENT_CODE ON)
+  set(bcm_rust_asm_objects "")
+  if(TARGET bcm_rust_asm)
+    set(bcm_rust_asm_objects $<TARGET_OBJECTS:bcm_rust_asm>)
+  endif()
+  add_library(bcm_rust_library STATIC ${bcm_rust_asm_objects} "${BCM_RUST_CRATE_OBJECT}")
   set_target_properties(bcm_rust_library PROPERTIES LINKER_LANGUAGE C)
-  # bcm.o's build generates the same assembly source. Makefile generators
-  # would run the generator for both targets at once, so build bcm.o's first.
-  add_dependencies(bcm_rust_library bcm_library)
+  if(TARGET bcm_rust_asm)
+    add_dependencies(bcm_rust_library bcm_rust_asm)
+  endif()
 
   fips_static_module(NAME bcm_rust LIBRARY bcm_rust_library OUTPUT bcm-rust-hashed.o)
 
