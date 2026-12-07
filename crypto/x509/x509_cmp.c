@@ -87,31 +87,39 @@ int X509_cmp(const X509 *a, const X509 *b) {
 }
 
 int X509_NAME_cmp(const X509_NAME *a, const X509_NAME *b) {
-  int ret;
-
-  // Ensure canonical encoding is present and up to date
-
-  if (!a->canon_enc || a->modified) {
-    ret = i2d_X509_NAME((X509_NAME *)a, NULL);
-    if (ret < 0) {
-      return -2;
-    }
+  // Re-encode modified names, which also recomputes their canonical encoding.
+  if (a->modified && i2d_X509_NAME((X509_NAME *)a, NULL) < 0) {
+    return -2;
+  }
+  if (b->modified && i2d_X509_NAME((X509_NAME *)b, NULL) < 0) {
+    return -2;
   }
 
-  if (!b->canon_enc || b->modified) {
-    ret = i2d_X509_NAME((X509_NAME *)b, NULL);
-    if (ret < 0) {
-      return -2;
-    }
-  }
-
-  ret = a->canon_enclen - b->canon_enclen;
-
+  // Names are ordered by the length of their canonical encodings, then by the
+  // encodings' bytes. The lengths are always known, so only names with
+  // equal lengths need the canonical encoding itself.
+  int ret = a->canon_enclen - b->canon_enclen;
   if (ret) {
     return ret;
   }
 
-  return OPENSSL_memcmp(a->canon_enc, b->canon_enc, a->canon_enclen);
+  const uint8_t *a_canon = x509_name_peek_canon(a);
+  const uint8_t *b_canon = x509_name_peek_canon(b);
+  if (a_canon == NULL || b_canon == NULL) {
+    // Before building a canonical encoding, check for names with the same DER
+    // encoding, which have the same canonical encoding. This is common, for
+    // example a certificate's issuer and its issuer's subject.
+    if (a->bytes->length == b->bytes->length &&
+        OPENSSL_memcmp(a->bytes->data, b->bytes->data, a->bytes->length) == 0) {
+      return 0;
+    }
+    a_canon = x509_name_get_canon(a);
+    b_canon = x509_name_get_canon(b);
+    if (a_canon == NULL || b_canon == NULL) {
+      return -2;
+    }
+  }
+  return OPENSSL_memcmp(a_canon, b_canon, a->canon_enclen);
 }
 
 uint32_t X509_NAME_hash(X509_NAME *x) {
@@ -119,9 +127,13 @@ uint32_t X509_NAME_hash(X509_NAME *x) {
   if (i2d_X509_NAME(x, NULL) < 0) {
     return 0;
   }
+  const uint8_t *canon = x509_name_get_canon(x);
+  if (canon == NULL) {
+    return 0;
+  }
 
   uint8_t md[SHA_DIGEST_LENGTH];
-  SHA1(x->canon_enc, x->canon_enclen, md);
+  SHA1(canon, x->canon_enclen, md);
   return CRYPTO_load_u32_le(md);
 }
 
