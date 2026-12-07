@@ -1,8 +1,7 @@
 diff --git a/src/tcp.c b/src/tcp.c
-index 18cffda..110fcd0 100644
 --- a/src/tcp.c
 +++ b/src/tcp.c
-@@ -1230,10 +1230,19 @@ relpTcpTLSSetPrio_ossl(relpTcp_t *const pThis)
+@@ -1167,11 +1167,20 @@
  {
  	char pristringBuf[4096];
  	char *pristring;
@@ -23,7 +22,8 @@ index 18cffda..110fcd0 100644
 +			#elif OPENSSL_VERSION_NUMBER >= 0x10100000L \
  				&& !defined(LIBRESSL_VERSION_NUMBER)
  			 /* NOTE: do never use: +eNULL, it DISABLES encryption! */
-@@ -1660,7 +1668,7 @@ relpTcpSetSslConfCmd_ossl(relpTcp_t *const pThis, char *tlsConfigCmd)
+ 			strncpy(pristringBuf, "ALL:+COMPLEMENTOFDEFAULT:+ADH:+ECDH:+aNULL@SECLEVEL=0",
+@@ -1627,7 +1636,7 @@
  	} else {
  		pThis->pEngine->dbgprint((char*)"relpTcpSetSslConfCmd_ossl: set to '%s'\n", tlsConfigCmd);
  		char errmsg[1424];
@@ -33,10 +33,9 @@ index 18cffda..110fcd0 100644
  		char *pNextPos;
  		char *pszCmd;
 diff --git a/tests/Makefile.am b/tests/Makefile.am
-index 45ef7e1..59a534b 100644
 --- a/tests/Makefile.am
 +++ b/tests/Makefile.am
-@@ -13,7 +13,7 @@ else
+@@ -31,7 +31,7 @@
  check_PROGRAMS+=tls_ossl_retry_state
  tls_ossl_retry_state_SOURCES=tls-ossl-retry-state.c
  tls_ossl_retry_state_LDADD=../src/.libs/librelp.a $(GNUTLS_LIBS) $(OPENSSL_LIBS) $(rt_libs) $(socket_libs) $(pthread_libs)
@@ -46,10 +45,9 @@ index 45ef7e1..59a534b 100644
  endif
  endif
 diff --git a/tests/tls-ossl-retry-state.c b/tests/tls-ossl-retry-state.c
-index ccc04ca..7bb38ef 100644
 --- a/tests/tls-ossl-retry-state.c
 +++ b/tests/tls-ossl-retry-state.c
-@@ -31,6 +31,7 @@ static enum operation current_operation;
+@@ -33,6 +33,7 @@
  int __wrap_SSL_write(SSL *ssl, const void *buf, int num);
  int __wrap_SSL_read(SSL *ssl, void *buf, int num);
  int __wrap_SSL_get_error(const SSL *ssl, int ret);
@@ -57,42 +55,40 @@ index ccc04ca..7bb38ef 100644
  
  int
  __wrap_SSL_write(SSL *const ssl __attribute__((unused)), const void *const buf __attribute__((unused)), const int num)
-@@ -54,6 +55,12 @@ __wrap_SSL_get_error(const SSL *const ssl __attribute__((unused)), const int ret
+@@ -54,6 +55,12 @@
+ __wrap_SSL_get_error(const SSL *const ssl __attribute__((unused)), const int ret __attribute__((unused)))
+ {
  	return current_operation == OP_SEND_WANT ? SSL_ERROR_WANT_WRITE : SSL_ERROR_WANT_READ;
- }
- 
++}
++
 +int
 +__wrap_SSL_get_shutdown(const SSL *const ssl __attribute__((unused)))
 +{
 +	return 0;
-+}
-+
+ }
+ 
  static void
- discard_debug(char *const fmt __attribute__((unused)), ...)
- {
 diff --git a/tests/tls-basic-anon.sh b/tests/tls-basic-anon.sh
-index 32b6682..fa1f327 100755
 --- a/tests/tls-basic-anon.sh
 +++ b/tests/tls-basic-anon.sh
-@@ -14,6 +14,13 @@ function actual_test() {
- 		printf "\nDEBUG: content of ${OUTFILE}\n"
+@@ -16,6 +16,13 @@
  		cat $FILE_TO_CHECK
  
-+		terminate
+ 		terminate
 +		exit 77;
 +	elif check_output_only "AWS-LC does not support anonymous ciphersuites"; then
 +		printf "\nSKIP: AWS-LC does not support anonymous ciphersuites.\n"
 +		printf "\nDEBUG: content of ${OUTFILE}\n"
 +		cat $FILE_TO_CHECK
 +
- 		terminate
++		terminate
  		exit 77; 
  	fi
+ 
 diff --git a/tests/tls-ossl-client-untrusted-server.sh b/tests/tls-ossl-client-untrusted-server.sh
-index f1ca785..8d2c1a4 100755
 --- a/tests/tls-ossl-client-untrusted-server.sh
 +++ b/tests/tls-ossl-client-untrusted-server.sh
-@@ -15,6 +15,6 @@ startup_receiver -T -a "name" -x ${srcdir}/tls-certs/ossl-ca.pem \
+@@ -15,6 +15,6 @@
  	-e $TESTDIR/$errorlog $OPT_VERBOSE > $TESTDIR/sender.log 2>&1
  
  stop_receiver
