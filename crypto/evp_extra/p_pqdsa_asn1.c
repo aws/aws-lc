@@ -281,6 +281,15 @@ static int pqdsa_get_priv_seed(const EVP_PKEY *pkey, uint8_t *out,
     return 0;
   }
 
+  // An SLH-DSA private key has no seed form (RFC 9909, Section 7). The seed
+  // slot holds SK.seed || SK.prf || PK.seed after key generation, but it is
+  // not exported, because it could not be imported again.
+  if (key->pqdsa != NULL &&
+      key->pqdsa->private_key_format == PQDSA_PRIVATE_KEY_RAW) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+    return 0;
+  }
+
   if (key->private_key == NULL) {
       OPENSSL_PUT_ERROR(EVP, EVP_R_NOT_A_PRIVATE_KEY);
       return 0;
