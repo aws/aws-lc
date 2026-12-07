@@ -10,7 +10,7 @@
   },
   {
     "comment": "SLH-DSA tests that generate keys or sign many times. They would take hours under valgrind and SDE.",
-    "cmd": ["crypto/crypto_test", "--gtest_also_run_disabled_tests", "--gtest_filter=All/DISABLED_SLHDSASlowTest.*"],
+    "cmd": ["crypto/crypto_test", "--gtest_also_run_disabled_tests", "--gtest_filter=All/DISABLED_SLHDSASlowTest.*:All/DISABLED_SLHDSAEVPSlowTest.*"],
     "shard": true,
     "skip_sde": true,
     "skip_valgrind": true
