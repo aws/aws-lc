@@ -3067,6 +3067,7 @@ AWS_LC_1.0 {
     validate_cidr_mask;
     vm_ube_fallback_get_seed;
     voprf_pst1_sign_with_proof_scalar_for_testing;
+    x509_name_get_canon;
     x509v3_bytes_to_hex;
     x509v3_cache_extensions;
     x86_64_assembly_implementation_FOR_TESTING;
