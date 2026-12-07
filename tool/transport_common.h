@@ -37,8 +37,8 @@ class Listener {
 
   // Init initializes the listener to listen on |port|, which should be of the
   // form "123". A port of "0" binds an ephemeral port chosen by the OS, which
-  // can then be retrieved with |GetLocalPort|. If |loopback| is true, only
-  // connections from the local machine are accepted.
+  // can then be retrieved with |GetLocalPort|. If |loopback| is true, bind
+  // IPv4 loopback only, so local tests do not require IPv6 support.
   bool Init(const std::string &port, bool loopback = false);
 
   // GetLocalPort returns the TCP port the listener is bound to in host byte

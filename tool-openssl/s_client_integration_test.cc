@@ -182,7 +182,7 @@ TEST(SClientIntegrationTest, Tls1_1) {
   TLS11LoopbackServer server;
   ASSERT_TRUE(server.Start());
 
-  std::string connect = "[::1]:" + std::to_string(server.port());
+  std::string connect = "127.0.0.1:" + std::to_string(server.port());
   args_list_t args = {"-connect", connect, "-tls1_1"};
   int result = SClientTool(args);
 
@@ -197,7 +197,7 @@ TEST(SClientIntegrationTest, CipherAndTls1_1) {
 
   // TLS 1.1 has no AEAD/SHA-256 suites, so this stays on a CBC-SHA1 cipher, but
   // prefer the forward-secret ECDHE variant over static-RSA AES128-SHA.
-  std::string connect = "[::1]:" + std::to_string(server.port());
+  std::string connect = "127.0.0.1:" + std::to_string(server.port());
   args_list_t args = {"-connect", connect, "-cipher", "ECDHE-RSA-AES128-SHA",
                       "-tls1_1"};
   int result = SClientTool(args);
@@ -214,7 +214,7 @@ TEST(SClientIntegrationTest, InvalidCipherAndTls1_1) {
 
     // The invalid cipher is rejected before opening a connection. Leave the
     // worker for the destructor to join.
-    std::string connect = "[::1]:" + std::to_string(server.port());
+    std::string connect = "127.0.0.1:" + std::to_string(server.port());
     args_list_t args = {"-connect", connect, "-cipher", "not-a-cipher",
                         "-tls1_1"};
     EXPECT_EQ(kToolExitFailure, SClientTool(args));
@@ -231,7 +231,7 @@ TEST(SClientIntegrationTest, LateClientAndTls1_1) {
   ASSERT_TRUE(server.Start(/*timeout_ms=*/100));
   ASSERT_FALSE(server.Join());
 
-  std::string connect = "[::1]:" + std::to_string(server.port());
+  std::string connect = "127.0.0.1:" + std::to_string(server.port());
   // Check TCP first so a leaked listener fails the test instead of letting
   // SClientTool block in a handshake with an unserviced connection.
   bssl::UniquePtr<BIO> probe(BIO_new(BIO_s_socket()));

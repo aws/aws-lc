@@ -224,23 +224,30 @@ bool Listener::Init(const std::string &port, bool loopback) {
     return false;
   }
 
-  struct sockaddr_in6 addr;
+  struct sockaddr_storage addr;
   OPENSSL_memset(&addr, 0, sizeof(addr));
-
-  addr.sin6_family = AF_INET6;
-  // Windows' IN6ADDR_ANY_INIT does not have enough curly braces for clang-cl
-  // (https://crbug.com/772108), while other platforms like NaCl are missing
-  // in6addr_any, so use a mix of both.
-#if defined(OPENSSL_WINDOWS)
-  addr.sin6_addr = in6addr_any;
-#else
-  addr.sin6_addr = IN6ADDR_ANY_INIT;
-#endif
+  const int family = loopback ? AF_INET : AF_INET6;
+  socklen_t addr_len;
   if (loopback) {
-    // The unspecified address is all zeroes; ::1 is the IPv6 loopback address.
-    addr.sin6_addr.s6_addr[15] = 1;
+    auto *addr4 = reinterpret_cast<struct sockaddr_in *>(&addr);
+    addr4->sin_family = AF_INET;
+    addr4->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr4->sin_port = htons(atoi(port.c_str()));
+    addr_len = sizeof(*addr4);
+  } else {
+    auto *addr6 = reinterpret_cast<struct sockaddr_in6 *>(&addr);
+    addr6->sin6_family = AF_INET6;
+    // Windows' IN6ADDR_ANY_INIT does not have enough curly braces for clang-cl
+    // (https://crbug.com/772108), while other platforms like NaCl are missing
+    // in6addr_any, so use a mix of both.
+#if defined(OPENSSL_WINDOWS)
+    addr6->sin6_addr = in6addr_any;
+#else
+    addr6->sin6_addr = IN6ADDR_ANY_INIT;
+#endif
+    addr6->sin6_port = htons(atoi(port.c_str()));
+    addr_len = sizeof(*addr6);
   }
-  addr.sin6_port = htons(atoi(port.c_str()));
 
 #if defined(OPENSSL_WINDOWS)
   const BOOL enable = TRUE;
@@ -248,7 +255,7 @@ bool Listener::Init(const std::string &port, bool loopback) {
   const int enable = 1;
 #endif
 
-  server_sock_ = socket(addr.sin6_family, SOCK_STREAM, 0);
+  server_sock_ = socket(family, SOCK_STREAM, 0);
   if (server_sock_ < 0) {
     PrintSocketError("socket");
     return false;
@@ -260,8 +267,9 @@ bool Listener::Init(const std::string &port, bool loopback) {
     return false;
   }
 
-  if (bind(server_sock_, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-    PrintSocketError("connect");
+  if (bind(server_sock_, reinterpret_cast<struct sockaddr *>(&addr), addr_len) !=
+      0) {
+    PrintSocketError("bind");
     return false;
   }
 
@@ -273,12 +281,19 @@ int Listener::GetLocalPort() const {
   if (server_sock_ < 0) {
     return -1;
   }
-  struct sockaddr_in6 addr;
+  struct sockaddr_storage addr;
   socklen_t addr_len = sizeof(addr);
-  if (getsockname(server_sock_, (struct sockaddr *)&addr, &addr_len) != 0) {
+  if (getsockname(server_sock_, reinterpret_cast<struct sockaddr *>(&addr),
+                  &addr_len) != 0) {
     return -1;
   }
-  return ntohs(addr.sin6_port);
+  if (addr.ss_family == AF_INET) {
+    return ntohs(reinterpret_cast<const struct sockaddr_in *>(&addr)->sin_port);
+  }
+  if (addr.ss_family == AF_INET6) {
+    return ntohs(reinterpret_cast<const struct sockaddr_in6 *>(&addr)->sin6_port);
+  }
+  return -1;
 }
 
 bool Listener::Accept(int *out_sock, int timeout_ms) {
