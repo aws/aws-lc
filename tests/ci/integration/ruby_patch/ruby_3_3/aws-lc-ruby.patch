@@ -138,9 +138,9 @@ index 3edb696..ff21953 100644
 +      if !aws_lc? # AWS-LC does not support BN::CONSTTIME.
 +        assert_equal(0, Ractor.new { OpenSSL::BN.new(999).get_flags(OpenSSL::BN::CONSTTIME) }.value)
 +      end
-       # test if shareable when frozen
-       assert Ractor.shareable?(@e1.freeze)
      end
+   end
+ end
 diff --git a/test/openssl/test_config.rb b/test/openssl/test_config.rb
 index 6dbb9c6..381d82c 100644
 --- a/test/openssl/test_config.rb
