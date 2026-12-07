@@ -82,10 +82,44 @@ OPENSSL_INLINE int hwaes_capable(void) {
 
 #if defined(HWAES)
 
+#if defined(OPENSSL_X86_64)
+// On x86-64 the key expansion comes in two flavours: "base" uses
+// |aeskeygenassist|, "alt" uses |aesenclast| and |pshufb|. The latter is faster
+// on parts with AVX but no XOP (i.e. Intel rather than Bulldozer-era AMD), so
+// the dispatch below picks between them.
+//
+// The XOP term reproduces the test the assembly used to do. It is inert here:
+// |cpu_intel.c| always clears the XOP bit, so Bulldozer-era AMD takes the alt
+// path too.
+int aes_hw_set_encrypt_key_base(const uint8_t *user_key, int bits,
+                                AES_KEY *key);
+int aes_hw_set_encrypt_key_alt(const uint8_t *user_key, int bits, AES_KEY *key);
+void aes_hw_encrypt_key_to_decrypt_key(AES_KEY *key);
+
+OPENSSL_INLINE int aes_hw_set_encrypt_key(const uint8_t *user_key, int bits,
+                                          AES_KEY *key) {
+  if (CRYPTO_is_AVX_capable() && !CRYPTO_is_AMD_XOP_support()) {
+    return aes_hw_set_encrypt_key_alt(user_key, bits, key);
+  }
+  return aes_hw_set_encrypt_key_base(user_key, bits, key);
+}
+
+OPENSSL_INLINE int aes_hw_set_decrypt_key(const uint8_t *user_key, int bits,
+                                          AES_KEY *key) {
+  int ret = aes_hw_set_encrypt_key(user_key, bits, key);
+  if (ret != 0) {
+    return ret;
+  }
+  aes_hw_encrypt_key_to_decrypt_key(key);
+  return 0;
+}
+#else
 int aes_hw_set_encrypt_key(const uint8_t *user_key, const int bits,
                            AES_KEY *key);
 int aes_hw_set_decrypt_key(const uint8_t *user_key, const int bits,
                            AES_KEY *key);
+#endif  // OPENSSL_X86_64
+
 void aes_hw_encrypt(const uint8_t *in, uint8_t *out, const AES_KEY *key);
 void aes_hw_decrypt(const uint8_t *in, uint8_t *out, const AES_KEY *key);
 void aes_hw_cbc_encrypt(const uint8_t *in, uint8_t *out, size_t length,

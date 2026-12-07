@@ -486,6 +486,57 @@ TEST(AESTest, InvalidKeySize) {
   EXPECT_LT(AES_set_decrypt_key(kZero, 42, &key), 0);
 }
 
+#if defined(HWAES) && defined(OPENSSL_X86_64)
+// The two x86-64 key expansions are selected by CPU capability, so each CPU
+// only ever runs one of them. Check they agree, and that the decryption key
+// conversion matches |aes_hw_set_decrypt_key|'s contract.
+TEST(AESTest, HWKeyExpansionVariantsAgree) {
+  if (!hwaes_capable() || !CRYPTO_is_SSSE3_capable()) {
+    GTEST_SKIP() << "AES-NI and SSSE3 are not available";
+  }
+
+  uint8_t user_key[256 / 8];
+  OPENSSL_memset(user_key, 0xa5, sizeof(user_key));
+  for (int bits : {128, 192, 256}) {
+    SCOPED_TRACE(bits);
+    AES_KEY base, alt;
+    ASSERT_EQ(aes_hw_set_encrypt_key_base(user_key, bits, &base), 0);
+    ASSERT_EQ(aes_hw_set_encrypt_key_alt(user_key, bits, &alt), 0);
+    ASSERT_EQ(base.rounds, alt.rounds);
+    EXPECT_EQ(Bytes(reinterpret_cast<const uint8_t *>(base.rd_key),
+                    4 * (base.rounds + 1) * sizeof(uint32_t)),
+              Bytes(reinterpret_cast<const uint8_t *>(alt.rd_key),
+                    4 * (alt.rounds + 1) * sizeof(uint32_t)));
+
+    // Encrypt, then decrypt with the converted schedule.
+    static const uint8_t kPlaintext[AES_BLOCK_SIZE] = {
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+    uint8_t ciphertext[AES_BLOCK_SIZE], plaintext[AES_BLOCK_SIZE];
+    aes_hw_encrypt(kPlaintext, ciphertext, &base);
+
+    // The same schedule via the public, software path, as a cross-check.
+    AES_KEY generic;
+    ASSERT_EQ(AES_set_encrypt_key(user_key, bits, &generic), 0);
+    uint8_t generic_ciphertext[AES_BLOCK_SIZE];
+    AES_encrypt(kPlaintext, generic_ciphertext, &generic);
+    EXPECT_EQ(Bytes(ciphertext), Bytes(generic_ciphertext));
+
+    AES_KEY dec = base;
+    aes_hw_encrypt_key_to_decrypt_key(&dec);
+    aes_hw_decrypt(ciphertext, plaintext, &dec);
+    EXPECT_EQ(Bytes(kPlaintext), Bytes(plaintext));
+
+    AES_KEY dispatched;
+    ASSERT_EQ(aes_hw_set_decrypt_key(user_key, bits, &dispatched), 0);
+    EXPECT_EQ(Bytes(reinterpret_cast<const uint8_t *>(dec.rd_key),
+                    4 * (dec.rounds + 1) * sizeof(uint32_t)),
+              Bytes(reinterpret_cast<const uint8_t *>(dispatched.rd_key),
+                    4 * (dispatched.rounds + 1) * sizeof(uint32_t)));
+  }
+}
+#endif  // HWAES && OPENSSL_X86_64
+
 #if defined(SUPPORTS_ABI_TEST)
 TEST(AESTest, ABI) {
   for (int bits : {128, 192, 256}) {
@@ -571,6 +622,19 @@ TEST(AESTest, ABI) {
                   AES_ENCRYPT);
 #endif
       }
+
+#if defined(OPENSSL_X86_64)
+      // |aes_hw_set_encrypt_key| dispatches to one of these two on any given
+      // CPU, so check the ABI of both.
+      AES_KEY variant_key;
+      ASSERT_EQ(
+          CHECK_ABI(aes_hw_set_encrypt_key_base, kKey, bits, &variant_key), 0);
+      if (CRYPTO_is_SSSE3_capable()) {
+        ASSERT_EQ(
+            CHECK_ABI(aes_hw_set_encrypt_key_alt, kKey, bits, &variant_key), 0);
+      }
+      CHECK_ABI(aes_hw_encrypt_key_to_decrypt_key, &variant_key);
+#endif
 
       ASSERT_EQ(CHECK_ABI(aes_hw_set_decrypt_key, kKey, bits, &key), 0);
       CHECK_ABI(aes_hw_decrypt, block, block, &key);
