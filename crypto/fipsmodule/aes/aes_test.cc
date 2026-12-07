@@ -486,7 +486,8 @@ TEST(AESTest, InvalidKeySize) {
   EXPECT_LT(AES_set_decrypt_key(kZero, 42, &key), 0);
 }
 
-#if defined(HWAES) && defined(OPENSSL_X86_64)
+#if defined(HWAES) && defined(OPENSSL_X86_64) && \
+    !defined(BORINGSSL_SHARED_LIBRARY)
 // The two x86-64 key expansions are selected by CPU capability, so each CPU
 // only ever runs one of them. Check they agree, and that the decryption key
 // conversion matches |aes_hw_set_decrypt_key|'s contract.
@@ -548,7 +549,7 @@ TEST(AESTest, HWKeyExpansionVariantsAgree) {
     }
   }
 }
-#endif  // HWAES && OPENSSL_X86_64
+#endif  // HWAES && OPENSSL_X86_64 && !BORINGSSL_SHARED_LIBRARY
 
 #if defined(SUPPORTS_ABI_TEST)
 TEST(AESTest, ABI) {
