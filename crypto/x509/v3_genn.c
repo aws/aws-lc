@@ -55,15 +55,16 @@ IMPLEMENT_ASN1_FUNCTIONS(GENERAL_NAMES)
 IMPLEMENT_ASN1_DUP_FUNCTION(GENERAL_NAME)
 
 static int edipartyname_cmp(const EDIPARTYNAME *a, const EDIPARTYNAME *b) {
-  // nameAssigner is optional and may be NULL.
-  if (a->nameAssigner == NULL) {
-    if (b->nameAssigner != NULL) {
-      return -1;
+  // nameAssigner is optional and may be NULL. An absent nameAssigner sorts
+  // before a present one.
+  if (a->nameAssigner == NULL || b->nameAssigner == NULL) {
+    if (a->nameAssigner != b->nameAssigner) {
+      return a->nameAssigner == NULL ? -1 : 1;
     }
   } else {
-    if (b->nameAssigner == NULL ||
-        ASN1_STRING_cmp(a->nameAssigner, b->nameAssigner) != 0) {
-      return -1;
+    int ret = ASN1_STRING_cmp(a->nameAssigner, b->nameAssigner);
+    if (ret != 0) {
+      return ret;
     }
   }
 
@@ -89,8 +90,11 @@ static int othername_cmp(const OTHERNAME *a, const OTHERNAME *b) {
 
 // Returns 0 if they are equal, != 0 otherwise.
 int GENERAL_NAME_cmp(const GENERAL_NAME *a, const GENERAL_NAME *b) {
-  if (!a || !b || a->type != b->type) {
+  if (!a || !b) {
     return -1;
+  }
+  if (a->type != b->type) {
+    return a->type < b->type ? -1 : 1;
   }
 
   switch (a->type) {

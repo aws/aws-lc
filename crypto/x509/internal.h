@@ -508,9 +508,12 @@ int X509V3_add_value_int(const char *name, const ASN1_INTEGER *aint,
 
 int NAME_CONSTRAINTS_check_CN(X509 *x, NAME_CONSTRAINTS *nc);
 
-// GENERAL_NAME_cmp returns zero if |a| and |b| are equal and a non-zero
-// value otherwise. Note this function does not provide a comparison suitable
-// for sorting.
+// GENERAL_NAME_cmp returns zero if |a| and |b| are equal. Otherwise, it returns
+// a negative value if |a| sorts before |b| and a positive value if |a| sorts
+// after |b|. Names of different types sort by |type|, so a |GEN_EMAIL| name
+// sorts before a |GEN_URI| name. Names of the same type sort by their contents.
+// x509_vfy.c relies on this order to sort and binary-search CRL distribution
+// point names. If |a| or |b| is NULL, it returns -1.
 //
 // This function is exported for testing.
 OPENSSL_EXPORT int GENERAL_NAME_cmp(const GENERAL_NAME *a,
