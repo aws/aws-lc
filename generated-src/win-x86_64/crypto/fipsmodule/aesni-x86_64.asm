@@ -3301,8 +3301,6 @@ ALIGN	16
 aes_hw_set_encrypt_key_alt:
 
 _CET_ENDBR
-	DB	0x48,0x83,0xEC,0x08
-
 	mov	rax,-1
 	test	rcx,rcx
 	jz	NEAR $L$enc_key_ret_alt
@@ -3310,7 +3308,6 @@ _CET_ENDBR
 	jz	NEAR $L$enc_key_ret_alt
 
 	movups	xmm0,XMMWORD[rcx]
-	xorps	xmm4,xmm4
 	lea	rax,[16+r8]
 	cmp	edx,256
 	je	NEAR $L$14rounds_alt
@@ -3495,11 +3492,8 @@ $L$enc_key_ret_alt:
 	pxor	xmm3,xmm3
 	pxor	xmm4,xmm4
 	pxor	xmm5,xmm5
-	add	rsp,8
-
 	DB	0F3h,0C3h		;repret
 
-$L$SEH_end_set_encrypt_key_alt:
 
 section	.rdata rdata align=8
 ALIGN	64
@@ -3713,10 +3707,6 @@ ALIGN	4
 
 	DD	aes_hw_set_encrypt_key_base wrt ..imagebase
 	DD	$L$SEH_end_set_encrypt_key_base wrt ..imagebase
-	DD	$L$SEH_info_key wrt ..imagebase
-
-	DD	aes_hw_set_encrypt_key_alt wrt ..imagebase
-	DD	$L$SEH_end_set_encrypt_key_alt wrt ..imagebase
 	DD	$L$SEH_info_key wrt ..imagebase
 section	.xdata rdata align=4
 ALIGN	4

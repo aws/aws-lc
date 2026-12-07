@@ -3131,8 +3131,6 @@ _CET_ENDBR
 aes_hw_set_encrypt_key_alt:
 .cfi_startproc	
 _CET_ENDBR
-.byte	0x48,0x83,0xEC,0x08
-.cfi_adjust_cfa_offset	8
 	movq	$-1,%rax
 	testq	%rdi,%rdi
 	jz	.Lenc_key_ret_alt
@@ -3140,7 +3138,6 @@ _CET_ENDBR
 	jz	.Lenc_key_ret_alt
 
 	movups	(%rdi),%xmm0
-	xorps	%xmm4,%xmm4
 	leaq	16(%rdx),%rax
 	cmpl	$256,%esi
 	je	.L14rounds_alt
@@ -3325,11 +3322,8 @@ _CET_ENDBR
 	pxor	%xmm3,%xmm3
 	pxor	%xmm4,%xmm4
 	pxor	%xmm5,%xmm5
-	addq	$8,%rsp
-.cfi_adjust_cfa_offset	-8
 	.byte	0xf3,0xc3
 .cfi_endproc	
-.LSEH_end_set_encrypt_key_alt:
 .size	aes_hw_set_encrypt_key_alt,.-aes_hw_set_encrypt_key_alt
 .section	.rodata
 .align	64

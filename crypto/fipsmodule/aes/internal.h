@@ -85,12 +85,7 @@ OPENSSL_INLINE int hwaes_capable(void) {
 #if defined(OPENSSL_X86_64)
 // On x86-64 the key expansion comes in two flavours: "base" uses
 // |aeskeygenassist|, "alt" uses |aesenclast| and |pshufb|. The latter is faster
-// on parts with AVX but no XOP (i.e. Intel rather than Bulldozer-era AMD), so
-// the dispatch below picks between them.
-//
-// The XOP term reproduces the test the assembly used to do. It is inert here:
-// |cpu_intel.c| always clears the XOP bit, so Bulldozer-era AMD takes the alt
-// path too.
+// on parts with AVX, so the dispatch below picks between them.
 int aes_hw_set_encrypt_key_base(const uint8_t *user_key, int bits,
                                 AES_KEY *key);
 int aes_hw_set_encrypt_key_alt(const uint8_t *user_key, int bits, AES_KEY *key);

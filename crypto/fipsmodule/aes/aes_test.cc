@@ -495,44 +495,57 @@ TEST(AESTest, HWKeyExpansionVariantsAgree) {
     GTEST_SKIP() << "AES-NI and SSSE3 are not available";
   }
 
+  static const uint8_t kPlaintext[AES_BLOCK_SIZE] = {
+      0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+      0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+
+  // The |aes_hw_*| schedules on x86-64 store rounds-1 in |rounds|, so the
+  // schedule itself is 4 * (rounds + 2) words long.
+  auto schedule = [](const AES_KEY &key) {
+    return Bytes(reinterpret_cast<const uint8_t *>(key.rd_key),
+                 4 * (key.rounds + 2) * sizeof(uint32_t));
+  };
+
+  // Several keys, each with distinct 32-bit words, so that a lane-selection or
+  // word-order mistake in either expansion cannot cancel out.
   uint8_t user_key[256 / 8];
-  OPENSSL_memset(user_key, 0xa5, sizeof(user_key));
-  for (int bits : {128, 192, 256}) {
-    SCOPED_TRACE(bits);
-    AES_KEY base, alt;
-    ASSERT_EQ(aes_hw_set_encrypt_key_base(user_key, bits, &base), 0);
-    ASSERT_EQ(aes_hw_set_encrypt_key_alt(user_key, bits, &alt), 0);
-    ASSERT_EQ(base.rounds, alt.rounds);
-    EXPECT_EQ(Bytes(reinterpret_cast<const uint8_t *>(base.rd_key),
-                    4 * (base.rounds + 1) * sizeof(uint32_t)),
-              Bytes(reinterpret_cast<const uint8_t *>(alt.rd_key),
-                    4 * (alt.rounds + 1) * sizeof(uint32_t)));
+  for (int step : {1, 7, 31}) {
+    SCOPED_TRACE(step);
+    for (size_t i = 0; i < sizeof(user_key); i++) {
+      user_key[i] = static_cast<uint8_t>(0x5a + step * static_cast<int>(i));
+    }
+    for (int bits : {128, 192, 256}) {
+      SCOPED_TRACE(bits);
+      AES_KEY base, alt;
+      ASSERT_EQ(aes_hw_set_encrypt_key_base(user_key, bits, &base), 0);
+      ASSERT_EQ(aes_hw_set_encrypt_key_alt(user_key, bits, &alt), 0);
+      ASSERT_EQ(base.rounds, alt.rounds);
+      EXPECT_EQ(schedule(base), schedule(alt));
 
-    // Encrypt, then decrypt with the converted schedule.
-    static const uint8_t kPlaintext[AES_BLOCK_SIZE] = {
-        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
-        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
-    uint8_t ciphertext[AES_BLOCK_SIZE], plaintext[AES_BLOCK_SIZE];
-    aes_hw_encrypt(kPlaintext, ciphertext, &base);
+      // Cross-check the hardware schedule against |aes_nohw_*|, which has an
+      // independent implementation. Only the ciphertext is comparable; the two
+      // use incompatible key representations.
+      uint8_t ciphertext[AES_BLOCK_SIZE], plaintext[AES_BLOCK_SIZE];
+      aes_hw_encrypt(kPlaintext, ciphertext, &base);
 
-    // The same schedule via the public, software path, as a cross-check.
-    AES_KEY generic;
-    ASSERT_EQ(AES_set_encrypt_key(user_key, bits, &generic), 0);
-    uint8_t generic_ciphertext[AES_BLOCK_SIZE];
-    AES_encrypt(kPlaintext, generic_ciphertext, &generic);
-    EXPECT_EQ(Bytes(ciphertext), Bytes(generic_ciphertext));
+      AES_KEY nohw;
+      ASSERT_EQ(
+          aes_nohw_set_encrypt_key(user_key, static_cast<unsigned>(bits), &nohw),
+          0);
+      uint8_t nohw_ciphertext[AES_BLOCK_SIZE];
+      aes_nohw_encrypt(kPlaintext, nohw_ciphertext, &nohw);
+      EXPECT_EQ(Bytes(ciphertext), Bytes(nohw_ciphertext));
 
-    AES_KEY dec = base;
-    aes_hw_encrypt_key_to_decrypt_key(&dec);
-    aes_hw_decrypt(ciphertext, plaintext, &dec);
-    EXPECT_EQ(Bytes(kPlaintext), Bytes(plaintext));
+      // Decrypt with the converted schedule.
+      AES_KEY dec = base;
+      aes_hw_encrypt_key_to_decrypt_key(&dec);
+      aes_hw_decrypt(ciphertext, plaintext, &dec);
+      EXPECT_EQ(Bytes(kPlaintext), Bytes(plaintext));
 
-    AES_KEY dispatched;
-    ASSERT_EQ(aes_hw_set_decrypt_key(user_key, bits, &dispatched), 0);
-    EXPECT_EQ(Bytes(reinterpret_cast<const uint8_t *>(dec.rd_key),
-                    4 * (dec.rounds + 1) * sizeof(uint32_t)),
-              Bytes(reinterpret_cast<const uint8_t *>(dispatched.rd_key),
-                    4 * (dispatched.rounds + 1) * sizeof(uint32_t)));
+      AES_KEY dispatched;
+      ASSERT_EQ(aes_hw_set_decrypt_key(user_key, bits, &dispatched), 0);
+      EXPECT_EQ(schedule(dec), schedule(dispatched));
+    }
   }
 }
 #endif  // HWAES && OPENSSL_X86_64

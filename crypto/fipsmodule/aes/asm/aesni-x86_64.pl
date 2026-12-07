@@ -3223,17 +3223,14 @@ ___
 # Aggressively optimized in respect to aeskeygenassist's critical path
 # and is contained in %xmm0-5 to meet Win64 ABI requirement.
 #
-# int ${PREFIX}_set_encrypt_key(const unsigned char *inp,
+# int ${PREFIX}_set_encrypt_key_base(const unsigned char *inp,
 #				int bits, AES_KEY * const key);
 #
 # input:	$inp	user-supplied key
 #		$bits	$inp length in bits
 #		$key	pointer to key schedule
 # output:	%eax	0 denoting success, -1 or -2 - failure (see C)
-#		$bits	rounds-1 (used in aesni_set_decrypt_key)
 #		*$key	key schedule
-#		$key	pointer to key schedule (used in
-#			aesni_set_decrypt_key)
 #
 # Subroutine is frame-less, which means that only volatile registers
 # are used. Note that it's declared "abi-omnipotent", which means that
@@ -3451,8 +3448,6 @@ ${PREFIX}_set_encrypt_key_base:
 ${PREFIX}_set_encrypt_key_alt:
 .cfi_startproc
 	_CET_ENDBR
-	.byte	0x48,0x83,0xEC,0x08	# sub rsp,8
-.cfi_adjust_cfa_offset	8
 	mov	\$-1,%rax
 	test	$inp,$inp
 	jz	.Lenc_key_ret_alt
@@ -3460,7 +3455,6 @@ ${PREFIX}_set_encrypt_key_alt:
 	jz	.Lenc_key_ret_alt
 
 	movups	($inp),%xmm0		# pull first 128 bits of *userKey
-	xorps	%xmm4,%xmm4		# low dword of xmm4 is assumed 0
 	lea	16($key),%rax		# %rax is used as modifiable copy of $key
 	cmp	\$256,$bits
 	je	.L14rounds_alt
@@ -3645,11 +3639,8 @@ ${PREFIX}_set_encrypt_key_alt:
 	pxor	%xmm3,%xmm3
 	pxor	%xmm4,%xmm4
 	pxor	%xmm5,%xmm5
-	add	\$8,%rsp
-.cfi_adjust_cfa_offset	-8
 	ret
 .cfi_endproc
-.LSEH_end_set_encrypt_key_alt:
 .size	${PREFIX}_set_encrypt_key_alt,.-${PREFIX}_set_encrypt_key_alt
 ___
 }
@@ -3943,10 +3934,6 @@ $code.=<<___;
 
 	.rva	${PREFIX}_set_encrypt_key_base
 	.rva	.LSEH_end_set_encrypt_key_base
-	.rva	.LSEH_info_key
-
-	.rva	${PREFIX}_set_encrypt_key_alt
-	.rva	.LSEH_end_set_encrypt_key_alt
 	.rva	.LSEH_info_key
 .section	.xdata
 .align	4
