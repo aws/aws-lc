@@ -191,6 +191,10 @@ function python_patch() {
     git clone https://github.com/python/cpython.git ${src_dir} \
         --depth 1 \
         --branch ${branch}
+    # Newer branches support AWS-LC upstream and need no patch directory.
+    if [[ ! -d ${patch_dir} ]]; then
+        return
+    fi
     for patchfile in $(find -L ${patch_dir} -type f -name '*.patch'); do
       echo "Apply patch ${patchfile}..."
       cat ${patchfile} \
