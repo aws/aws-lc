@@ -3056,6 +3056,11 @@ L$SEH_end_set_encrypt_key_base:
 
 
 .p2align	4
+
+
+
+
+
 L$key_expansion_128:
 	movups	%xmm0,(%rax)
 	leaq	16(%rax),%rax
@@ -3123,6 +3128,7 @@ L$key_expansion_256b:
 	shufps	$170,%xmm1,%xmm1
 	xorps	%xmm1,%xmm2
 	.byte	0xf3,0xc3
+
 
 .globl	_aes_hw_set_encrypt_key_alt
 .private_extern _aes_hw_set_encrypt_key_alt

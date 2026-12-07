@@ -3227,6 +3227,11 @@ $L$SEH_end_set_encrypt_key_base:
 
 
 ALIGN	16
+
+
+
+
+
 $L$key_expansion_128:
 	movups	XMMWORD[rax],xmm0
 	lea	rax,[16+rax]
@@ -3294,6 +3299,7 @@ $L$key_expansion_256b:
 	shufps	xmm1,xmm1,170
 	xorps	xmm2,xmm1
 	DB	0F3h,0C3h		;repret
+
 
 global	aes_hw_set_encrypt_key_alt
 

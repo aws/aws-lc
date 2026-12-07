@@ -3374,6 +3374,11 @@ ${PREFIX}_set_encrypt_key_base:
 .size	${PREFIX}_set_encrypt_key_base,.-${PREFIX}_set_encrypt_key_base
 
 .align	16
+# The .Lkey_expansion_* helpers below are only reached by |call| from
+# ${PREFIX}_set_encrypt_key_base, so they run with one more return address on
+# the stack than its body. Without an FDE saying so, unwinding out of them fails.
+.cfi_startproc
+.cfi_def_cfa_offset	24
 .Lkey_expansion_128:
 	$movkey	%xmm0,(%rax)
 	lea	16(%rax),%rax
@@ -3441,6 +3446,7 @@ ${PREFIX}_set_encrypt_key_base:
 	shufps	\$0b10101010,%xmm1,%xmm1	# critical path
 	xorps	%xmm1,%xmm2
 	ret
+.cfi_endproc
 
 .globl	${PREFIX}_set_encrypt_key_alt
 .type	${PREFIX}_set_encrypt_key_alt,\@abi-omnipotent

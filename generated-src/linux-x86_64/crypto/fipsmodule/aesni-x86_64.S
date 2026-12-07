@@ -3056,6 +3056,11 @@ _CET_ENDBR
 .size	aes_hw_set_encrypt_key_base,.-aes_hw_set_encrypt_key_base
 
 .align	16
+
+
+
+.cfi_startproc	
+.cfi_def_cfa_offset	24
 .Lkey_expansion_128:
 	movups	%xmm0,(%rax)
 	leaq	16(%rax),%rax
@@ -3123,6 +3128,7 @@ _CET_ENDBR
 	shufps	$170,%xmm1,%xmm1
 	xorps	%xmm1,%xmm2
 	.byte	0xf3,0xc3
+.cfi_endproc	
 
 .globl	aes_hw_set_encrypt_key_alt
 .hidden aes_hw_set_encrypt_key_alt

@@ -42,23 +42,17 @@ jobs:
       - name: Login to Amazon ECR
         id: ecr
         uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
-      # saw-x86_64 is disabled: its AES and AES-KW proofs verify
-      # |aes_hw_set_encrypt_key|, which is now an inline C dispatcher over
-      # |aes_hw_set_encrypt_key_base| / |_alt| and so no longer exists as a
-      # symbol. Re-enable once aws-lc-verification proves the two variants and
-      # the dispatch instead.
+      # saw-x86_64 and saw-x86_64-aes-gcm are disabled: both run
+      # SAW/proof/AES/AES.saw, which verifies |aes_hw_set_encrypt_key|. That is
+      # now an inline C dispatcher over |aes_hw_set_encrypt_key_base| / |_alt|,
+      # so it no longer exists as a symbol. Re-enable once aws-lc-verification
+      # proves the two variants and the dispatch instead.
       - name: Define Matrix
         id: matrix
         run: |
           echo "include<<EOF" >> "$GITHUB_OUTPUT"
           cat <<EOF >> "$GITHUB_OUTPUT"
           [
-            {
-              "name": "saw-x86_64-aes-gcm",
-              "image": "${{ inputs.saw_x86_aes_gcm || format('{0}/aws-lc/verification:saw_x86_aes_gcm', steps.ecr.outputs.registry) }}",
-              "size": "xlarge",
-              "entry": "SAW/scripts/x86_64/docker_entrypoint_aes_gcm.sh"
-            },
             {
               "name": "saw-aarch64",
               "image": "${{ inputs.saw_aarch64 || format('{0}/aws-lc/verification:saw_aarch64', steps.ecr.outputs.registry) }}",
