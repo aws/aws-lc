@@ -1,6 +1,7 @@
 // Copyright (C) 1995-1998 Eric Young (eay@cryptsoft.com) All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
+#include <assert.h>
 #include <string.h>
 
 #include <openssl/err.h>
@@ -9,6 +10,7 @@
 #include <openssl/x509.h>
 
 #include "../internal.h"
+#include "../stack/internal.h"
 #include "internal.h"
 
 
@@ -96,6 +98,26 @@ static int x509_object_cmp_sk(const X509_OBJECT *const *a,
   return x509_object_cmp(*a, *b);
 }
 
+// x509_store_lock_read_sorted takes |store|'s lock for reading, with
+// |store->objs| sorted, and must be paired with |x509_store_unlock_read|.
+// |x509_store_add| keeps the list sorted, so lookups can binary search it
+// without the write lock. If the list was modified through
+// |X509_STORE_get0_objects|, this sorts it under the write lock first.
+static void x509_store_lock_read_sorted(X509_STORE *store) {
+  CRYPTO_MUTEX_lock_read(&store->objs_lock);
+  while (!sk_X509_OBJECT_is_sorted(store->objs)) {
+    CRYPTO_MUTEX_unlock_read(&store->objs_lock);
+    CRYPTO_MUTEX_lock_write(&store->objs_lock);
+    sk_X509_OBJECT_sort(store->objs);
+    CRYPTO_MUTEX_unlock_write(&store->objs_lock);
+    CRYPTO_MUTEX_lock_read(&store->objs_lock);
+  }
+}
+
+static void x509_store_unlock_read(X509_STORE *store) {
+  CRYPTO_MUTEX_unlock_read(&store->objs_lock);
+}
+
 static CRYPTO_EX_DATA_CLASS g_ex_data_class =
     CRYPTO_EX_DATA_CLASS_INIT_WITH_APP_DATA;
 
@@ -181,9 +203,9 @@ int X509_STORE_CTX_get_by_subject(X509_STORE_CTX *vs, int type, X509_NAME *name,
                                   X509_OBJECT *ret) {
   X509_STORE *ctx = vs->ctx;
   X509_OBJECT stmp;
-  CRYPTO_MUTEX_lock_write(&ctx->objs_lock);
+  x509_store_lock_read_sorted(ctx);
   X509_OBJECT *tmp = X509_OBJECT_retrieve_by_subject(ctx->objs, type, name);
-  CRYPTO_MUTEX_unlock_write(&ctx->objs_lock);
+  x509_store_unlock_read(ctx);
 
   if (tmp == NULL || type == X509_LU_CRL) {
     for (size_t i = 0; i < sk_X509_LOOKUP_num(ctx->get_cert_methods); i++) {
@@ -231,9 +253,26 @@ static int x509_store_add(X509_STORE *ctx, void *x, int is_crl) {
 
   int ret = 1;
   int added = 0;
-  // Duplicates are silently ignored
-  if (!X509_OBJECT_retrieve_match(ctx->objs, obj)) {
-    ret = added = (sk_X509_OBJECT_push(ctx->objs, obj) != 0);
+  // Lookups compare names under the read lock, so a comparison must not modify
+  // a stored object. |X509_NAME_cmp| re-encodes a modified name, such as one
+  // built with |X509_NAME_add_entry_by_txt|, so encode the name now. Doing so
+  // under the write lock serializes concurrent additions of the same object.
+  // A name that cannot be encoded cannot be compared either, so reject it.
+  X509_NAME *name = is_crl ? X509_CRL_get_issuer((X509_CRL *)x)
+                           : X509_get_subject_name((X509 *)x);
+  if (i2d_X509_NAME(name, NULL) < 0) {
+    ret = 0;
+  } else {
+    // A no-op unless the list was modified through |X509_STORE_get0_objects|.
+    sk_X509_OBJECT_sort(ctx->objs);
+    if (!X509_OBJECT_retrieve_match(ctx->objs, obj)) {
+      // Duplicates are silently ignored. Otherwise, insert |obj| after any
+      // objects with the same name, so the list stays sorted and lookups do
+      // not need to sort it.
+      ret = added =
+          (OPENSSL_sk_insert_sorted((OPENSSL_STACK *)ctx->objs, obj,
+                                    sk_X509_OBJECT_call_cmp_func) != 0);
+    }
   }
 
   CRYPTO_MUTEX_unlock_write(&ctx->objs_lock);
@@ -353,8 +392,10 @@ static int x509_object_idx_cnt(STACK_OF(X509_OBJECT) *h, int type,
       return -1;
   }
 
+  // The caller holds the store's lock with |h| sorted (see
+  // |x509_store_lock_read_sorted|), so this is a binary search.
+  assert(sk_X509_OBJECT_is_sorted(h));
   size_t idx;
-  sk_X509_OBJECT_sort(h);
   if (!sk_X509_OBJECT_find_awslc(h, &idx, &stmp)) {
     return -1;
   }
@@ -398,22 +439,22 @@ STACK_OF(X509) *X509_STORE_CTX_get1_certs(X509_STORE_CTX *ctx, X509_NAME *nm) {
   if (sk == NULL) {
     return NULL;
   }
-  CRYPTO_MUTEX_lock_write(&ctx->ctx->objs_lock);
+  x509_store_lock_read_sorted(ctx->ctx);
   int idx = x509_object_idx_cnt(ctx->ctx->objs, X509_LU_X509, nm, &cnt);
   if (idx < 0) {
     // Nothing found in cache: do lookup to possibly add new objects to
     // cache
     X509_OBJECT xobj;
-    CRYPTO_MUTEX_unlock_write(&ctx->ctx->objs_lock);
+    x509_store_unlock_read(ctx->ctx);
     if (!X509_STORE_CTX_get_by_subject(ctx, X509_LU_X509, nm, &xobj)) {
       sk_X509_free(sk);
       return NULL;
     }
     X509_OBJECT_free_contents(&xobj);
-    CRYPTO_MUTEX_lock_write(&ctx->ctx->objs_lock);
+    x509_store_lock_read_sorted(ctx->ctx);
     idx = x509_object_idx_cnt(ctx->ctx->objs, X509_LU_X509, nm, &cnt);
     if (idx < 0) {
-      CRYPTO_MUTEX_unlock_write(&ctx->ctx->objs_lock);
+      x509_store_unlock_read(ctx->ctx);
       sk_X509_free(sk);
       return NULL;
     }
@@ -422,13 +463,13 @@ STACK_OF(X509) *X509_STORE_CTX_get1_certs(X509_STORE_CTX *ctx, X509_NAME *nm) {
     X509_OBJECT *obj = sk_X509_OBJECT_value(ctx->ctx->objs, idx);
     X509 *x = obj->data.x509;
     if (!sk_X509_push(sk, x)) {
-      CRYPTO_MUTEX_unlock_write(&ctx->ctx->objs_lock);
+      x509_store_unlock_read(ctx->ctx);
       sk_X509_pop_free(sk, X509_free);
       return NULL;
     }
     X509_up_ref(x);
   }
-  CRYPTO_MUTEX_unlock_write(&ctx->ctx->objs_lock);
+  x509_store_unlock_read(ctx->ctx);
   return sk;
 }
 
@@ -447,10 +488,10 @@ STACK_OF(X509_CRL) *X509_STORE_CTX_get1_crls(X509_STORE_CTX *ctx,
     return NULL;
   }
   X509_OBJECT_free_contents(&xobj);
-  CRYPTO_MUTEX_lock_write(&ctx->ctx->objs_lock);
+  x509_store_lock_read_sorted(ctx->ctx);
   int idx = x509_object_idx_cnt(ctx->ctx->objs, X509_LU_CRL, nm, &cnt);
   if (idx < 0) {
-    CRYPTO_MUTEX_unlock_write(&ctx->ctx->objs_lock);
+    x509_store_unlock_read(ctx->ctx);
     sk_X509_CRL_free(sk);
     return NULL;
   }
@@ -460,19 +501,20 @@ STACK_OF(X509_CRL) *X509_STORE_CTX_get1_crls(X509_STORE_CTX *ctx,
     X509_CRL *x = obj->data.crl;
     X509_CRL_up_ref(x);
     if (!sk_X509_CRL_push(sk, x)) {
-      CRYPTO_MUTEX_unlock_write(&ctx->ctx->objs_lock);
+      x509_store_unlock_read(ctx->ctx);
       X509_CRL_free(x);
       sk_X509_CRL_pop_free(sk, X509_CRL_free);
       return NULL;
     }
   }
-  CRYPTO_MUTEX_unlock_write(&ctx->ctx->objs_lock);
+  x509_store_unlock_read(ctx->ctx);
   return sk;
 }
 
 static X509_OBJECT *X509_OBJECT_retrieve_match(STACK_OF(X509_OBJECT) *h,
                                                X509_OBJECT *x) {
-  sk_X509_OBJECT_sort(h);
+  // The caller holds the store's lock for writing, with |h| sorted.
+  assert(sk_X509_OBJECT_is_sorted(h));
   size_t idx;
   if (!sk_X509_OBJECT_find_awslc(h, &idx, x)) {
     return NULL;
@@ -527,7 +569,7 @@ int X509_STORE_CTX_get1_issuer(X509 **issuer, X509_STORE_CTX *ctx, X509 *x) {
   // Else find index of first cert accepted by
   // |x509_check_issued_with_callback|.
   ret = 0;
-  CRYPTO_MUTEX_lock_write(&ctx->ctx->objs_lock);
+  x509_store_lock_read_sorted(ctx->ctx);
   idx = X509_OBJECT_idx_by_subject(ctx->ctx->objs, X509_LU_X509, xn);
   if (idx != -1) {  // should be true as we've had at least one
                     // match
@@ -554,7 +596,7 @@ int X509_STORE_CTX_get1_issuer(X509 **issuer, X509_STORE_CTX *ctx, X509 *x) {
       }
     }
   }
-  CRYPTO_MUTEX_unlock_write(&ctx->ctx->objs_lock);
+  x509_store_unlock_read(ctx->ctx);
   if(*issuer) {
     X509_up_ref(*issuer);
   }
