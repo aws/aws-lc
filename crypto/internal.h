@@ -526,6 +526,28 @@ OPENSSL_EXPORT void CRYPTO_refcount_inc(CRYPTO_refcount_t *count);
 OPENSSL_EXPORT int CRYPTO_refcount_dec_and_test_zero(CRYPTO_refcount_t *count);
 
 
+// Atomic pointers.
+//
+// These functions publish a lazily computed object through a pointer that
+// other threads may read concurrently. The pointer is declared as a plain
+// |void *| so that structures holding it can be used from C++, and every
+// concurrent access must go through these functions. They are implemented next
+// to |CRYPTO_refcount_inc| for each atomics backend.
+
+// CRYPTO_atomic_load_ptr returns the current value of |*ptr|, with acquire
+// ordering: if it returns a value stored by
+// |CRYPTO_atomic_compare_exchange_ptr|, every write the storing thread made
+// before that store is visible to the caller.
+void *CRYPTO_atomic_load_ptr(void *const *ptr);
+
+// CRYPTO_atomic_compare_exchange_ptr compares |*ptr| with |*expected|. If they
+// are equal, it sets |*ptr| to |desired|, with release ordering, and returns
+// one. Otherwise, it sets |*expected| to the current value of |*ptr|, with
+// acquire ordering, and returns zero.
+int CRYPTO_atomic_compare_exchange_ptr(void **ptr, void **expected,
+                                       void *desired);
+
+
 // Locks.
 //
 // Two types of locks are defined: |CRYPTO_MUTEX|, which can be used in
