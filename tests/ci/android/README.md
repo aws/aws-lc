@@ -17,6 +17,21 @@ The containers are for cross-compiling and packaging APKs, not running `connecte
 docker build -t ubuntu-20.04:android -f tests/ci/docker_images/linux-x86/ubuntu-20.04_android/Dockerfile tests/ci/docker_images
 ```
 
+## CI entry points
+
+Run `kickoff_devicefarm_job.sh` from `tests/ci`. `--action start-job` retains the legacy toolchain and ARN defaults. GitHub Actions uses `--action build` for the modern toolchain, then `--action run-job` to upload the APKs to the `aws-lc-ci` project and its `android` or `android-fips` pool. Explicit `--devicefarm-*-arn` or `--devicefarm-*-name` options override these defaults and the corresponding environment settings; explicit ARNs avoid list APIs.
+
+The split run supports `--max-wait-minutes 50 --resumable`. While a run is pending, `devicefarm-run.json` records it for `python3 devicefarm_job.py wait` or `stop` with fresh credentials. Legacy `start-job` remains synchronous, with 30 minutes for each upload to process and a separate 60-minute run budget. HTTP uploads have a five-minute timeout in both modes.
+
+Offline helper regressions require only Python's standard library and Bash; they do not contact AWS:
+
+```sh
+python3 -m unittest discover -s tests/ci -p 'test_*devicefarm*.py'
+python3 -m unittest discover -s tests/ci -p 'test_android_ci_helpers.py'
+```
+
+Run these test commands from the repository root. The general CI sanity job also runs them.
+
 ## Local testing
 Alternatively run `./gradlew cC` (or `./gradlew-modern cC` with the modern toolchain) to build both apks, then run the tests locally on a connected Android device/emulator right after. Add the `-PRelease` or `-PFIPS` as needed.\
 Emulators are not easily configurable out of the box on Linux, and it would be better to run `./gradlew cC` on a connected Android phone or an emulator running on MacOS. It's also worth noting that accessing your connected Android phone from a docker container will require extra `adb` permission configurations. You could consider using the docker image to build the apks, `chown` on the build output files, and then running `./gradlew cC` to upload the apks on to your external device/emulator.
