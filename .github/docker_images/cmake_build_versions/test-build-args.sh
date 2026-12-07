@@ -12,6 +12,7 @@ export BUILD_SCRIPT="$script_dir/awslc_build.sh"
 export SRC_DIR="$test_dir/source with spaces"
 export MOCK_BUILD_DIR="$test_dir/build with spaces"
 export MOCK_ARGS="$test_dir/configure.args" MOCK_TESTS="$test_dir/tests.log"
+export MOCK_GOFLAGS="$test_dir/goflags"
 mkdir -p "$test_dir/bin" "$SRC_DIR" "$MOCK_BUILD_DIR"
 export MOCK_BIN="$test_dir/bin"
 export PATH="$MOCK_BIN:$PATH"
@@ -31,6 +32,7 @@ EOF
 cat > "$test_dir/bin/cmake" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+printf '%s\n' "${GOFLAGS-}" > "$MOCK_GOFLAGS"
 case "$1" in
   --version) echo 'cmake version mock' ;;
   --build)
@@ -49,12 +51,18 @@ for generator in 'Unix Makefiles' Ninja; do
   for fips in 0 1; do
     for shared in 0 1; do
       args=(-G "$generator" -DCMAKE_BUILD_TYPE=Release "-DFIPS=$fips" "-DBUILD_SHARED_LIBS=$shared")
-      : > "$MOCK_TESTS"
-      bash "$test_dir/entry.sh" "${args[@]}" > "$test_dir/run.log" 2>&1
-      printf '%s\n' "$SRC_DIR" "${args[@]}" | diff -u - "$MOCK_ARGS"
-      printf '%s\n' crypto/crypto_test ssl/ssl_test | diff -u - "$MOCK_TESTS"
+      for goflags in '' '-mod=readonly -trimpath'; do
+        : > "$MOCK_TESTS"
+        GOFLAGS="$goflags" bash "$test_dir/entry.sh" "${args[@]}" > "$test_dir/run.log" 2>&1
+        printf '%s\n' "$SRC_DIR" "${args[@]}" | diff -u - "$MOCK_ARGS"
+        printf '%s\n' crypto/crypto_test ssl/ssl_test | diff -u - "$MOCK_TESTS"
+        printf '%s\n' "${goflags:+${goflags} }-buildvcs=false" | diff -u - "$MOCK_GOFLAGS"
+      done
     done
   done
 done
 
-echo 'CMake matrix argument forwarding tests passed'
+(unset GOFLAGS; bash "$test_dir/entry.sh" -G Ninja > "$test_dir/run.log" 2>&1)
+printf '%s\n' '-buildvcs=false' | diff -u - "$MOCK_GOFLAGS"
+
+echo 'CMake matrix argument forwarding and Go build flags tests passed'
