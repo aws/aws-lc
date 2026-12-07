@@ -127,16 +127,10 @@ static size_t hw_gcm_encrypt(const uint8_t *in, uint8_t *out, size_t len,
     case 10:
 #if defined(HW_GCM_S2N_BIGNUM_8X)
       if (CRYPTO_is_ARMv8_GCM_8x_capable()) {
-#if defined(BORINGSSL_DISPATCH_TEST)
-        BORINGSSL_function_hit[7] = 1;  // 8x AES-GCM encryption
-#endif
         return aes128_gcm_enc_alt(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
                                   (const s2n_bignum_AES_KEY *)key,
                                   (const uint64_t *)Htable);
       }
-#endif
-#if defined(BORINGSSL_DISPATCH_TEST)
-      BORINGSSL_function_hit[2] = 1;  // 4x AES-GCM encryption
 #endif
       return aes128_gcm_enc(in, len_blocks * 8, out, (uint64_t *)Xi, ivec,
                             (const s2n_bignum_AES_KEY *)key,

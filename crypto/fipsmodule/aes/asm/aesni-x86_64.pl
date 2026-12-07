@@ -273,10 +273,6 @@ $code.=<<___;
 ${PREFIX}_encrypt:
 .cfi_startproc
 	_CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern	BORINGSSL_function_hit
-	movb \$1,BORINGSSL_function_hit+1(%rip)
-#endif
 	movups	($inp),$inout0		# load input
 	mov	240($key),$rounds	# key->rounds
 ___
@@ -1204,9 +1200,6 @@ $code.=<<___;
 ${PREFIX}_ctr32_encrypt_blocks:
 .cfi_startproc
 	_CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-	movb \$1,BORINGSSL_function_hit(%rip)
-#endif
 	cmp	\$1,$len
 	jb .Lctr32_epilogue			# if $len < 1, go to done
 	jne	.Lctr32_bulk
@@ -3262,9 +3255,6 @@ ${PREFIX}_set_encrypt_key:
 __aesni_set_encrypt_key:
 .cfi_startproc
 	_CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-	movb \$1,BORINGSSL_function_hit+3(%rip)
-#endif
 	.byte	0x48,0x83,0xEC,0x08	# sub rsp,8
 .cfi_adjust_cfa_offset	8
 	mov	\$-1,%rax

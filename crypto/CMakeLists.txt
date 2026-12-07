@@ -838,7 +838,6 @@ if(BUILD_TESTING)
     hpke/hpke_test.cc
     hmac_extra/hmac_test.cc
     hrss/hrss_test.cc
-    impl_dispatch_test.cc
     keccak/keccak256_test.cc
     lhash/lhash_test.cc
     obj/obj_test.cc

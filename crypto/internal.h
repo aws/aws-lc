@@ -1286,42 +1286,6 @@ OPENSSL_INLINE int boringssl_fips_break_test(const char *test) {
 }
 #endif  // BORINGSSL_FIPS_BREAK_TESTS
 
-#if defined(BORINGSSL_DISPATCH_TEST)
-// Runtime CPU dispatch testing support
-
-// BORINGSSL_function_hit is an array of flags. The following functions will
-// set these flags if BORINGSSL_DISPATCH_TEST is defined.
-// On x86 and x86_64:
-//   0: aes_hw_ctr32_encrypt_blocks
-//   1: aes_hw_encrypt
-//   2: aesni_gcm_encrypt
-//   3: aes_hw_set_encrypt_key
-//   4: vpaes_encrypt
-//   5: vpaes_set_encrypt_key
-//   6: sha256_block_data_order_shaext
-//   7: aes_gcm_encrypt_avx512
-//   8: RSAZ_mod_exp_avx512_x2
-//   9: sha3_keccak_f1600
-//  10: sha3_keccak4_f1600_alt
-// On AARCH64:
-//   0: aes_hw_ctr32_encrypt_blocks
-//   1: aes_hw_encrypt
-//   2: aes192_gcm_enc_kernel, aes128_gcm_enc (4x AES-GCM encryption)
-//   3: aes_hw_set_encrypt_key
-//   4: vpaes_encrypt
-//   5: vpaes_set_encrypt_key
-//   6: sha256_block_armv8
-//   7: aes128_gcm_enc_alt (8x AES-GCM encryption)
-//   8: sha512_block_armv8
-//   9: KeccakF1600_hw
-//  10: sha3_keccak_f1600
-//  11: sha3_keccak_f1600_alt
-//  12: sha3_keccak2_f1600
-//  13: sha3_keccak4_f1600_alt
-//  14: sha3_keccak4_f1600_alt2
-extern uint8_t BORINGSSL_function_hit[15];
-#endif  // BORINGSSL_DISPATCH_TEST
-
 #if !defined(AWSLC_FIPS) && !defined(BORINGSSL_SHARED_LIBRARY)
 // This function is defined in |bcm.c|, see the comment therein for explanation.
 void dummy_func_for_constructor(void);

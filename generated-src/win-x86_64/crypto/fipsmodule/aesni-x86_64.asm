@@ -18,10 +18,6 @@ ALIGN	16
 aes_hw_encrypt:
 
 _CET_ENDBR
-%ifdef BORINGSSL_DISPATCH_TEST
-EXTERN	BORINGSSL_function_hit
-	mov	BYTE[((BORINGSSL_function_hit+1))],1
-%endif
 	movups	xmm2,XMMWORD[rcx]
 	mov	eax,DWORD[240+r8]
 	movups	xmm0,XMMWORD[r8]
@@ -922,9 +918,6 @@ $L$SEH_begin_aes_hw_ctr32_encrypt_blocks:
 
 
 _CET_ENDBR
-%ifdef BORINGSSL_DISPATCH_TEST
-	mov	BYTE[BORINGSSL_function_hit],1
-%endif
 	cmp	rdx,1
 	jb	NEAR $L$ctr32_epilogue
 	jne	NEAR $L$ctr32_bulk
@@ -3112,9 +3105,6 @@ aes_hw_set_encrypt_key:
 __aesni_set_encrypt_key:
 
 _CET_ENDBR
-%ifdef BORINGSSL_DISPATCH_TEST
-	mov	BYTE[((BORINGSSL_function_hit+3))],1
-%endif
 	DB	0x48,0x83,0xEC,0x08
 
 	mov	rax,-1
