@@ -11,10 +11,10 @@
 # .text.startup/.text.exit). On ELF the FIPS linker script (gcc_fips_shared.lds)
 # gathers these back between the markers and /DISCARD/s stray sections. The
 # PE/COFF MinGW path has no such net: it partial-links with a plain `ld -r` and
-# relies on GCC not emitting split sections (see -fno-reorder-functions /
-# -fno-reorder-blocks-and-partition in the top-level CMakeLists.txt) and on the
-# module being built with -mcmodel=small -fno-ident, so that no .rdata$.refptr.*
-# or .rdata$zzz grouped sections are emitted (see crypto/fipsmodule/CMakeLists.txt).
+# relies on the module being built with -fno-reorder-functions
+# -fno-reorder-blocks-and-partition, so that GCC does not emit split sections,
+# and with -mcmodel=small -fno-ident, so that no .rdata$.refptr.* or .rdata$zzz
+# grouped sections are emitted (see crypto/fipsmodule/CMakeLists.txt).
 # If a split section ever reappears, the module would still pass its self-test
 # (injection and the runtime check measure the same window) but would silently
 # leave that code/data outside the integrity check. This guard turns that silent

@@ -136,3 +136,175 @@ func (p *PEInfo) ResolveSymbolFileOffset(symbolAddrs map[string]uint64, name str
 	}
 	return 0, fmt.Errorf("RVA 0x%x for %q not found in any PE section", rva, name)
 }
+
+// PERegion is a contiguous run of bytes within one section of a PE image.
+type PERegion struct {
+	// Section is the name of the section that contains the region.
+	Section string
+	// RVA is the address of the region's first byte relative to the image base.
+	RVA uint64
+	// FileOffset is the offset of the region's first byte in the image file.
+	FileOffset uint64
+	// Size is the length of the region in bytes.
+	Size uint64
+}
+
+// Bytes returns the region's contents. The result aliases |objectBytes|, which
+// must be the image that the region was located in.
+func (r *PERegion) Bytes(objectBytes []byte) []byte {
+	return objectBytes[r.FileOffset : r.FileOffset+r.Size]
+}
+
+// Overlaps returns whether any of the |width| bytes at |rva| lie in the region.
+func (r *PERegion) Overlaps(rva, width uint64) bool {
+	return rva < r.RVA+r.Size && rva+width > r.RVA
+}
+
+// MingwModule describes where the FIPS module lies in a MinGW-built PE image.
+type MingwModule struct {
+	File *pe.File
+	// Text is the code between the BORINGSSL_bcm_text_start and
+	// BORINGSSL_bcm_text_end markers.
+	Text PERegion
+	// ROData is the read-only data between the BORINGSSL_bcm_rodata_start and
+	// BORINGSSL_bcm_rodata_end markers. It is nil if the image has no .rdata
+	// section.
+	ROData *PERegion
+}
+
+// FindMingwModule locates the FIPS module in a MinGW-built PE image. MinGW
+// links do not produce an MSVC-style map file (see ParseMapFile), so the module
+// is found through the marker symbols in the image's COFF symbol table.
+//
+// inject_hash.go uses this to decide which bytes to hash and break-hash.go uses
+// it to decide which byte to corrupt, so both always agree on where the module
+// is.
+func FindMingwModule(objectBytes []byte) (*MingwModule, error) {
+	object, err := pe.NewFile(bytes.NewReader(objectBytes))
+	if err != nil {
+		return nil, errors.New("failed to parse object: " + err.Error())
+	}
+
+	// Find the .text and .rdata sections. Windows uses .rdata for read-only
+	// data. A linked image has one section of each name, so reject anything
+	// else rather than guess which one holds the module.
+	var textSection, rodataSection *pe.Section
+	var textSectionIndex, rodataSectionIndex int
+	for i, section := range object.Sections {
+		switch section.Name {
+		case ".text":
+			if textSection != nil {
+				return nil, errors.New("found more than one .text section in object")
+			}
+			textSection = section
+			// COFF section numbers are 1-based.
+			textSectionIndex = i + 1
+		case ".rdata":
+			if rodataSection != nil {
+				return nil, errors.New("found more than one .rdata section in object")
+			}
+			rodataSection = section
+			rodataSectionIndex = i + 1
+		}
+	}
+
+	if textSection == nil {
+		return nil, errors.New("failed to find .text section in object")
+	}
+
+	if object.Symbols == nil {
+		return nil, errors.New("no symbol table found in object")
+	}
+
+	var textStart, textEnd, rodataStart, rodataEnd *uint64
+	for _, symbol := range object.Symbols {
+		// Only consider symbols defined in .text or, if present, .rdata. COFF
+		// section numbers are 1-based; undefined symbols carry section number 0,
+		// which must not be mistaken for a real section when .rdata is absent.
+		sn := int(symbol.SectionNumber)
+		if sn != textSectionIndex && (rodataSection == nil || sn != rodataSectionIndex) {
+			continue
+		}
+
+		// In COFF, symbol.Value is the offset from the start of the section,
+		// not an RVA.
+		offset := uint64(symbol.Value)
+
+		switch symbol.Name {
+		case "BORINGSSL_bcm_text_start":
+			if textStart != nil {
+				return nil, errors.New("duplicate start symbol found")
+			}
+			textStart = &offset
+		case "BORINGSSL_bcm_text_end":
+			if textEnd != nil {
+				return nil, errors.New("duplicate end symbol found")
+			}
+			textEnd = &offset
+		case "BORINGSSL_bcm_rodata_start":
+			if rodataStart != nil {
+				return nil, errors.New("duplicate rodata start symbol found")
+			}
+			rodataStart = &offset
+		case "BORINGSSL_bcm_rodata_end":
+			if rodataEnd != nil {
+				return nil, errors.New("duplicate rodata end symbol found")
+			}
+			rodataEnd = &offset
+		}
+	}
+
+	if textStart == nil || textEnd == nil {
+		return nil, errors.New("could not find .text module boundaries in object")
+	}
+
+	if (rodataStart == nil) != (rodataSection == nil) {
+		return nil, errors.New("rodata start marker inconsistent with .rdata section presence")
+	}
+
+	if (rodataStart != nil) != (rodataEnd != nil) {
+		return nil, errors.New("rodata marker presence inconsistent")
+	}
+
+	module := &MingwModule{File: object}
+
+	text, err := newPERegion(textSection, *textStart, *textEnd, uint64(len(objectBytes)))
+	if err != nil {
+		return nil, err
+	}
+	module.Text = *text
+
+	if rodataStart != nil {
+		module.ROData, err = newPERegion(rodataSection, *rodataStart, *rodataEnd, uint64(len(objectBytes)))
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	return module, nil
+}
+
+// newPERegion returns the region of |section| between the section-relative
+// offsets |start| and |end|, in an image file that is |fileSize| bytes long.
+func newPERegion(section *pe.Section, start, end, fileSize uint64) (*PERegion, error) {
+	// Section.Size is the size of the section's raw data in the file. The
+	// markers bracket real code and data, so an empty region is always wrong.
+	if max := uint64(section.Size); start >= end || end > max {
+		return nil, fmt.Errorf("invalid module %s boundaries: start: %x, end: %x, max: %x", section.Name, start, end, max)
+	}
+
+	// Section.Offset is the file offset of the section's raw data
+	// (PointerToRawData).
+	fileOffset := uint64(section.Offset) + start
+	size := end - start
+	if fileOffset+size > fileSize {
+		return nil, fmt.Errorf("module %s region extends past end of file", section.Name)
+	}
+
+	return &PERegion{
+		Section:    section.Name,
+		RVA:        uint64(section.VirtualAddress) + start,
+		FileOffset: fileOffset,
+		Size:       size,
+	}, nil
+}

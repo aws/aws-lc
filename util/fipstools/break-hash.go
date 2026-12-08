@@ -4,7 +4,8 @@
 //go:build ignore
 
 // break-hash parses an ELF or PE binary containing the FIPS module and corrupts
-// the first byte of the module. This should cause the integrity check to fail.
+// the first byte of the module, or optionally of the module's read-only data.
+// This should cause the integrity check to fail.
 package main
 
 import (
@@ -12,7 +13,6 @@ import (
 	"crypto/hmac"
 	"crypto/sha512"
 	"debug/elf"
-	"debug/pe"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -141,80 +141,35 @@ func doPE(objectBytes []byte, mapPath string) (int, []byte, error) {
 	return int(startOffset), moduleText, nil
 }
 
-func doMingw(objectBytes []byte) (int, []byte, error) {
+func doMingw(objectBytes []byte, rodata bool) (int, []byte, error) {
 	// The MinGW FIPS DLL is not built with a linker .map file, so (unlike
-	// doPE) we locate the module from the PE/COFF symbol table directly, the
-	// same way inject_hash.go does for MinGW. COFF symbol values are offsets
-	// from the start of their section, which translates directly to an on-disk
-	// location via the section's raw-data file offset.
-	object, err := pe.NewFile(bytes.NewReader(objectBytes))
+	// doPE) the module is located from the PE/COFF symbol table. This shares
+	// its implementation with inject_hash.go so that the bytes corrupted here
+	// are always among the bytes that were hashed there.
+	module, err := fipscommon.FindMingwModule(objectBytes)
 	if err != nil {
-		return 0, nil, errors.New("failed to parse object: " + err.Error())
+		return 0, nil, err
 	}
 
-	var textSection *pe.Section
-	var textSectionIndex int
-	for i, section := range object.Sections {
-		if section.Name == ".text" {
-			textSection = section
-			// COFF section numbers are 1-based.
-			textSectionIndex = i + 1
-			break
+	region := &module.Text
+	if rodata {
+		if module.ROData == nil {
+			return 0, nil, errors.New("could not find module read-only data in object")
 		}
-	}
-	if textSection == nil {
-		return 0, nil, errors.New("failed to find .text section in object")
+		region = module.ROData
 	}
 
-	symbols := object.Symbols
-	if symbols == nil {
-		return 0, nil, errors.New("no symbol table found in object")
-	}
+	moduleBytes := make([]byte, region.Size)
+	copy(moduleBytes, region.Bytes(objectBytes))
 
-	var startSeen, endSeen bool
-	var start, end uint64
-	for _, symbol := range symbols {
-		if int(symbol.SectionNumber) != textSectionIndex {
-			continue
-		}
-		switch symbol.Name {
-		case "BORINGSSL_bcm_text_start":
-			if startSeen {
-				return 0, nil, errors.New("duplicate start symbol found")
-			}
-			startSeen = true
-			start = uint64(symbol.Value)
-		case "BORINGSSL_bcm_text_end":
-			if endSeen {
-				return 0, nil, errors.New("duplicate end symbol found")
-			}
-			endSeen = true
-			end = uint64(symbol.Value)
-		}
-	}
-
-	if !startSeen || !endSeen {
-		return 0, nil, errors.New("could not find module in object")
-	}
-	if start >= end || end > uint64(textSection.Size) {
-		return 0, nil, fmt.Errorf("invalid module boundaries: start=0x%x end=0x%x textsize=0x%x", start, end, textSection.Size)
-	}
-
-	// Section.Offset is the file offset of the section's raw data
-	// (PointerToRawData), so the module's on-disk start is that plus the
-	// section-relative symbol offset.
-	fileOffset := uint64(textSection.Offset) + start
-	if fileOffset+(end-start) > uint64(len(objectBytes)) {
-		return 0, nil, errors.New("module extends past end of file")
-	}
-
-	moduleText := make([]byte, end-start)
-	copy(moduleText, objectBytes[fileOffset:fileOffset+(end-start)])
-
-	return int(fileOffset), moduleText, nil
+	return int(region.FileOffset), moduleBytes, nil
 }
 
-func do(outPath, inPath, mapPath string, mingw bool) error {
+func do(outPath, inPath, mapPath string, mingw, rodata bool) error {
+	if rodata && !mingw {
+		return errors.New("-rodata is only supported with -mingw")
+	}
+
 	objectBytes, err := os.ReadFile(inPath)
 	if err != nil {
 		return err
@@ -224,7 +179,7 @@ func do(outPath, inPath, mapPath string, mingw bool) error {
 	var moduleText []byte
 
 	if mingw {
-		fileOffset, moduleText, err = doMingw(objectBytes)
+		fileOffset, moduleText, err = doMingw(objectBytes, rodata)
 	} else if mapPath != "" {
 		fileOffset, moduleText, err = doPE(objectBytes, mapPath)
 	} else {
@@ -249,8 +204,13 @@ func do(outPath, inPath, mapPath string, mingw bool) error {
 	mac.Write(moduleText)
 	newHash := mac.Sum(nil)
 
+	dumpLen := len(moduleText)
+	if dumpLen > 128 {
+		dumpLen = 128
+	}
+
 	fmt.Printf("Found start of module at file offset 0x%x:\n", fileOffset)
-	fmt.Println(hex.Dump(moduleText[:128]))
+	fmt.Println(hex.Dump(moduleText[:dumpLen]))
 	fmt.Printf("\nHash of module was:          %x\n", hashWas)
 	fmt.Printf("Hash of corrupted module is: %x\n", newHash)
 
@@ -260,8 +220,9 @@ func do(outPath, inPath, mapPath string, mingw bool) error {
 func main() {
 	mapPath := flag.String("map", "", "Path to linker .map file (required for Windows MSVC PE/DLL)")
 	mingw := flag.Bool("mingw", false, "Whether the FIPS module is a Windows MinGW DLL (uses the PE/COFF symbol table instead of a .map file)")
+	rodata := flag.Bool("rodata", false, "Corrupt the module's read-only data instead of its code (requires -mingw)")
 	flag.Usage = func() {
-		fmt.Fprintf(os.Stderr, "Usage: %s [-map mapfile] [-mingw] <input binary> <output path>\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "Usage: %s [-map mapfile] [-mingw [-rodata]] <input binary> <output path>\n", os.Args[0])
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -272,7 +233,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := do(args[1], args[0], *mapPath, *mingw); err != nil {
+	if err := do(args[1], args[0], *mapPath, *mingw, *rodata); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", err)
 		os.Exit(1)
 	}

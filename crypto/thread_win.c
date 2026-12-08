@@ -261,30 +261,33 @@ int CRYPTO_set_thread_local(thread_local_data_t index, void *value,
 
 int AWSLC_thread_local_clear(void) {
   CRYPTO_once(&g_thread_local_init_once, thread_local_init);
-  // A cleared thread may still receive a loader callback during shutdown.
-  // Serialize its TLS access with deletion of the key.
-  AcquireSRWLockExclusive(&g_destructors_lock);
+  // A cleared thread may still receive a loader callback during shutdown, so
+  // its TLS access must not overlap with deletion of the key. Nothing here
+  // writes state shared with other threads, so a shared lock suffices. That
+  // matters because the loader runs this, under the loader lock, for every
+  // thread that exits, including those that never used AWS-LC.
+  AcquireSRWLockShared(&g_destructors_lock);
   if (!g_thread_local_key_created) {
-    ReleaseSRWLockExclusive(&g_destructors_lock);
+    ReleaseSRWLockShared(&g_destructors_lock);
     return 1;
   }
 
   void **pointers = get_thread_locals();
   if (pointers == NULL) {
-    ReleaseSRWLockExclusive(&g_destructors_lock);
+    ReleaseSRWLockShared(&g_destructors_lock);
     return 1;
   }
 
   // Detach the data before freeing it, so repeated cleanup or thread exit
   // cannot run the destructors again on the same data.
   if (!TlsSetValue(g_thread_local_key, NULL)) {
-    ReleaseSRWLockExclusive(&g_destructors_lock);
+    ReleaseSRWLockShared(&g_destructors_lock);
     return 0;
   }
 
   thread_local_destructor_t destructors[NUM_OPENSSL_THREAD_LOCALS];
   OPENSSL_memcpy(destructors, g_destructors, sizeof(destructors));
-  ReleaseSRWLockExclusive(&g_destructors_lock);
+  ReleaseSRWLockShared(&g_destructors_lock);
 
   for (unsigned i = 0; i < NUM_OPENSSL_THREAD_LOCALS; i++) {
     if (destructors[i] != NULL) {

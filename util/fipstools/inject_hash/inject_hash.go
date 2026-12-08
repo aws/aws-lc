@@ -351,135 +351,47 @@ func doWindows(objectBytes []byte, mapPath string) ([]byte, []byte, error) {
 }
 
 func doMingw(objectBytes []byte) ([]byte, []byte, error) {
-	object, err := pe.NewFile(bytes.NewReader(objectBytes))
-	if err != nil {
-		return nil, nil, errors.New("failed to parse object: " + err.Error())
-	}
-
-	// Find .text and .rdata sections. Windows uses .rdata for read-only data.
-	var textSection, rodataSection *pe.Section
-	var textSectionIndex, rodataSectionIndex int
-
-	for i, section := range object.Sections {
-		switch section.Name {
-		case ".text":
-			textSection = section
-			textSectionIndex = i + 1
-		case ".rdata":
-			rodataSection = section
-			rodataSectionIndex = i + 1
-		}
-	}
-
-	if textSection == nil {
-		return nil, nil, errors.New("failed to find .text section in object")
-	}
-
-	var textStart, textEnd, rodataStart, rodataEnd *uint64
-
-	symbols := object.Symbols
-	if symbols == nil {
-		return nil, nil, errors.New("no symbol table found in object")
-	}
-
-	for _, symbol := range symbols {
-		// Only consider symbols defined in .text or, if present, .rdata. COFF
-		// section numbers are 1-based; undefined symbols carry section number 0,
-		// which must not be mistaken for a real section when .rdata is absent.
-		sn := int(symbol.SectionNumber)
-		if sn != textSectionIndex && (rodataSection == nil || sn != rodataSectionIndex) {
-			continue
-		}
-
-		// In COFF, symbol.Value is the offset from the start of the section,
-		// not an RVA.
-		offset := uint64(symbol.Value)
-
-		switch symbol.Name {
-		case "BORINGSSL_bcm_text_start":
-			if textStart != nil {
-				return nil, nil, errors.New("duplicate start symbol found")
-			}
-			textStart = &offset
-		case "BORINGSSL_bcm_text_end":
-			if textEnd != nil {
-				return nil, nil, errors.New("duplicate end symbol found")
-			}
-			textEnd = &offset
-		case "BORINGSSL_bcm_rodata_start":
-			if rodataStart != nil {
-				return nil, nil, errors.New("duplicate rodata start symbol found")
-			}
-			rodataStart = &offset
-		case "BORINGSSL_bcm_rodata_end":
-			if rodataEnd != nil {
-				return nil, nil, errors.New("duplicate rodata end symbol found")
-			}
-			rodataEnd = &offset
-		}
-	}
-
-	if textStart == nil || textEnd == nil {
-		return nil, nil, errors.New("could not find .text module boundaries in object")
-	}
-
-	if (rodataStart == nil) != (rodataSection == nil) {
-		return nil, nil, errors.New("rodata start marker inconsistent with .rdata section presence")
-	}
-
-	if (rodataStart != nil) != (rodataEnd != nil) {
-		return nil, nil, errors.New("rodata marker presence inconsistent")
-	}
-
-	if max := uint64(textSection.Size); *textStart > max || *textStart > *textEnd || *textEnd > max {
-		return nil, nil, fmt.Errorf("invalid module .text boundaries: start: %x, end: %x, max: %x", *textStart, *textEnd, max)
-	}
-
-	if rodataStart != nil {
-		if max := uint64(rodataSection.Size); *rodataStart > max || *rodataStart > *rodataEnd || *rodataEnd > max {
-			return nil, nil, fmt.Errorf("invalid module .rdata boundaries: start: %x, end: %x, max: %x", *rodataStart, *rodataEnd, max)
-		}
-	}
-
-	text, err := textSection.Data()
-	if err != nil {
-		return nil, nil, errors.New("failed to read .text data: " + err.Error())
-	}
-	moduleText := text[*textStart:*textEnd]
-
-	var moduleROData []byte
-	if rodataStart != nil {
-		rodata, err := rodataSection.Data()
-		if err != nil {
-			return nil, nil, errors.New("failed to read .rdata data: " + err.Error())
-		}
-		moduleROData = rodata[*rodataStart:*rodataEnd]
-	}
-
-	// The runtime integrity check hashes the module as mapped in memory, so,
-	// as on every other FIPS target, the loader must not rewrite any hashed
-	// byte. Fail the build if a base relocation touches either region (e.g.
-	// .refptr cells emitted when the module is not built with -mcmodel=small).
-	regions := []peRegion{{
-		name:  ".text",
-		start: uint64(textSection.VirtualAddress) + *textStart,
-		end:   uint64(textSection.VirtualAddress) + *textEnd,
-	}}
-	if rodataStart != nil {
-		regions = append(regions, peRegion{
-			name:  ".rdata",
-			start: uint64(rodataSection.VirtualAddress) + *rodataStart,
-			end:   uint64(rodataSection.VirtualAddress) + *rodataEnd,
-		})
-	}
-	relocs, err := peBaseRelocations(object)
+	module, err := fipscommon.FindMingwModule(objectBytes)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, reloc := range relocs {
-		for _, region := range regions {
-			if reloc.rva < region.end && reloc.rva+reloc.width > region.start {
-				return nil, nil, fmt.Errorf("base relocation at RVA 0x%x lies inside the FIPS module %s region [0x%x, 0x%x); the module must be relocation-free", reloc.rva, region.name, region.start, region.end)
+
+	moduleText := module.Text.Bytes(objectBytes)
+	regions := []*fipscommon.PERegion{&module.Text}
+	var moduleROData []byte
+	if module.ROData != nil {
+		moduleROData = module.ROData.Bytes(objectBytes)
+		regions = append(regions, module.ROData)
+	}
+
+	// The runtime integrity check hashes the module as mapped in memory, so,
+	// as on every other FIPS target, nothing may rewrite a hashed byte when the
+	// image is loaded. MinGW images have two mechanisms that do. The Windows
+	// loader applies base relocations (e.g. to .refptr cells emitted when the
+	// module is not built with -mcmodel=small), and the MinGW CRT applies
+	// runtime pseudo-relocations to references to data that the linker
+	// auto-imported from another DLL. Fail the build if either touches the
+	// module.
+	baseRelocs, err := peBaseRelocations(module.File)
+	if err != nil {
+		return nil, nil, err
+	}
+	pseudoRelocs, err := mingwPseudoRelocations(module.File)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, fixups := range []struct {
+		kind   string
+		relocs []peReloc
+	}{
+		{"base relocation", baseRelocs},
+		{"runtime pseudo-relocation", pseudoRelocs},
+	} {
+		for _, reloc := range fixups.relocs {
+			for _, region := range regions {
+				if region.Overlaps(reloc.rva, reloc.width) {
+					return nil, nil, fmt.Errorf("%s at RVA 0x%x lies inside the FIPS module %s region [0x%x, 0x%x); the module must be relocation-free", fixups.kind, reloc.rva, region.Section, region.RVA, region.RVA+region.Size)
+				}
 			}
 		}
 	}
@@ -487,18 +399,15 @@ func doMingw(objectBytes []byte) ([]byte, []byte, error) {
 	return moduleText, moduleROData, nil
 }
 
-type peRegion struct {
-	name       string
-	start, end uint64
-}
-
-type peBaseReloc struct {
+// peReloc is the location and width of bytes that are rewritten when a PE image
+// is loaded.
+type peReloc struct {
 	rva, width uint64
 }
 
 // peBaseRelocations returns the location and width of every base relocation
 // in the PE image's base relocation directory.
-func peBaseRelocations(object *pe.File) ([]peBaseReloc, error) {
+func peBaseRelocations(object *pe.File) ([]peReloc, error) {
 	var dir pe.DataDirectory
 	switch oh := object.OptionalHeader.(type) {
 	case *pe.OptionalHeader64:
@@ -549,7 +458,7 @@ func peBaseRelocations(object *pe.File) ([]peBaseReloc, error) {
 		relBasedDir64    = 10
 	)
 
-	var relocs []peBaseReloc
+	var relocs []peReloc
 	for len(table) > 0 {
 		if len(table) < 8 {
 			return nil, errors.New("truncated base relocation block")
@@ -581,9 +490,145 @@ func peBaseRelocations(object *pe.File) ([]peBaseReloc, error) {
 				// Be conservative about types this tool does not model.
 				width = 8
 			}
-			relocs = append(relocs, peBaseReloc{rva: page + uint64(entry&0xfff), width: width})
+			relocs = append(relocs, peReloc{rva: page + uint64(entry&0xfff), width: width})
 		}
 		table = table[blockSize:]
+	}
+	return relocs, nil
+}
+
+// mingwPseudoRelocations returns the location and width of every runtime
+// pseudo-relocation in a MinGW-built PE image.
+//
+// Pseudo-relocations are a MinGW convention, not part of the PE format, so they
+// are absent from the base relocation directory. GNU ld emits one for each
+// reference to data that it auto-imported from another DLL, i.e. data that was
+// not declared dllimport. The MinGW CRT applies them when the image is loaded,
+// before any constructor runs, by rewriting the referencing bytes in place,
+// wherever they are (including in .text). The linker script brackets the list
+// with the two symbols that the CRT finds it by.
+func mingwPseudoRelocations(object *pe.File) ([]peReloc, error) {
+	const (
+		startName = "__RUNTIME_PSEUDO_RELOC_LIST__"
+		endName   = "__RUNTIME_PSEUDO_RELOC_LIST_END__"
+	)
+
+	section, start, err := peSectionSymbol(object, startName)
+	if err != nil {
+		return nil, err
+	}
+	endSection, end, err := peSectionSymbol(object, endName)
+	if err != nil {
+		return nil, err
+	}
+	if section != endSection || start > end {
+		return nil, fmt.Errorf("inconsistent runtime pseudo-relocation list: %s is at %s+0x%x, but %s is at %s+0x%x", startName, section.Name, start, endName, endSection.Name, end)
+	}
+
+	data, err := section.Data()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s data: %s", section.Name, err)
+	}
+	if end > uint64(len(data)) {
+		return nil, fmt.Errorf("runtime pseudo-relocation list extends past the end of %s", section.Name)
+	}
+
+	return parseMingwPseudoRelocs(data[start:end])
+}
+
+// peSectionSymbol returns the section that defines the symbol |name|, and the
+// symbol's offset from the start of that section.
+func peSectionSymbol(object *pe.File, name string) (*pe.Section, uint64, error) {
+	var section *pe.Section
+	var offset uint64
+	for _, symbol := range object.Symbols {
+		if symbol.Name != name {
+			continue
+		}
+		if section != nil {
+			return nil, 0, fmt.Errorf("duplicate symbol %q found", name)
+		}
+		// COFF section numbers are 1-based. Zero and negative values mark
+		// undefined, absolute, and debugging symbols.
+		sn := int(symbol.SectionNumber)
+		if sn < 1 || sn > len(object.Sections) {
+			return nil, 0, fmt.Errorf("symbol %q is not defined in a section", name)
+		}
+		section = object.Sections[sn-1]
+		offset = uint64(symbol.Value)
+	}
+	if section == nil {
+		return nil, 0, fmt.Errorf("symbol %q not found in object", name)
+	}
+	return section, offset, nil
+}
+
+// parseMingwPseudoRelocs decodes a runtime pseudo-relocation list. It mirrors
+// do_pseudo_reloc in mingw-w64's crt/pseudo-reloc.c, which is the code that
+// applies the list, but rejects the lists that function would misread.
+func parseMingwPseudoRelocs(list []byte) ([]peReloc, error) {
+	const (
+		headerSize  = 12
+		v1EntrySize = 8
+		v2EntrySize = 12
+		version1    = 0
+		version2    = 1
+	)
+
+	// The CRT ignores a list that is too short to hold a single entry.
+	if len(list) < v1EntrySize {
+		return nil, nil
+	}
+
+	word := func(offset int) uint32 {
+		return binary.LittleEndian.Uint32(list[offset:])
+	}
+
+	// A header is two zero words followed by a version. It is optional for
+	// version 1, whose entries follow it, or start the list if it is absent.
+	if len(list) >= headerSize && word(0) == 0 && word(4) == 0 && word(8) == version1 {
+		list = list[headerSize:]
+		if len(list) < v1EntrySize {
+			return nil, errors.New("truncated runtime pseudo-relocation list")
+		}
+	}
+
+	var relocs []peReloc
+
+	// No version 1 entry is all zeros, so one cannot be mistaken for a header.
+	if word(0) != 0 || word(4) != 0 {
+		// Each entry is {addend, target RVA}. The CRT adds the addend to the
+		// 32-bit value at the target.
+		if len(list)%v1EntrySize != 0 {
+			return nil, errors.New("truncated version 1 runtime pseudo-relocation entry")
+		}
+		for i := 0; i < len(list); i += v1EntrySize {
+			relocs = append(relocs, peReloc{rva: uint64(word(i + 4)), width: 4})
+		}
+		return relocs, nil
+	}
+
+	if len(list) < headerSize {
+		return nil, errors.New("truncated runtime pseudo-relocation list header")
+	}
+	if version := word(8); version != version2 {
+		return nil, fmt.Errorf("unsupported runtime pseudo-relocation list version %d", version)
+	}
+	list = list[headerSize:]
+
+	// Each entry is {symbol RVA, target RVA, flags}. The low byte of the flags
+	// is the width, in bits, of the value that the CRT rewrites at the target.
+	if len(list)%v2EntrySize != 0 {
+		return nil, errors.New("truncated version 2 runtime pseudo-relocation entry")
+	}
+	for i := 0; i < len(list); i += v2EntrySize {
+		bits := word(i+8) & 0xff
+		switch bits {
+		case 8, 16, 32, 64:
+		default:
+			return nil, fmt.Errorf("unsupported runtime pseudo-relocation width of %d bits", bits)
+		}
+		relocs = append(relocs, peReloc{rva: uint64(word(i + 4)), width: uint64(bits / 8)})
 	}
 	return relocs, nil
 }

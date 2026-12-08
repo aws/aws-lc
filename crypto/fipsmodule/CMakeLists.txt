@@ -783,7 +783,14 @@ elseif(FIPS_SHARED)
     # every other FIPS target (inject_hash.go enforces this). -fno-ident drops
     # the compiler's .rdata$zzz ident string so the module's read-only data
     # stays in the single .rdata section bracketed by the rodata markers.
-    set(FIPS_MINGW_MODULE_C_FLAGS -mcmodel=small -fno-ident)
+    #
+    # GCC (-O2+) splits cold code into separate .text.unlikely/.text.* sections.
+    # On ELF, gcc_fips_shared.lds gathers these between the bcm text markers,
+    # but the plain `ld -r` below would leave them outside the integrity-checked
+    # region. The -fno-reorder flags keep all module code in one contiguous
+    # .text bracketed by the text markers.
+    set(FIPS_MINGW_MODULE_C_FLAGS -mcmodel=small -fno-ident
+        -fno-reorder-functions -fno-reorder-blocks-and-partition)
     foreach(flag IN LISTS FIPS_MINGW_MODULE_C_FLAGS)
       # C only: bcm_library also contains the NASM sources.
       target_compile_options(bcm_library PRIVATE $<$<COMPILE_LANGUAGE:C>:${flag}>)
