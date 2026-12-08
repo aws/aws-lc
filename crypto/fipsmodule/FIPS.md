@@ -15,6 +15,8 @@ NIST has awarded the FIPS module of AWS-LC the following validation certificates
 * AWS-LC-FIPS v4.0 (dynamic library): certificate [#5595](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5595) - [security policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5595.pdf)
 * AWS-LC-FIPS v4.0 (static library): certificate [#5596](https://csrc.nist.gov/projects/cryptographic-module-validation-program/certificate/5596) - [security policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5596.pdf)
 
+Each of the AWS-LC FIPS 2.x, 3.x, and 4.x modules has a dedicated branch containing the NIST-validated commit. Later commits on that branch either don't alter the validated module, or alter it only to address a security issue found after validation. A later release on one of these branches, such as 4.3.0 on the 4.x branch, is covered by the certificates listed above for that branch, and there's no separate submission for it. We encourage building from the latest commit on the branch to pick up possible security patches.
+
 NIST has also awarded SP 800-90B validation certificates for our CPU Jitter Entropy Source.
 
 1. 2023-09-14: entropy certificate [#E77](https://csrc.nist.gov/projects/cryptographic-module-validation-program/entropy-validations/certificate/77), [public use document](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/entropy/E77_PublicUse.pdf) - CPU Jitter RNG 3.4.0
@@ -29,6 +31,8 @@ OPENSSL_EXPORT uint32_t FIPS_version(void);
 ```
 
 It returns 0 when AWS-LC is not built in FIPS mode. The FIPS version number is independent of the AWS-LC version number and is incremented each time a new FIPS branch is cut from mainline.
+
+`FIPS_version` returns the FIPS version number starting with AWS-LC FIPS 5. On the 2.x, 3.x, and 4.x branches, it always returns 0, and `openssl version -fips` isn't available. Use `awslc_version_string` to identify the module on these branches. See [FIPS version number](../../VERSIONING.md#fips-version-number) in VERSIONING.md for how the two numbers relate.
 
 ## Module name
 
