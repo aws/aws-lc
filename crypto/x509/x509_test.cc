@@ -3042,6 +3042,15 @@ static const struct {
     {"IA5String", V_ASN1_IA5STRING},
 };
 
+// AddAttribute appends an attribute to |name|, in a new RDN when |new_rdn| is
+// true and otherwise joined to the RDN it ends with.
+static bool AddAttribute(X509_NAME *name, int nid, int tag,
+                         const char *contents, size_t len, bool new_rdn) {
+  return X509_NAME_add_entry_by_NID(
+      name, nid, tag, reinterpret_cast<const unsigned char *>(contents),
+      static_cast<int>(len), /*loc=*/-1, /*set=*/new_rdn ? 0 : -1);
+}
+
 // MakeSingleAttributeName returns a name with one RDN holding |nid| with the
 // given value type and contents.
 static bssl::UniquePtr<X509_NAME> MakeSingleAttributeName(int nid, int tag,
@@ -3049,10 +3058,7 @@ static bssl::UniquePtr<X509_NAME> MakeSingleAttributeName(int nid, int tag,
                                                           size_t len) {
   bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
   if (!name ||
-      !X509_NAME_add_entry_by_NID(
-          name.get(), nid, tag,
-          reinterpret_cast<const unsigned char *>(contents),
-          static_cast<int>(len), -1, 0)) {
+      !AddAttribute(name.get(), nid, tag, contents, len, /*new_rdn=*/true)) {
     return nullptr;
   }
   return name;
@@ -3129,24 +3135,40 @@ TEST(X509Test, NameConstraintsExcludedUnfoldableValue) {
   }
 }
 
-// The guard must not reject names the comparison could never have matched. An
-// unfoldable value only matters where the constraint shares the attribute type
-// at the same RDN, so x500UniqueIdentifier (a BIT STRING) and x121Address (a
-// NumericString) must not make unrelated names fail.
+// Failing closed must not reject a name the comparison could never have
+// matched. x500UniqueIdentifier is defined as a BIT STRING and x121Address as a
+// NumericString, so an unfoldable value reaches these cases in a name a CA
+// would really issue.
 TEST(X509Test, NameConstraintsExcludedUnfoldableScope) {
   static const char kBad[] = "Forbidden";
   static const char kOk[] = "Allowed";
+  const size_t kBadLen = strlen(kBad), kOkLen = strlen(kOk);
 
-  // Different attribute type in the same RDN: cannot match, must be accepted.
+  // A different attribute type in the same RDN cannot match.
   EXPECT_EQ(X509_V_OK,
             CheckExcludedDirName(
                 MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
                                         "123", 3),
                 MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kBad,
-                                        strlen(kBad))));
+                                        kBadLen)));
 
-  // An unfoldable value in a constraint RDN whose attribute type the subject
-  // does not carry must not reject every name under the CA.
+  // Two values of one unfoldable type keep that type in the canonical
+  // encoding, so the comparison already tells them apart exactly.
+  EXPECT_EQ(X509_V_OK,
+            CheckExcludedDirName(
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "456", 3),
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "123", 3)));
+  EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+            CheckExcludedDirName(
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "123", 3),
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "123", 3)));
+
+  // An RDN that cannot match rules the name out whatever the rest of the
+  // constraint holds.
   {
     bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
         NID_countryName, V_ASN1_PRINTABLESTRING, "DE", 2);
@@ -3154,33 +3176,44 @@ TEST(X509Test, NameConstraintsExcludedUnfoldableScope) {
         NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
     ASSERT_TRUE(subject);
     ASSERT_TRUE(base);
-    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
-        subject.get(), NID_commonName, V_ASN1_UTF8STRING,
-        reinterpret_cast<const unsigned char *>(kOk),
-        static_cast<int>(strlen(kOk)), -1, -1));
-    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
-        base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
-        reinterpret_cast<const unsigned char *>("1"), 1, -1, -1));
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_x121Address,
+                             V_ASN1_NUMERICSTRING, "123", 3,
+                             /*new_rdn=*/true));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+                             "123", 3, /*new_rdn=*/true));
     EXPECT_EQ(X509_V_OK,
               CheckExcludedDirName(std::move(subject), std::move(base)));
   }
 
-  // A value past the constraint's RDN count is beyond the compared bytes.
+  // A value in an RDN the constraint does not reach is beyond the comparison.
   {
-    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
-        NID_commonName, V_ASN1_UTF8STRING, kOk, strlen(kOk));
+    bssl::UniquePtr<X509_NAME> subject =
+        MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kOk, kOkLen);
     ASSERT_TRUE(subject);
-    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
-        subject.get(), NID_x500UniqueIdentifier, V_ASN1_BIT_STRING,
-        reinterpret_cast<const unsigned char *>("abcd"), 4, -1, -1));
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_x500UniqueIdentifier,
+                             V_ASN1_BIT_STRING, "abcd", 4, /*new_rdn=*/true));
     EXPECT_EQ(X509_V_OK,
               CheckExcludedDirName(
                   std::move(subject),
                   MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
-                                          kBad, strlen(kBad))));
+                                          kBad, kBadLen)));
   }
 
-  // A shared attribute type in a later RDN the match still reaches must fail
+  // A name with fewer RDNs than the constraint is not inside it.
+  {
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_x121Address, V_ASN1_NUMERICSTRING, "123", 3);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(base.get(), NID_commonName, V_ASN1_UTF8STRING,
+                             kBad, kBadLen, /*new_rdn=*/true));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(
+                  MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                          "123", 3),
+                  std::move(base)));
+  }
+
+  // A shared attribute type in a later RDN the comparison does reach must fail
   // closed.
   {
     bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
@@ -3189,46 +3222,109 @@ TEST(X509Test, NameConstraintsExcludedUnfoldableScope) {
         NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
     ASSERT_TRUE(subject);
     ASSERT_TRUE(base);
-    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
-        subject.get(), NID_commonName, V_ASN1_ENUMERATED,
-        reinterpret_cast<const unsigned char *>(kBad),
-        static_cast<int>(strlen(kBad)), -1, -1));
-    ASSERT_TRUE(X509_NAME_add_entry_by_NID(
-        base.get(), NID_commonName, V_ASN1_UTF8STRING,
-        reinterpret_cast<const unsigned char *>(kBad),
-        static_cast<int>(strlen(kBad)), -1, -1));
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_commonName, V_ASN1_ENUMERATED,
+                             kBad, kBadLen, /*new_rdn=*/true));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_commonName, V_ASN1_UTF8STRING,
+                             kBad, kBadLen, /*new_rdn=*/true));
     EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
               CheckExcludedDirName(std::move(subject), std::move(base)));
   }
 }
 
-// The fail-closed check walks the attributes of both names, so an excluded
-// dirName packed with attributes costs far more than the one subtree it would
-// otherwise count as. The complexity bound must account for them.
-TEST(X509Test, NameConstraintsExcludedDirNameAttributeBound) {
-  auto packed_name = [](size_t attributes) {
-    bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
-    if (!name) {
-      return bssl::UniquePtr<X509_NAME>();
-    }
-    for (size_t i = 0; i < attributes; i++) {
-      if (!X509_NAME_add_entry_by_NID(
-              name.get(), NID_commonName, V_ASN1_UTF8STRING,
-              reinterpret_cast<const unsigned char *>("x"), 1, -1,
-              /*set=*/i == 0 ? 0 : -1)) {
-        return bssl::UniquePtr<X509_NAME>();
-      }
-    }
-    return name;
-  };
+// A multi-valued RDN is a set, so the attribute an unfoldable value sits beside
+// decides the match just as much as the unfoldable one does.
+TEST(X509Test, NameConstraintsExcludedUnfoldableMultiValuedRdn) {
+  static const char kBad[] = "Forbidden";
+  static const char kOk[] = "Allowed";
+  const size_t kBadLen = strlen(kBad), kOkLen = strlen(kOk);
 
-  // A modest pair stays within the bound and is evaluated normally.
-  EXPECT_EQ(X509_V_OK, CheckExcludedDirName(packed_name(4), packed_name(8)));
+  // An attribute type the constraint does not carry rules the name out, though
+  // the two RDNs share an unfoldable attribute.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "DE", 2);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_organizationName, V_ASN1_PRINTABLESTRING, "DE", 2);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_x121Address,
+                             V_ASN1_NUMERICSTRING, "123", 3,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+                             "123", 3, /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
 
-  // A dirName whose attribute count pushes the product past the bound is
-  // refused rather than walked.
-  EXPECT_EQ(X509_V_ERR_UNSPECIFIED,
-            CheckExcludedDirName(packed_name(2000), packed_name(2000)));
+  // So does a foldable value the comparison can tell apart.
+  {
+    bssl::UniquePtr<X509_NAME> subject =
+        MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kOk, kOkLen);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_UTF8STRING, kBad, kBadLen);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_x121Address,
+                             V_ASN1_NUMERICSTRING, "123", 3,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+                             "123", 3, /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+
+  // One unfoldable value cannot account for two attributes that differ, so an
+  // RDN sharing no attribute type with the constraint is ruled out however many
+  // attributes it holds.
+  {
+    bssl::UniquePtr<X509_NAME> subject =
+        MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kOk, kOkLen);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_organizationalUnitName, V_ASN1_UTF8STRING, kBad, kBadLen);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_countryName,
+                             V_ASN1_PRINTABLESTRING, "DE", 2,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+                             "123", 3, /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+
+  // Where the unfoldable values are the only difference left, the RDN must fail
+  // closed.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_commonName,
+                             V_ASN1_NUMERICSTRING, kBad, kBadLen,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_commonName, V_ASN1_UTF8STRING,
+                             kBad, kBadLen, /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_NUMERICSTRING, kBad, kBadLen);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_UTF8STRING, kBad, kBadLen);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_organizationalUnitName,
+                             V_ASN1_NUMERICSTRING, kOk, kOkLen,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_organizationalUnitName,
+                             V_ASN1_UTF8STRING, kOk, kOkLen,
+                             /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
 }
 
 // End-to-end form: a signed chain whose leaf subject carries the excluded name

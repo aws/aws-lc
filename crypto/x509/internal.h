@@ -15,16 +15,6 @@
 extern "C" {
 #endif
 
-// ASN1_MASK_CANON is the set of attribute-value types |asn1_string_canon| folds
-// to a canonical UTF8String. Values outside it keep their own tag in a name's
-// canonical encoding, so name comparison treats them as distinct from a
-// display-identical value of a folded type.
-#define ASN1_MASK_CANON                                            \
-  (B_ASN1_UTF8STRING | B_ASN1_BMPSTRING | B_ASN1_UNIVERSALSTRING | \
-   B_ASN1_PRINTABLESTRING | B_ASN1_T61STRING | B_ASN1_IA5STRING |  \
-   B_ASN1_VISIBLESTRING)
-
-
 
 // Internal structures.
 
