@@ -592,27 +592,19 @@ static enum nc_rdn_result nc_dn_compare_rdn(CBS nm_rdn, CBS base_rdn) {
     if (!have_nm && !have_base) {
       break;
     }
-    int cmp;
-    if (!have_base) {
-      cmp = -1;
-    } else if (!have_nm) {
-      cmp = 1;
-    } else {
-      cmp = nc_dn_cmp_attr(&nm, &base);
-    }
+    // An attribute the other RDN has run out of sorts as the lesser of the two.
+    int cmp = !have_nm ? 1 : (!have_base ? -1 : nc_dn_cmp_attr(&nm, &base));
     if (cmp == 0) {
       have_nm = 0;
       have_base = 0;
       continue;
     }
-    const struct nc_dn_attr *only;
+    const struct nc_dn_attr *only = cmp < 0 ? &nm : &base;
     if (cmp < 0) {
-      only = &nm;
       nm_only = nm;
       nm_only_count++;
       have_nm = 0;
     } else {
-      only = &base;
       base_only = base;
       base_only_count++;
       have_base = 0;
