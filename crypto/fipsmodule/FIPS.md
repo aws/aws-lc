@@ -61,7 +61,7 @@ The modules below have been tested by an accredited lab and have been submitted 
 * AWS-LC 5 Cryptographic Module (dynamic): [Review](https://csrc.nist.gov/Projects/Cryptographic-Module-Validation-Program/Modules-In-Process/Modules-In-Process-List)
 * AWS-LC 5 Cryptographic Module (static): [Review](https://csrc.nist.gov/Projects/Cryptographic-Module-Validation-Program/Modules-In-Process/Modules-In-Process-List)
 
-## Randomness generation design AWS-LC-FIPS v4.0
+## Randomness generation design since AWS-LC-FIPS v4.0
 
 FIPS 140-3 requires the use of Deterministic Random Bit Generators (DRBGs, also called Pseudo-Random Number Generators, PRNGs). In AWS-LC, we use CTR-DRBGs instantiated with AES-256 exclusively. The public interfaces, declared in `rand.h`, produces its output using a CTR-DRBG. The AWS-LC randomness generation implementation is the same no matter whether you build the FIPS module or not.
 
@@ -91,6 +91,8 @@ The AWS-LC randomness generation system is an implementation of a SP800-90C tree
 In addition to being seeded by the tree-DRBGs, the front-end CTR-DRBGs also always use "additional input"/"Personalization String" when being seeded. The entropy is sourced from the operating system which are not FIPS-validated.
 
 Finally, on some platforms, entropy is sourced from the CPU entropy source and added as additional input on each front-end CTR-DRBG generate call. This is sometimes referred to as "Prediction Resistance".
+
+The AWS-LC-FIPS v4.0 module and the v5 submission reseed the global tree-DRBG from Jitter Entropy when a fork is detected. On mainline, including in FIPS builds, the child instead uses operating system randomness as additional input to the global tree-DRBG's next generate call. This makes the child's state diverge without an extra Jitter Entropy reseed. The initial seed and interval-based reseeds still come from Jitter Entropy.
 
 ### Zeroization
 

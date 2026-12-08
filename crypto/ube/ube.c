@@ -96,10 +96,13 @@ static int get_fork_generation_number(uint64_t *gn) {
 // single randomization of the global unique state should be sufficient.
 struct ube_state {
   uint64_t generation_number;
+  // vm_ube_generation_number is the value of |generation_number| when a VM UBE
+  // was last detected, or 0 if none has been detected.
+  uint64_t vm_ube_generation_number;
   uint64_t cached_fork_gn;
   uint32_t cached_vm_ube_gn;
 };
-static struct ube_state ube_global_state = { 0, 0, 0 };
+static struct ube_state ube_global_state = { 0, 0, 0, 0 };
 
 // Convenience object that makes it easier to extend the number of detection
 // methods without having to modify function signatures.
@@ -127,6 +130,7 @@ static void ube_failed(void) {
 static void ube_state_initialize(void) {
 
   ube_global_state.generation_number = 0;
+  ube_global_state.vm_ube_generation_number = 0;
   int ret_fork_gn = get_fork_generation_number(
                       &(ube_global_state.cached_fork_gn));
   int ret_vm_ube_gn = get_vm_ube_generation_number(
@@ -143,6 +147,11 @@ static void ube_state_initialize(void) {
 static void ube_update_state(struct detection_gn *current_detection_gn) {
 
   ube_global_state.generation_number += 1;
+
+  // Record a VM UBE before the new generation numbers are cached below.
+  if (ube_global_state.cached_vm_ube_gn != current_detection_gn->current_vm_ube_gn) {
+    ube_global_state.vm_ube_generation_number = ube_global_state.generation_number;
+  }
 
   // Make sure we cache all new generation numbers. Otherwise, we might detect
   // a fork UBE but, in fact, both a fork and vm_ube UBE occurred. Then next
@@ -265,6 +274,15 @@ int CRYPTO_get_ube_generation_number(uint64_t *current_generation_number) {
   CRYPTO_STATIC_MUTEX_unlock_write(&ube_lock);
 
   return 1;
+}
+
+int CRYPTO_vm_ube_detected_since(uint64_t generation_number) {
+
+  CRYPTO_STATIC_MUTEX_lock_read(&ube_lock);
+  int ret = ube_global_state.vm_ube_generation_number > generation_number ? 1 : 0;
+  CRYPTO_STATIC_MUTEX_unlock_read(&ube_lock);
+
+  return ret;
 }
 
 // Synchronize writing to |allow_mocked_detection|. But only to more easily

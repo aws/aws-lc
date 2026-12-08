@@ -31,6 +31,12 @@ extern "C" {
 // entries will immediately return.
 OPENSSL_EXPORT int CRYPTO_get_ube_generation_number(uint64_t *current_generation_number);
 
+// CRYPTO_vm_ube_detected_since returns 1 if a VM UBE is among the UBEs that
+// advanced the UBE generation number past |generation_number|, and 0 otherwise.
+// It does not detect UBEs itself, so |CRYPTO_get_ube_generation_number| must be
+// called first.
+int CRYPTO_vm_ube_detected_since(uint64_t generation_number);
+
 // set_fork_ube_generation_number_FOR_TESTING sets the fork generation number to
 // the value |fork_gn|. This value will be the fork generation value used by the
 // UBE logic, overriding the generation number from the real fork detection.

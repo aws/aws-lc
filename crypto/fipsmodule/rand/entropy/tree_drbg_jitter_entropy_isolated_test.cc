@@ -204,8 +204,6 @@ TEST_F(treeDrbgJitterentropyTest, BasicReseed) {
   EXPECT_EXIT(testFunc(), ::testing::ExitedWithCode(0), "");
 }
 
-#if !defined(OPENSSL_WINDOWS)
-
 static bool veryifySeedOrReseed(const struct test_tree_drbg_t *test_tree_drbg,
   const struct test_tree_drbg_t *cached_test_tree_drbg,
   size_t expect_reseed_thread, size_t expect_reseed_global,
@@ -240,6 +238,10 @@ static bool assertSeedOrReseed(const struct entropy_source_t *entropy_source,
     expect_reseed_thread, expect_reseed_global, error_text);
 }
 
+#if !defined(OPENSSL_WINDOWS)
+
+#include <sys/mman.h>
+
 TEST_F(treeDrbgJitterentropyTest, BasicFork) {
 
   if (runtimeEmulationIsIntelSde() && addressSanitizerIsEnabled()) {
@@ -263,7 +265,7 @@ TEST_F(treeDrbgJitterentropyTest, BasicFork) {
         }
 
         TEST_IN_FORK_ASSERT_TRUE(
-          assertSeedOrReseed(&entropy_source, expect_reseed, expect_reseed, [entropy_source]() {
+          assertSeedOrReseed(&entropy_source, expect_reseed, 0, [entropy_source]() {
             uint8_t child_out[CTR_DRBG_ENTROPY_LEN];
             return tree_jitter_get_seed(&entropy_source, child_out);
           }, "child")
@@ -327,7 +329,7 @@ TEST_F(treeDrbgJitterentropyTest, BasicFork) {
           expect_reseed = 1;
         }
 
-        // Global would have been reseeded above.
+        // Global would have been randomized above.
         TEST_IN_FORK_ASSERT_TRUE(
           assertSeedOrReseed(&entropy_source, expect_reseed, 0, [entropy_source]() {
             uint8_t child_out[CTR_DRBG_ENTROPY_LEN];
@@ -378,7 +380,7 @@ TEST_F(treeDrbgJitterentropyTest, BasicFork) {
             }
 
             TEST_IN_FORK_ASSERT_TRUE(
-              assertSeedOrReseed(&entropy_source, expect_reseed, expect_reseed, [entropy_source]() {
+              assertSeedOrReseed(&entropy_source, expect_reseed, 0, [entropy_source]() {
                 uint8_t child_out[CTR_DRBG_ENTROPY_LEN];
                 return tree_jitter_get_seed(&entropy_source, child_out);
               }, "child-child")
@@ -393,7 +395,7 @@ TEST_F(treeDrbgJitterentropyTest, BasicFork) {
             }
 
             TEST_IN_FORK_ASSERT_TRUE(
-              assertSeedOrReseed(&entropy_source, expect_reseed, expect_reseed, [entropy_source]() {
+              assertSeedOrReseed(&entropy_source, expect_reseed, 0, [entropy_source]() {
                 uint8_t child_out[CTR_DRBG_ENTROPY_LEN];
                 return tree_jitter_get_seed(&entropy_source, child_out);
               }, "child-parent")
@@ -443,7 +445,7 @@ TEST_F(treeDrbgJitterentropyTest, BasicFork) {
         }
 
         TEST_IN_FORK_ASSERT_TRUE(
-          assertSeedOrReseed(&entropy_source, expect_reseed, expect_reseed, [entropy_source]() {
+          assertSeedOrReseed(&entropy_source, expect_reseed, 0, [entropy_source]() {
             uint8_t parent_out[CTR_DRBG_ENTROPY_LEN];
             return tree_jitter_get_seed(&entropy_source, parent_out);
           }, "child-parent")
@@ -456,7 +458,7 @@ TEST_F(treeDrbgJitterentropyTest, BasicFork) {
               expect_reseed_child = 1;
             }
             TEST_IN_FORK_ASSERT_TRUE(
-              assertSeedOrReseed(&entropy_source, expect_reseed_child, expect_reseed_child, [entropy_source]() {
+              assertSeedOrReseed(&entropy_source, expect_reseed_child, 0, [entropy_source]() {
                 uint8_t parent_out[CTR_DRBG_ENTROPY_LEN];
                 return tree_jitter_get_seed(&entropy_source, parent_out);
               }, "child-child")
@@ -492,9 +494,105 @@ TEST_F(treeDrbgJitterentropyTest, BasicFork) {
   };
 
   EXPECT_EXIT(testFuncForkGenerateFork(), ::testing::ExitedWithCode(0), "");
+
+#if !defined(BORINGSSL_UNSAFE_DETERMINISTIC_MODE)
+  // Two children inherit the same global tree-DRBG state, but their seeds must
+  // differ. Deterministic builds also duplicate the |CRYPTO_sysrand| state.
+  auto testFuncForkDiverges = []() {
+    struct entropy_source_t entropy_source = {0, 0};
+    TEST_IN_FORK_ASSERT_TRUE(tree_jitter_initialize(&entropy_source))
+
+    uint8_t *out = (uint8_t *) mmap(NULL, 2 * CTR_DRBG_ENTROPY_LEN,
+      PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    TEST_IN_FORK_ASSERT_TRUE((out != MAP_FAILED))
+
+    auto getSeedFromNewThreadDrbg = [](uint8_t *seed_out) {
+      struct entropy_source_t new_entropy_source = {0, 0};
+      bool ret = tree_jitter_initialize(&new_entropy_source) &&
+                 tree_jitter_get_seed(&new_entropy_source, seed_out);
+      tree_jitter_free_thread_drbg(&new_entropy_source);
+      return ret;
+    };
+
+    bool exit_code =
+      forkAndRunTest([=]() { return getSeedFromNewThreadDrbg(out); },
+        []() { return true; }) &&
+      forkAndRunTest(
+        [=]() { return getSeedFromNewThreadDrbg(out + CTR_DRBG_ENTROPY_LEN); },
+        []() { return true; });
+    TEST_IN_FORK_ASSERT_TRUE(exit_code)
+    TEST_IN_FORK_ASSERT_TRUE((memcmp(out, out + CTR_DRBG_ENTROPY_LEN, CTR_DRBG_ENTROPY_LEN) != 0))
+
+    tree_jitter_free_thread_drbg(&entropy_source);
+    exit(0);
+  };
+
+  EXPECT_EXIT(testFuncForkDiverges(), ::testing::ExitedWithCode(0), "");
+#endif  // !BORINGSSL_UNSAFE_DETERMINISTIC_MODE
 }
 
 #endif // !defined(OPENSSL_WINDOWS)
+
+// Test that the global tree-DRBG is reseeded from Jitter Entropy on a VM UBE,
+// but not on a fork UBE.
+TEST_F(treeDrbgJitterentropyTest, MockedUbe) {
+
+  if (runtimeEmulationIsIntelSde() && addressSanitizerIsEnabled()) {
+    GTEST_SKIP() << "Test not supported under Intel SDE + ASAN";
+  }
+
+  auto testFunc = [this]() {
+
+    allowMockedUbe();
+    set_fork_ube_generation_number_FOR_TESTING(1);
+    set_vm_ube_generation_number_FOR_TESTING(1);
+
+    struct entropy_source_t entropy_source = {0, 0};
+    uint64_t generation_number = 0;
+    TEST_IN_FORK_ASSERT_TRUE(tree_jitter_initialize(&entropy_source))
+
+    std::function<bool()> getSeed = [entropy_source]() {
+      uint8_t seed_out[CTR_DRBG_ENTROPY_LEN];
+      return tree_jitter_get_seed(&entropy_source, seed_out) == 1;
+    };
+
+    TEST_IN_FORK_ASSERT_TRUE(
+      assertSeedOrReseed(&entropy_source, 0, 0, getSeed, "no UBE"))
+
+    set_fork_ube_generation_number_FOR_TESTING(2);
+    TEST_IN_FORK_ASSERT_TRUE(
+      assertSeedOrReseed(&entropy_source, 1, 0, getSeed, "fork UBE"))
+
+    set_vm_ube_generation_number_FOR_TESTING(2);
+    TEST_IN_FORK_ASSERT_TRUE(
+      assertSeedOrReseed(&entropy_source, 1, 1, getSeed, "VM UBE"))
+
+    TEST_IN_FORK_ASSERT_TRUE(
+      assertSeedOrReseed(&entropy_source, 0, 0, getSeed, "VM UBE absorbed"))
+
+    set_fork_ube_generation_number_FOR_TESTING(3);
+    TEST_IN_FORK_ASSERT_TRUE(
+      assertSeedOrReseed(&entropy_source, 1, 0, getSeed, "fork UBE after VM UBE"))
+
+    set_fork_ube_generation_number_FOR_TESTING(4);
+    set_vm_ube_generation_number_FOR_TESTING(3);
+    TEST_IN_FORK_ASSERT_TRUE(
+      assertSeedOrReseed(&entropy_source, 1, 1, getSeed, "fork and VM UBE"))
+
+    // The fork UBE is detected separately, and must not mask the VM UBE.
+    set_vm_ube_generation_number_FOR_TESTING(4);
+    TEST_IN_FORK_ASSERT_TRUE(CRYPTO_get_ube_generation_number(&generation_number))
+    set_fork_ube_generation_number_FOR_TESTING(5);
+    TEST_IN_FORK_ASSERT_TRUE(CRYPTO_get_ube_generation_number(&generation_number))
+    TEST_IN_FORK_ASSERT_TRUE(
+      assertSeedOrReseed(&entropy_source, 1, 1, getSeed, "VM UBE then fork UBE"))
+
+    tree_jitter_free_thread_drbg(&entropy_source);
+    exit(0);
+  };
+
+  EXPECT_EXIT(testFunc(), ::testing::ExitedWithCode(0), "");
+}
 
 TEST_F(treeDrbgJitterentropyTest, TreeDRBGThreadReseedInterval) {
 
