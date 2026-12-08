@@ -252,7 +252,11 @@ static int openssl_console_echo_disable(void) {
     if (is_a_tty) {
         tty_new = tty_orig;
         tty_new &= ~ENABLE_ECHO_INPUT;
-        SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), tty_new);
+        if (!SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), tty_new)) {
+            OPENSSL_PUT_SYSTEM_ERROR();
+            OPENSSL_PUT_ERROR(PEM, ERR_R_INTERNAL_ERROR);
+            return 0;
+        }
     }
 #endif
 
@@ -269,7 +273,11 @@ static int openssl_console_echo_enable(void) {
 #else
     if (is_a_tty) {
         tty_new = tty_orig;
-        SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), tty_new);
+        if (!SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), tty_new)) {
+            OPENSSL_PUT_SYSTEM_ERROR();
+            OPENSSL_PUT_ERROR(PEM, ERR_R_INTERNAL_ERROR);
+            return 0;
+        }
     }
 #endif
     return 1;
@@ -308,6 +316,7 @@ int openssl_console_read(char *buf, int minsize, int maxsize, int echo) {
     phase = 1;
 
     if (!echo && !openssl_console_echo_disable()) {
+        ok = -1;
         goto error;
     }
     phase = 2;
