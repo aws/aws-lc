@@ -1160,13 +1160,10 @@ if((GCC OR CLANG) AND NOT MSVC AND NOT FIPS)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffunction-sections -fdata-sections")
 endif()
 
-# FIPS_SHARED's linker script does not collect per-symbol sections, which causes
-# `ld -r` to fail. Disable GNU-style section flags even when inherited from a
-# toolchain or CFLAGS (e.g. Android CMake files, or a future MinGW default).
-# On ELF, gcc_fips_shared.lds gathers known split sections into .text and
-# /DISCARD/s anything unexpected, but Android and MinGW lack that safety net
-# (Android's NDK toolchain injects these flags externally; MinGW/PE has no
-# linker script support).
+# Disable per-symbol sections even when the toolchain enables them (e.g. the
+# Android NDK). The ELF FIPS linker script does not collect arbitrary .text.*
+# sections, and the MinGW partial link uses marker objects rather than the ELF
+# script to bracket the module's code and read-only data.
 if(FIPS_SHARED AND (GCC OR CLANG) AND NOT MSVC)
   set(CMAKE_C_FLAGS
       "${CMAKE_C_FLAGS} -fno-function-sections -fno-data-sections")

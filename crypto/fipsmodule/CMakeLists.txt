@@ -770,10 +770,9 @@ elseif(FIPS_SHARED)
       WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     )
   elseif(MINGW)
-    # The PE linker does not support linker scripts. Use the same start/end
-    # marker object approach as macOS by compiling the marker file twice
-    # (start and end), then partial-link the three pieces in order so
-    # BORINGSSL_bcm_text_start/end bracket all BCM code.
+    # Unlike the ELF build, the MinGW build uses marker objects. Partial-link
+    # the start marker, BCM, and the end marker in that order to bracket the
+    # module's code and read-only data.
     set(BCM_NAME bcm.o)
 
     # MinGW GCC's default (medium) code model reaches external symbols through

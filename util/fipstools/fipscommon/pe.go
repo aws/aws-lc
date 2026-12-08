@@ -185,103 +185,63 @@ func FindMingwModule(objectBytes []byte) (*MingwModule, error) {
 		return nil, errors.New("failed to parse object: " + err.Error())
 	}
 
-	// Find the .text and .rdata sections. Windows uses .rdata for read-only
-	// data. A linked image has one section of each name, so reject anything
-	// else rather than guess which one holds the module.
-	var textSection, rodataSection *pe.Section
-	var textSectionIndex, rodataSectionIndex int
-	for i, section := range object.Sections {
-		switch section.Name {
-		case ".text":
-			if textSection != nil {
-				return nil, errors.New("found more than one .text section in object")
-			}
-			textSection = section
-			// COFF section numbers are 1-based.
-			textSectionIndex = i + 1
-		case ".rdata":
-			if rodataSection != nil {
-				return nil, errors.New("found more than one .rdata section in object")
-			}
-			rodataSection = section
-			rodataSectionIndex = i + 1
-		}
-	}
-
-	if textSection == nil {
-		return nil, errors.New("failed to find .text section in object")
-	}
-
 	if object.Symbols == nil {
 		return nil, errors.New("no symbol table found in object")
 	}
 
-	var textStart, textEnd, rodataStart, rodataEnd *uint64
-	for _, symbol := range object.Symbols {
-		// Only consider symbols defined in .text or, if present, .rdata. COFF
-		// section numbers are 1-based; undefined symbols carry section number 0,
-		// which must not be mistaken for a real section when .rdata is absent.
-		sn := int(symbol.SectionNumber)
-		if sn != textSectionIndex && (rodataSection == nil || sn != rodataSectionIndex) {
-			continue
-		}
-
-		// In COFF, symbol.Value is the offset from the start of the section,
-		// not an RVA.
-		offset := uint64(symbol.Value)
-
-		switch symbol.Name {
-		case "BORINGSSL_bcm_text_start":
-			if textStart != nil {
-				return nil, errors.New("duplicate start symbol found")
-			}
-			textStart = &offset
-		case "BORINGSSL_bcm_text_end":
-			if textEnd != nil {
-				return nil, errors.New("duplicate end symbol found")
-			}
-			textEnd = &offset
-		case "BORINGSSL_bcm_rodata_start":
-			if rodataStart != nil {
-				return nil, errors.New("duplicate rodata start symbol found")
-			}
-			rodataStart = &offset
-		case "BORINGSSL_bcm_rodata_end":
-			if rodataEnd != nil {
-				return nil, errors.New("duplicate rodata end symbol found")
-			}
-			rodataEnd = &offset
-		}
-	}
-
-	if textStart == nil || textEnd == nil {
-		return nil, errors.New("could not find .text module boundaries in object")
-	}
-
-	if (rodataStart == nil) != (rodataSection == nil) {
-		return nil, errors.New("rodata start marker inconsistent with .rdata section presence")
-	}
-
-	if (rodataStart != nil) != (rodataEnd != nil) {
-		return nil, errors.New("rodata marker presence inconsistent")
-	}
-
-	module := &MingwModule{File: object}
-
-	text, err := newPERegion(textSection, *textStart, *textEnd, uint64(len(objectBytes)))
+	fileSize := uint64(len(objectBytes))
+	text, err := findMingwRegion(object, ".text", "BORINGSSL_bcm_text", fileSize)
 	if err != nil {
 		return nil, err
 	}
-	module.Text = *text
+	if text == nil {
+		return nil, errors.New("failed to find .text section in object")
+	}
+	rodata, err := findMingwRegion(object, ".rdata", "BORINGSSL_bcm_rodata", fileSize)
+	if err != nil {
+		return nil, err
+	}
+	return &MingwModule{File: object, Text: *text, ROData: rodata}, nil
+}
 
-	if rodataStart != nil {
-		module.ROData, err = newPERegion(rodataSection, *rodataStart, *rodataEnd, uint64(len(objectBytes)))
-		if err != nil {
-			return nil, err
+// findMingwRegion returns nil if the section and its marker definitions are absent.
+func findMingwRegion(object *pe.File, sectionName, markerPrefix string, fileSize uint64) (*PERegion, error) {
+	var section *pe.Section
+	var sectionNumber int
+	for i, s := range object.Sections {
+		if s.Name != sectionName {
+			continue
 		}
+		if section != nil {
+			return nil, fmt.Errorf("found more than one %s section in object", sectionName)
+		}
+		section, sectionNumber = s, i+1 // COFF section numbers are 1-based.
 	}
 
-	return module, nil
+	startName, endName := markerPrefix+"_start", markerPrefix+"_end"
+	offsets := make(map[string]uint32)
+	for _, symbol := range object.Symbols {
+		if symbol.SectionNumber == 0 || (symbol.Name != startName && symbol.Name != endName) {
+			continue // Ignore undefined references and unrelated symbols.
+		}
+		// A COFF symbol's value is relative to its defining section, not an RVA.
+		if int(symbol.SectionNumber) != sectionNumber {
+			return nil, fmt.Errorf("marker %q must be defined in %s, got COFF section %d", symbol.Name, sectionName, symbol.SectionNumber)
+		}
+		if _, ok := offsets[symbol.Name]; ok {
+			return nil, fmt.Errorf("duplicate marker %q", symbol.Name)
+		}
+		offsets[symbol.Name] = symbol.Value
+	}
+	if section == nil {
+		return nil, nil
+	}
+	start, hasStart := offsets[startName]
+	end, hasEnd := offsets[endName]
+	if !hasStart || !hasEnd {
+		return nil, fmt.Errorf("could not find %s module boundaries in object", sectionName)
+	}
+	return newPERegion(section, uint64(start), uint64(end), fileSize)
 }
 
 // newPERegion returns the region of |section| between the section-relative
