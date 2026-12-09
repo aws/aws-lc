@@ -1581,7 +1581,16 @@ sub process_line {
 	    if ($gas) {
 		$insn = $opcode->out($#args>=1?$args[$#args]->size():$sz);
 		@args = map($_->out($sz),@args);
-		printf "\t%s\t%s",$insn,join(",",@args);
+   if ($elf && $insn eq "leaq" && $#args==1 &&
+       $args[0] eq "OPENSSL_ia32cap_P(%rip)") {
+       # The static FIPS module may not reference data outside of
+       # itself with link-dependent relocations. The macro, defined
+       # in asm_base.h, moves the reference out of the module when
+       # building it and is a plain leaq otherwise.
+       printf "\tAWSLC_LEAQ_OPENSSL_IA32CAP_P\t%s",$args[1];
+   } else {
+       printf "\t%s\t%s",$insn,join(",",@args);
+   }
 	    } else {
 		$insn = $opcode->out();
 		foreach (@args) {

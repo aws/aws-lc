@@ -57,6 +57,36 @@
 #define _CET_ENDBR .byte 0xf3,0x0f,0x1e,0xfa
 #endif
 
+#if defined(OPENSSL_X86_64) && defined(__ELF__)
+// AWSLC_LEAQ_OPENSSL_IA32CAP_P loads the address of |OPENSSL_ia32cap_P| into
+// |reg|. It is emitted by x86_64-xlate.pl in place of
+// `leaq OPENSSL_ia32cap_P(%rip), reg`.
+//
+// |OPENSSL_ia32cap_P| is mutable and lives outside of the FIPS module, so a
+// direct reference from the module's hashed code would be a link-dependent
+// relocation. When building the static FIPS module
+// (|AWSLC_FIPS_STATIC_MODULE|), the reference is moved to a stub in the
+// unhashed .text.awslc_bcm_support section: the module jumps to the stub and
+// the stub jumps back. Both jumps are PC-relative within the module's single
+// output .text section and so are link-independent. No registers, flags or
+// stack are touched besides |reg|.
+#if defined(AWSLC_FIPS_STATIC_MODULE)
+.macro AWSLC_LEAQ_OPENSSL_IA32CAP_P reg
+ jmp .Lawslc_ia32cap_stub_\@
+.Lawslc_ia32cap_return_\@:
+.pushsection .text.awslc_bcm_support, "ax", @progbits
+.Lawslc_ia32cap_stub_\@:
+ leaq  OPENSSL_ia32cap_P(%rip), \reg
+ jmp .Lawslc_ia32cap_return_\@
+.popsection
+.endm
+#else
+.macro AWSLC_LEAQ_OPENSSL_IA32CAP_P reg
+ leaq  OPENSSL_ia32cap_P(%rip), \reg
+.endm
+#endif
+#endif
+
 #if defined(OPENSSL_ARM) || defined(OPENSSL_AARCH64)
 
 #if defined(__aarch64__) && !defined(__ARM_ARCH)

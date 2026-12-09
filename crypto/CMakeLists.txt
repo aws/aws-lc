@@ -5,7 +5,7 @@ include(CMakeParseArguments)
 function(msbuild_aarch64_asm)
   set(options "")
   set(oneValueArgs TARGET OUTPUT_OBJECTS)
-  set(multiValueArgs ASM_FILES)
+  set(multiValueArgs ASM_FILES DEFINES)
 
   cmake_parse_arguments(MSBUILD_AARCH64_ASM "${options}" "${oneValueArgs}" "${multiValueArgs}" ${ARGV})
 
@@ -14,6 +14,10 @@ function(msbuild_aarch64_asm)
 
   # Initialize list to store assembled object files
   set(ASSEMBLED_OBJECTS "")
+  set(ASM_DEFINES "")
+  foreach(DEFINE ${MSBUILD_AARCH64_ASM_DEFINES})
+    list(APPEND ASM_DEFINES "/D${DEFINE}")
+  endforeach()
 
   foreach(ASM_FILE ${MSBUILD_AARCH64_ASM_ASM_FILES})
     # Get the filename without extension
@@ -25,6 +29,7 @@ function(msbuild_aarch64_asm)
       COMMAND "${CMAKE_ASM_COMPILER}"
               --target=arm64-pc-windows-msvc
               /c
+              ${ASM_DEFINES}
               /I "${AWSLC_BINARY_DIR}/symbol_prefix_include"
               /I "${AWSLC_SOURCE_DIR}/include"
               /I "${AWSLC_SOURCE_DIR}/third_party/s2n-bignum/s2n-bignum-imported/include"
@@ -215,9 +220,101 @@ else()
   endif()
 
 endif()
+
+# Rust in a FIPS build has to be FIPS module code, or Rust being found would
+# break the build's validation. bcm-rust.o is a FIPS module of its own in
+# static FIPS builds, which build it as they build bcm.o, and in shared ones,
+# which hash it after the final link on any CPU (rust/fipsmodule/src/fips.rs).
+# FIPS builds with ASan or MSan that find Rust fail configure, with AUTO too.
+set(RUST_FIPS_MODULE OFF)
+if(ENABLE_RUST AND FIPS)
+  if(FIPS_STATIC OR FIPS_SHARED)
+    set(RUST_FIPS_MODULE ON)
+  else()
+    set(rust_fips_gap "FIPS builds with ASan or MSan have no integrity check, and bcm-rust.o has no such mode")
+    message(FATAL_ERROR "ENABLE_RUST: this FIPS build can't use Rust: ${rust_fips_gap}. "
+                        "Rust in a FIPS build has to be FIPS module code. "
+                        "Configure with -DENABLE_RUST=OFF to build C only.")
+  endif()
+endif()
+
+# Rust calls the assembly C builds (rust/fipsmodule/src/lib.rs). C builds it
+# unless OPENSSL_NO_ASM made ARCH generic, or target.h turns it off: under
+# MSan, and for 32-bit Arm on Apple. fipsmodule builds bcm-rust.o's copy.
+set(RUST_ASM OFF)
+if(ENABLE_RUST AND NOT ARCH STREQUAL "generic" AND NOT MSAN AND
+   NOT (APPLE AND ARCH STREQUAL "arm"))
+  set(RUST_ASM ON)
+endif()
+
+# The crate's cfgs and exports, and the functions of its own copy of the
+# SHA-256 assembly, which fipsmodule renames with a _bcm_rust suffix. fipsmodule
+# needs them too: static FIPS builds build bcm-rust.o there, with bcm.o.
+set(RUST_CFGS "")
+set(RUST_EXPORTS "")
+set(RUST_ASM_FUNCTIONS "")
+if(ENABLE_RUST)
+  set(RUST_ASM_FUNCTIONS sha256_block_data_order_hw sha256_block_data_order_avx
+      sha256_block_data_order_ssse3 sha256_block_data_order_neon sha256_block_data_order_nohw)
+  if(RUST_ASM)
+    list(APPEND RUST_CFGS awslc_asm)
+  endif()
+  if(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+    list(APPEND RUST_CFGS awslc_no_avx)
+  endif()
+  # The exports are the Rust functions internal.h declares, one per line that
+  # starts with the return type.
+  set(rust_header "${CMAKE_CURRENT_SOURCE_DIR}/rust/fipsmodule/internal.h")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${rust_header}")
+  file(STRINGS "${rust_header}" rust_decls REGEX "^[a-z].*[ *]bcm_rust_[a-z0-9_]+\\(")
+  foreach(decl IN LISTS rust_decls)
+    string(REGEX MATCH "bcm_rust_[a-z0-9_]+\\(" name "${decl}")
+    string(REPLACE "(" "" name "${name}")
+    list(APPEND RUST_EXPORTS ${name})
+  endforeach()
+endif()
+
 add_subdirectory(fipsmodule)
 
-if(FIPS_DELOCATE OR FIPS_SHARED)
+if(ENABLE_RUST)
+  # One relocatable object holding all library Rust code, entered into
+  # build_libcrypto() like bcm.o, and where there's no partial link, the
+  # crate's copy of its assembly (cmake/cargo.cmake). Only the listed C-ABI
+  # entry points are global, and libcrypto doesn't export them.
+  if(RUST_FIPS_MODULE AND FIPS_STATIC)
+    # fipsmodule builds bcm-rust.o as a static FIPS module, with bcm.o.
+    set(RUST_OBJECTS "${CMAKE_CURRENT_BINARY_DIR}/fipsmodule/bcm-rust.o")
+    set_source_files_properties("${RUST_OBJECTS}" PROPERTIES EXTERNAL_OBJECT true GENERATED true)
+  else()
+    set(rust_object_args "")
+    if(TARGET bcm_rust_asm)
+      list(APPEND rust_object_args ASM bcm_rust_asm)
+    endif()
+    if(RUST_FIPS_MODULE)
+      # Shared FIPS builds hash bcm-rust.o in libcrypto, as for bcm.o.
+      list(APPEND rust_object_args FIPS_MODULE)
+      if(RUST_COFF)
+        # Run on the build host, which finds programs only by their .exe on
+        # Windows.
+        set(coff_sections coff_sections)
+        if(CMAKE_HOST_WIN32)
+          set(coff_sections coff_sections.exe)
+        endif()
+        go_executable(${coff_sections} github.com/aws/aws-lc/util/fipstools/coff_sections)
+        list(APPEND rust_object_args COFF_SECTIONS "${CMAKE_CURRENT_BINARY_DIR}/${coff_sections}")
+      endif()
+    endif()
+    cargo_add_rust_object(
+      OUTPUT "${CMAKE_CURRENT_BINARY_DIR}${RUST_CONFIG_DIR}/bcm-rust${CMAKE_C_OUTPUT_EXTENSION}"
+      MANIFEST_PATH "${AWSLC_SOURCE_DIR}/crypto/rust/fipsmodule/Cargo.toml"
+      CFGS ${RUST_CFGS}
+      EXPORTS ${RUST_EXPORTS}
+      OBJECTS_VAR RUST_OBJECTS
+      ${rust_object_args})
+  endif()
+endif()
+
+if(FIPS_STATIC OR FIPS_SHARED)
   SET_SOURCE_FILES_PROPERTIES(fipsmodule/${BCM_NAME} PROPERTIES EXTERNAL_OBJECT true)
   SET_SOURCE_FILES_PROPERTIES(fipsmodule/${BCM_NAME} PROPERTIES GENERATED true)
 
@@ -581,6 +678,11 @@ add_library(
 target_compile_definitions(crypto_objects PRIVATE BORINGSSL_IMPLEMENTATION)
 target_add_awslc_include_paths(TARGET crypto_objects SCOPE PRIVATE)
 
+if(ENABLE_RUST)
+  # The public SHA-224 and SHA-256 functions, as calls into Rust.
+  target_sources(crypto_objects PRIVATE rust/sha256.c)
+endif()
+
 function(build_libcrypto)
   set(options SET_OUTPUT_NAME)
   set(oneValueArgs NAME)
@@ -610,7 +712,7 @@ function(build_libcrypto)
     target_sources(${arg_NAME} PRIVATE $<TARGET_OBJECTS:jitterentropy>)
   endif()
 
-  if(FIPS_DELOCATE OR FIPS_SHARED)
+  if(FIPS_STATIC OR FIPS_SHARED)
     add_dependencies(${arg_NAME} bcm_o_target)
   endif()
   if(WIN32)
@@ -628,6 +730,10 @@ function(build_libcrypto)
     target_link_libraries(${arg_NAME} PUBLIC Threads::Threads)
   endif()
   target_add_awslc_include_paths(TARGET ${arg_NAME} SCOPE PUBLIC)
+
+  if(ENABLE_RUST)
+    target_sources(${arg_NAME} PRIVATE ${RUST_OBJECTS})
+  endif()
 
   if(arg_SET_OUTPUT_NAME)
     set_target_properties(${arg_NAME} PROPERTIES OUTPUT_NAME "${CRYPTO_LIB_NAME}")
@@ -672,6 +778,18 @@ if(FIPS_SHARED)
       -map ${CRYPTO_MAP_FILE} -windows
       WORKING_DIRECTORY ${AWSLC_SOURCE_DIR}
     )
+    if(RUST_FIPS_MODULE)
+      # bcm-rust.o's module region, with a hash of its own
+      # (rust/fipsmodule/src/fips.rs).
+      add_custom_command(
+        TARGET crypto POST_BUILD
+        COMMAND ${GO_EXECUTABLE} run
+        ${AWSLC_SOURCE_DIR}/util/fipstools/inject_hash/inject_hash.go
+        -rust -o $<TARGET_FILE:crypto> -in-object $<TARGET_FILE:crypto>
+        -map ${CRYPTO_MAP_FILE} -windows
+        WORKING_DIRECTORY ${AWSLC_SOURCE_DIR}
+      )
+    endif()
   else()
     # On Apple and Linux platforms inject_hash.go can parse libcrypto and inject
     # the hash directly into the final library.
@@ -687,6 +805,17 @@ if(FIPS_SHARED)
       -o $<TARGET_FILE:crypto> -in-object $<TARGET_FILE:crypto> ${INJECT_HASH_APPLE_FLAG}
       WORKING_DIRECTORY ${AWSLC_SOURCE_DIR}
     )
+    if(RUST_FIPS_MODULE)
+      # bcm-rust.o's module region, with a hash of its own
+      # (rust/fipsmodule/src/fips.rs).
+      add_custom_command(
+        TARGET crypto POST_BUILD
+        COMMAND ${GO_EXECUTABLE} run
+        ${AWSLC_SOURCE_DIR}/util/fipstools/inject_hash/inject_hash.go
+        -rust -o $<TARGET_FILE:crypto> -in-object $<TARGET_FILE:crypto> ${INJECT_HASH_APPLE_FLAG}
+        WORKING_DIRECTORY ${AWSLC_SOURCE_DIR}
+      )
+    endif()
 
     # On macOS 11 and higher on Apple Silicon, codesigning is mandatory for
     # binaries to run. This applies to both executables and dylibs. An ad-hoc

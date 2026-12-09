@@ -37,6 +37,8 @@ option(ENABLE_PRE_SONAME_BUILD "Build AWS-LC without SONAME configuration for sh
 option(ENABLE_SOURCE_MODIFICATION "Allow the build to update files in the source directory. This is typically done to update versioning." ON)
 option(DISABLE_CPU_JITTER_ENTROPY "Disable usage of CPU Jitter Entropy as an entropy source. This option cannot be used with the FIPS build. With this configuration, randomness generation might not use two independent entropy sources." OFF)
 option(GENERATE_RUST_BINDINGS "Generate Rust bindings using bindgen-cli" OFF)
+# A string, not option(), because option() turns AUTO into OFF.
+set(ENABLE_RUST AUTO CACHE STRING "Build the Rust components under crypto/rust into libcrypto: ON, OFF or AUTO (experimental; requires cargo)")
 option(ENABLE_DIST_PKG "Enables a set of packaging that take highest precedence to any other packaging configuration i.e. ENABLE_PRE_SONAME_BUILD" OFF)
 option(ENABLE_DIST_PKG_OPENSSL_SHIM "Controls whether the OpenSSL shim components are installed when ENABLE_DIST_PKG is enabled" OFF)
 option(BUILD_AWSLC_PROVIDER "Build the OpenSSL provider backed by AWS-LC. Requires OpenSSL 3.5+ headers; set OPENSSL_ROOT_DIR if they are not in system paths" OFF)
@@ -331,6 +333,12 @@ if(GENERATE_RUST_BINDINGS)
     message(STATUS "rustfmt not found; generated Rust bindings will not be formatted. "
                    "Install it with: rustup component add rustfmt")
   endif()
+endif()
+
+# cargo.cmake checks the Rust prerequisites. With ENABLE_RUST=AUTO, a check
+# that fails turns ENABLE_RUST off instead of failing configure.
+if(ENABLE_RUST)
+  include(cmake/cargo.cmake)
 endif()
 
 if(DISABLE_CPU_JITTER_ENTROPY)
@@ -1148,7 +1156,7 @@ if(FIPS)
     if(BUILD_SHARED_LIBS)
       set(FIPS_SHARED "1")
     else()
-      set(FIPS_DELOCATE "1")
+      set(FIPS_STATIC "1")
     endif()
   endif()
 
@@ -1585,11 +1593,6 @@ if(BUILD_TESTING)
       list(REMOVE_ITEM GO_FIPS_TESTS "")
       set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
         util/go_fips_tests.txt)
-
-      if(WIN32)
-        # Delocator doesn't support Windows. So, this test would fail.
-        string(REGEX REPLACE "./util/fipstools/delocate" "" GO_FIPS_TESTS "${GO_FIPS_TESTS}")
-      endif()
 
       # We want to run the SHA tests iteratively because they contain Large Data Tests, which make
       # us hash anywhere from 1-8 gigabytes of memory, so running multiple at the same time cause a

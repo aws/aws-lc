@@ -5,6 +5,7 @@
 #include <openssl/rand.h>
 
 #include <assert.h>
+#include <stdio.h>
 
 #include "fipsmodule/cpucap/internal.h"
 #include "internal.h"
@@ -152,3 +153,5 @@ int OPENSSL_init_crypto(uint64_t opts, const OPENSSL_INIT_SETTINGS *settings) {
 void OPENSSL_init(void) {}
 
 void OPENSSL_cleanup(void) {}
+
+FILE *AWSLC_get_stderr(void) { return stderr; }

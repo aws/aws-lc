@@ -325,7 +325,7 @@ int EVP_PKEY_pqdsa_set_params(EVP_PKEY *pkey, int nid) {
   }
 
   key->pqdsa = pqdsa;
-  evp_pkey_set0(pkey, &pqdsa_asn1_meth, key);
+  evp_pkey_set0(pkey, AWSLC_pqdsa_asn1_meth(), key);
 
   return 1;
 }
