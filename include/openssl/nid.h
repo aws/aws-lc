@@ -4363,6 +4363,10 @@ extern "C" {
 #define NID_SecP256r1MLKEM768 992
 #define OBJ_SecP256r1MLKEM768 1L, 3L, 9999L, 99L, 55L
 
+#define SN_SecP384r1MLKEM1024 "SecP384r1MLKEM1024"
+#define NID_SecP384r1MLKEM1024 998
+#define OBJ_SecP384r1MLKEM1024 1L, 3L, 6L, 1L, 4L, 1L, 42235L, 6L
+
 #if defined(__cplusplus)
 } /* extern C */
 #endif

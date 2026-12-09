@@ -2758,6 +2758,7 @@ OPENSSL_EXPORT int SSL_set1_groups_list(SSL *ssl, const char *groups);
 // https://datatracker.ietf.org/doc/html/draft-kwiatkowski-tls-ecdhe-mlkem.html
 #define SSL_GROUP_SECP256R1_MLKEM768 0x11EB
 #define SSL_GROUP_X25519_MLKEM768    0x11EC
+#define SSL_GROUP_SECP384R1_MLKEM1024 0x11ED
 
 // PQ and hybrid group IDs are not yet standardized. Current IDs are driven by
 // community consensus and are defined at
