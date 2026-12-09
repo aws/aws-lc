@@ -8,6 +8,8 @@ source tests/ci/common_posix_setup.sh
 
 set -exuo pipefail
 
+source "${SRC_ROOT}/tests/ci/integration/python_signals.sh"
+
 # Set up environment.
 
 # Default env parameters to "off"
@@ -80,7 +82,7 @@ function python_run_tests() {
         test_urllib2_localnet \
         test_xmlrpc \
     "
-    make -j ${NUM_CPU_THREADS} test TESTOPTS="${TEST_OPTS}"
+    run_with_default_sigint make -j "${NUM_CPU_THREADS}" test TESTOPTS="${TEST_OPTS}"
     popd
 }
 
@@ -147,8 +149,8 @@ function python_run_3rd_party_tests() {
     python -m pip install 'pyopenssl' \
         || python -c 'import sys; assert sys.version_info.minor >= 3.14'
     echo running minor integration test of those dependencies...
-    for test in ${PYTHON_INTEG_TEST_FOLDER}/*.py; do
-        python ${test}
+    for test in "${PYTHON_INTEG_TEST_FOLDER}"/*.py; do
+        run_with_default_sigint python "${test}"
     done
     deactivate # function defined by .venv/bin/activate
     rm -rf ${venv}
