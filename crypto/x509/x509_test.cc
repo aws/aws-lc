@@ -3292,6 +3292,27 @@ TEST(X509Test, NameConstraintsExcludedUnfoldableMultiValuedRdn) {
               CheckExcludedDirName(std::move(subject), std::move(base)));
   }
 
+  // An RDN holding more attributes than the constraint's cannot match it. The
+  // comparison stops once the count passes what the constraint could pair off,
+  // so a name packed with attributes costs no more against one subtree than the
+  // canonical comparison does.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_NUMERICSTRING, kBad, kBadLen);
+    ASSERT_TRUE(subject);
+    for (int i = 0; i < 16; i++) {
+      const char value[] = {'y', static_cast<char>('a' + i)};
+      ASSERT_TRUE(AddAttribute(subject.get(), NID_organizationalUnitName,
+                               V_ASN1_UTF8STRING, value, sizeof(value),
+                               /*new_rdn=*/false));
+    }
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(
+                  std::move(subject),
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kBad, kBadLen)));
+  }
+
   // Where the unfoldable values are the only difference left, the RDN must fail
   // closed.
   {

@@ -561,6 +561,13 @@ static enum nc_rdn_result nc_dn_compare_rdn(CBS nm_rdn, CBS base_rdn) {
     return nc_rdn_equal;
   }
 
+  // The constraint's RDN bounds how much of the name's RDN the merge below has
+  // to read, so that a name packed with attributes costs no more against one
+  // subtree than the comparison this guards. An attribute takes at least two
+  // bytes to encode, so the constraint cannot pair off against more attributes
+  // than half its length.
+  size_t base_attrs_bound = CBS_len(&base_rdn) / 2;
+
   // Merge the two RDNs. DER orders the members of a SET OF, so attributes that
   // encode alike meet and the rest fall out as attributes only one RDN holds.
   // The order is checked as the merge runs, because mispairing an attribute
@@ -604,6 +611,11 @@ static enum nc_rdn_result nc_dn_compare_rdn(CBS nm_rdn, CBS base_rdn) {
       nm_only = nm;
       nm_only_count++;
       have_nm = 0;
+      if (nm_only_count > base_attrs_bound) {
+        // The name's RDN holds more attributes than the constraint's, so no
+        // pairing of their values can encode equal.
+        return nc_rdn_differs;
+      }
     } else {
       base_only = base;
       base_only_count++;
