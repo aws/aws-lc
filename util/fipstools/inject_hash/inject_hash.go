@@ -357,12 +357,8 @@ func doMingw(objectBytes []byte) ([]byte, []byte, error) {
 	}
 
 	moduleText := module.Text.Bytes(objectBytes)
-	regions := []*fipscommon.PERegion{&module.Text}
-	var moduleROData []byte
-	if module.ROData != nil {
-		moduleROData = module.ROData.Bytes(objectBytes)
-		regions = append(regions, module.ROData)
-	}
+	moduleROData := module.ROData.Bytes(objectBytes)
+	regions := []*fipscommon.PERegion{&module.Text, &module.ROData}
 
 	// The runtime integrity check hashes the module as mapped in memory, so,
 	// as on every other FIPS target, nothing may rewrite a hashed byte when the

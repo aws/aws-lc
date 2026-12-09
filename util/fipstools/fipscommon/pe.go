@@ -167,9 +167,8 @@ type MingwModule struct {
 	// BORINGSSL_bcm_text_end markers.
 	Text PERegion
 	// ROData is the read-only data between the BORINGSSL_bcm_rodata_start and
-	// BORINGSSL_bcm_rodata_end markers. It is nil if the image has no .rdata
-	// section.
-	ROData *PERegion
+	// BORINGSSL_bcm_rodata_end markers.
+	ROData PERegion
 }
 
 // FindMingwModule locates the FIPS module in a MinGW-built PE image. MinGW
@@ -194,17 +193,17 @@ func FindMingwModule(objectBytes []byte) (*MingwModule, error) {
 	if err != nil {
 		return nil, err
 	}
-	if text == nil {
-		return nil, errors.New("failed to find .text section in object")
-	}
+	// Windows uses .rdata for read-only data. The runtime integrity check of a
+	// shared build always hashes it, so it is required just as .text is.
 	rodata, err := findMingwRegion(object, ".rdata", "BORINGSSL_bcm_rodata", fileSize)
 	if err != nil {
 		return nil, err
 	}
-	return &MingwModule{File: object, Text: *text, ROData: rodata}, nil
+	return &MingwModule{File: object, Text: *text, ROData: *rodata}, nil
 }
 
-// findMingwRegion returns nil if the section and its marker definitions are absent.
+// findMingwRegion returns the part of the section named |sectionName| that lies
+// between the |markerPrefix|_start and |markerPrefix|_end symbols.
 func findMingwRegion(object *pe.File, sectionName, markerPrefix string, fileSize uint64) (*PERegion, error) {
 	var section *pe.Section
 	var sectionNumber int
@@ -216,6 +215,9 @@ func findMingwRegion(object *pe.File, sectionName, markerPrefix string, fileSize
 			return nil, fmt.Errorf("found more than one %s section in object", sectionName)
 		}
 		section, sectionNumber = s, i+1 // COFF section numbers are 1-based.
+	}
+	if section == nil {
+		return nil, fmt.Errorf("failed to find %s section in object", sectionName)
 	}
 
 	startName, endName := markerPrefix+"_start", markerPrefix+"_end"
@@ -232,9 +234,6 @@ func findMingwRegion(object *pe.File, sectionName, markerPrefix string, fileSize
 			return nil, fmt.Errorf("duplicate marker %q", symbol.Name)
 		}
 		offsets[symbol.Name] = symbol.Value
-	}
-	if section == nil {
-		return nil, nil
 	}
 	start, hasStart := offsets[startName]
 	end, hasEnd := offsets[endName]

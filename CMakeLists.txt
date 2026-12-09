@@ -1162,8 +1162,9 @@ endif()
 
 # Disable per-symbol sections even when the toolchain enables them (e.g. the
 # Android NDK). The ELF FIPS linker script does not collect arbitrary .text.*
-# sections, and the MinGW partial link uses marker objects rather than the ELF
-# script to bracket the module's code and read-only data.
+# sections. On MinGW, per-symbol sections are named .text$*/.rdata$*, and the
+# final link sorts those after every plain .text/.rdata, which would put them
+# outside the region that the marker objects bracket.
 if(FIPS_SHARED AND (GCC OR CLANG) AND NOT MSVC)
   set(CMAKE_C_FLAGS
       "${CMAKE_C_FLAGS} -fno-function-sections -fno-data-sections")

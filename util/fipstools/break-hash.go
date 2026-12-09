@@ -153,10 +153,7 @@ func doMingw(objectBytes []byte, rodata bool) (int, []byte, error) {
 
 	region := &module.Text
 	if rodata {
-		if module.ROData == nil {
-			return 0, nil, errors.New("could not find module read-only data in object")
-		}
-		region = module.ROData
+		region = &module.ROData
 	}
 
 	moduleBytes := make([]byte, region.Size)
