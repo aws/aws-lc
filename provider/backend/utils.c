@@ -98,8 +98,7 @@ static const struct {
     {AWSLC_PROV_NAMES_KECCAK_256, EVP_keccak256},
 };
 
-#define AWSLC_PROV_DIGEST_NAME_COUNT \
-  (sizeof(awslc_prov_digest_names) / sizeof(awslc_prov_digest_names[0]))
+#define AWSLC_PROV_DIGEST_NAME_COUNT AWSLC_PROV_COUNT(awslc_prov_digest_names)
 
 // Room for the longest canonical name in the table and its NUL.
 #define AWSLC_PROV_DIGEST_CANONICAL_SIZE 16

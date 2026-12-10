@@ -114,10 +114,8 @@ static const OSSL_PARAM awslc_prov_rsa_pss_restrictions[] = {
     AWSLC_PROV_RSA_PSS_RESTRICTION_TYPES, OSSL_PARAM_END};
 
 // The restriction fields an RSA-PSS key exports, less the table's end.
-#define AWSLC_PROV_RSA_PSS_RESTRICTION_COUNT        \
-  (sizeof(awslc_prov_rsa_pss_restrictions) /        \
-       sizeof(awslc_prov_rsa_pss_restrictions[0]) - \
-   1)
+#define AWSLC_PROV_RSA_PSS_RESTRICTION_COUNT \
+  (AWSLC_PROV_COUNT(awslc_prov_rsa_pss_restrictions) - 1)
 
 #define AWSLC_PROV_RSA_GETTABLE                                        \
   OSSL_PARAM_int(OSSL_PKEY_PARAM_BITS, NULL),                          \
