@@ -1063,9 +1063,9 @@ TEST(RsaProviderConfigTest, GeneratesSignsAndInteroperates) {
       OSSL_LIB_CTX_load_config(libctx.get(), AWSLC_PROVIDER_CONFIG_FILE));
 
   // This keygen must stay the first RSA operation on this library context. A
-  // preceding operation over a default-origin key caches a default keymgmt
-  // against the same empty property query, and this NULL-propquery keygen would
-  // then be served by default rather than by the preference below.
+  // preceding operation default serves over a default-origin key, such as an
+  // RSA encryption, caches a default keymgmt against the same empty property
+  // query, and this NULL-propquery keygen would then be served by default.
   PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx.get(), "RSA", nullptr));
   ASSERT_TRUE(ctx);
   ASSERT_GT(EVP_PKEY_keygen_init(ctx.get()), 0);
