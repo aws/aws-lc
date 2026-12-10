@@ -1160,14 +1160,25 @@ if((GCC OR CLANG) AND NOT MSVC AND NOT FIPS)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffunction-sections -fdata-sections")
 endif()
 
-# FIPS_SHARED's linker script does not collect per-symbol sections, which causes
-# `ld -r` to fail. Disable GNU-style section flags even when inherited from a
-# toolchain or CFLAGS.
+# Disable per-symbol sections even when the toolchain enables them (e.g. the
+# Android NDK). The ELF FIPS linker script does not collect arbitrary .text.*
+# sections. On MinGW, per-symbol sections are named .text$*/.rdata$*, and the
+# final link sorts those after every plain .text/.rdata, which would put them
+# outside the region that the marker objects bracket.
 if(FIPS_SHARED AND (GCC OR CLANG) AND NOT MSVC)
   set(CMAKE_C_FLAGS
       "${CMAKE_C_FLAGS} -fno-function-sections -fno-data-sections")
   set(CMAKE_CXX_FLAGS
       "${CMAKE_CXX_FLAGS} -fno-function-sections -fno-data-sections")
+endif()
+
+# The MinGW FIPS shared build depends on GNU ld's `ld -r` (lld does not support
+# it for COFF) and on GCC-specific flags to keep the module in the sections
+# bracketed by the integrity markers (see crypto/fipsmodule/CMakeLists.txt), and
+# it requires 64-bit RIP-relative addressing so the hashed module is free of
+# base relocations.
+if(FIPS_SHARED AND MINGW AND (NOT GCC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8))
+  message(FATAL_ERROR "FIPS shared builds on MinGW require GCC and a 64-bit target.")
 endif()
 
 if(OPENSSL_SMALL)
