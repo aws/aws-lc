@@ -20,6 +20,7 @@
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/indicator.h>
 #include <openssl/provider.h>
 
 #include <memory>
@@ -67,6 +68,35 @@ using LibCtxPtr = std::unique_ptr<OSSL_LIB_CTX, LibCtxDeleter>;
 using ProviderPtr = std::unique_ptr<OSSL_PROVIDER, ProviderDeleter>;
 using MdPtr = std::unique_ptr<EVP_MD, MdDeleter>;
 using MdCtxPtr = std::unique_ptr<EVP_MD_CTX, MdCtxDeleter>;
+
+// Counts calls to the FIPS indicator callback on |libctx| while in scope, and
+// removes the callback when it goes out of scope, so a failed assertion cannot
+// leave it installed. The callback takes no user argument, so the count is one
+// process-wide value: keep a single counter alive at a time.
+class UnapprovedCallCounter {
+ public:
+  explicit UnapprovedCallCounter(OSSL_LIB_CTX *libctx) : libctx_(libctx) {
+    calls() = 0;
+    OSSL_INDICATOR_set_callback(libctx_, Count);
+  }
+  ~UnapprovedCallCounter() { OSSL_INDICATOR_set_callback(libctx_, nullptr); }
+  UnapprovedCallCounter(const UnapprovedCallCounter &) = delete;
+  UnapprovedCallCounter &operator=(const UnapprovedCallCounter &) = delete;
+
+  int count() const { return calls(); }
+
+ private:
+  static int &calls() {
+    static int calls = 0;
+    return calls;
+  }
+  static int Count(const char *, const char *, const OSSL_PARAM[]) {
+    calls()++;
+    return 1;
+  }
+
+  OSSL_LIB_CTX *libctx_;
+};
 
 // One drained OpenSSL error record. In the shared fixture because any operation
 // with a failure path owes the queue an explanation.
