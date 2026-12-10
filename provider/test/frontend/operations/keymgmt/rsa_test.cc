@@ -721,9 +721,13 @@ TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
     OSSL_PARAM undersized[] = {{name, type, short_buffer.data(),
                                 short_buffer.size(), OSSL_PARAM_UNMODIFIED},
                                OSSL_PARAM_END};
+    ERR_clear_error();
     EXPECT_FALSE(EVP_PKEY_get_params(ours.get(), undersized));
     EXPECT_EQ(required, undersized[0].return_size);
-    ERR_clear_error();
+    const std::vector<ErrorRecord> raised = ProviderErrors(DrainErrors());
+    ASSERT_EQ(1u, raised.size());
+    EXPECT_EQ((unsigned long)AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL,
+              raised[0].reason());
 
     // Padded past the minimum, which default fills to the whole buffer.
     std::vector<unsigned char> ours_bytes(required + 3, 0xa5);

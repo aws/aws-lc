@@ -37,7 +37,9 @@ int awslc_prov_param_get_bn(const AWSLC_PROV_CTX *provctx,
 
 // Answer a request for |key| in |params| with |bn| under OSSL_PARAM_set_BN's
 // contract, including a NULL |data| size probe. Succeeds when |key| is not
-// requested; fails when it is and |bn| is NULL.
+// requested; fails when it is and |bn| is NULL. A buffer short of the value
+// raises AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL and reports the size to retry
+// with.
 int awslc_prov_param_set_bn(const AWSLC_PROV_CTX *provctx,
                             OSSL_PARAM params[], const char *key,
                             const void *bn);

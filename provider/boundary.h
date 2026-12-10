@@ -146,6 +146,7 @@ int awslc_prov_backend_self_test(void);
 #define AWSLC_PROV_R_BACKEND_ERROR 100
 #define AWSLC_PROV_R_INVALID_PARAMETER 101
 #define AWSLC_PROV_R_UNAPPROVED_OPERATION 102
+#define AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL 103
 
 // Max length for the error detail string.
 #define AWSLC_PROV_ERROR_DETAIL_SIZE 256
