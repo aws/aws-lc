@@ -693,6 +693,16 @@ TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
                                        sizeof(theirs_md)),
       EVP_PKEY_get_default_digest_name(ours.get(), ours_md, sizeof(ours_md)));
   EXPECT_STREQ(theirs_md, ours_md);
+  char short_md[2] = {0};
+  size_t md_len = 0;
+  ERR_clear_error();
+  EXPECT_FALSE(
+      EVP_PKEY_get_utf8_string_param(ours.get(), OSSL_PKEY_PARAM_DEFAULT_DIGEST,
+                                     short_md, sizeof(short_md), &md_len));
+  std::vector<ErrorRecord> raised = ProviderErrors(DrainErrors());
+  ASSERT_EQ(1u, raised.size());
+  EXPECT_EQ((unsigned long)AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL,
+            raised[0].reason());
 
   for (const char *name : kComponents) {
     SCOPED_TRACE(name);
@@ -724,7 +734,7 @@ TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
     ERR_clear_error();
     EXPECT_FALSE(EVP_PKEY_get_params(ours.get(), undersized));
     EXPECT_EQ(required, undersized[0].return_size);
-    const std::vector<ErrorRecord> raised = ProviderErrors(DrainErrors());
+    raised = ProviderErrors(DrainErrors());
     ASSERT_EQ(1u, raised.size());
     EXPECT_EQ((unsigned long)AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL,
               raised[0].reason());

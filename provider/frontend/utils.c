@@ -16,6 +16,24 @@ static int awslc_prov_param_settled(const AWSLC_PROV_CTX *ctx, int ok,
   return ok;
 }
 
+// As awslc_prov_param_settled, for a string set of |type|. OpenSSL refuses a
+// value that does not fit only after checking the type and recording the size
+// to retry with, so that combination is a short buffer.
+static int awslc_prov_param_string_settled(const AWSLC_PROV_CTX *ctx,
+                                           const OSSL_PARAM *p,
+                                           unsigned int type, int ok,
+                                           const char *key) {
+  if (!ok) {
+    const int too_small = p->data_type == type && p->data != NULL &&
+                          p->data_size < p->return_size;
+    AWSLC_PROV_ERROR_RAISE(ctx,
+                           too_small ? AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL
+                                     : AWSLC_PROV_R_INVALID_PARAMETER,
+                           key);
+  }
+  return ok;
+}
+
 int awslc_prov_param_set_int(const AWSLC_PROV_CTX *ctx, OSSL_PARAM params[],
                              const char *key, int value) {
   OSSL_PARAM *p = OSSL_PARAM_locate(params, key);
@@ -37,8 +55,9 @@ int awslc_prov_param_set_utf8_string(const AWSLC_PROV_CTX *ctx,
                                      const char *value) {
   OSSL_PARAM *p = OSSL_PARAM_locate(params, key);
 
-  return p == NULL || awslc_prov_param_settled(
-                          ctx, OSSL_PARAM_set_utf8_string(p, value), key);
+  return p == NULL || awslc_prov_param_string_settled(
+                          ctx, p, OSSL_PARAM_UTF8_STRING,
+                          OSSL_PARAM_set_utf8_string(p, value), key);
 }
 
 int awslc_prov_param_set_utf8_ptr(const AWSLC_PROV_CTX *ctx,
