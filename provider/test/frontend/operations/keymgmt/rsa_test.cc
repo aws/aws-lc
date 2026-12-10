@@ -956,15 +956,6 @@ TEST_F(RsaKeymgmtTest, ChecksKeyWithoutFactorsLikeDefault) {
   }
 }
 
-int KeygenIndicator(EVP_PKEY_CTX *ctx) {
-  int approved = -1;
-  OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_int(OSSL_PKEY_PARAM_FIPS_APPROVED_INDICATOR,
-                               &approved),
-      OSSL_PARAM_construct_end()};
-  return EVP_PKEY_CTX_get_params(ctx, params) ? approved : -1;
-}
-
 TEST_F(RsaKeymgmtTest, ReportsKeygenFipsIndicator) {
   UnapprovedCallCounter unapproved(libctx());
 
@@ -976,7 +967,7 @@ TEST_F(RsaKeymgmtTest, ReportsKeygenFipsIndicator) {
   EVP_PKEY *key = nullptr;
   ASSERT_GT(EVP_PKEY_generate(approved_ctx.get(), &key), 0);
   EVP_PKEY_free(key);
-  EXPECT_EQ(kFipsBuild, KeygenIndicator(approved_ctx.get()));
+  EXPECT_EQ(kFipsBuild, FipsIndicator(approved_ctx.get()));
 
   PkeyCtxPtr small_ctx = KeygenCtx(kRequireAwslc, 1024);
   ASSERT_TRUE(small_ctx);
@@ -989,7 +980,7 @@ TEST_F(RsaKeymgmtTest, ReportsKeygenFipsIndicator) {
   EXPECT_EQ((unsigned long)AWSLC_PROV_ERROR_REASON(kAwslcLibRsa,
                                                    kAwslcRsaBadRsaParameters),
             ours[0].reason());
-  EXPECT_EQ(0, KeygenIndicator(small_ctx.get()));
+  EXPECT_EQ(0, FipsIndicator(small_ctx.get()));
   EXPECT_EQ(0, unapproved.count());
 }
 

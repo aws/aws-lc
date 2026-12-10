@@ -52,15 +52,6 @@ const unsigned char *Message() {
   return reinterpret_cast<const unsigned char *>(kMessage);
 }
 
-int FipsIndicator(EVP_PKEY_CTX *ctx) {
-  int approved = -1;
-  OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR,
-                               &approved),
-      OSSL_PARAM_construct_end()};
-  return EVP_PKEY_CTX_get_params(ctx, params) ? approved : -1;
-}
-
 class RsaSignatureTest : public RsaTest {
  protected:
   // A default-origin key, as every loaded key is.
