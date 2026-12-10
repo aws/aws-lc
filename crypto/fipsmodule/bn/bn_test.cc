@@ -2923,6 +2923,17 @@ TEST_F(BNTest, BNMulMontABI) {
                 mont->N.d, mont->n0, words);
     }
 #endif // !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+#elif defined(OPENSSL_X86)
+    if (CRYPTO_is_SSE2_capable()) {
+      CHECK_ABI(bn_mul_mont_sse2, r.data(), a.data(), b.data(), mont->N.d,
+                mont->n0, words);
+      CHECK_ABI(bn_mul_mont_sse2, r.data(), a.data(), a.data(), mont->N.d,
+                mont->n0, words);
+    }
+    CHECK_ABI(bn_mul_mont_nohw, r.data(), a.data(), b.data(), mont->N.d,
+              mont->n0, words);
+    CHECK_ABI(bn_mul_mont_nohw, r.data(), a.data(), a.data(), mont->N.d,
+              mont->n0, words);
 #elif defined(OPENSSL_ARM)
     if (bn_mul8x_mont_neon_capable(words)) {
       CHECK_ABI(bn_mul8x_mont_neon, r.data(), a.data(), b.data(), mont->N.d,
@@ -2943,6 +2954,89 @@ TEST_F(BNTest, BNMulMontABI) {
   }
 }
 #endif   // OPENSSL_BN_ASM_MONT && SUPPORTS_ABI_TEST
+
+#if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86)
+TEST_F(BNTest, X86SSE2Variants) {
+  if (!CRYPTO_is_SSE2_capable()) {
+    GTEST_SKIP() << "SSE2 not available";
+  }
+
+  static const BN_ULONG kA[] = {0x00000001, 0xffffffff, 0x80000000, 0x7fffffff,
+                                0x12345678, 0x9abcdef0, 0xdeadbeef, 0x00000000,
+                                0xcafef00d, 0x00ff00ff, 0xa5a5a5a5, 0x5a5a5a5a};
+  static const BN_ULONG kW[] = {0, 1, 2, 0xffffffff, 0x12345678};
+  static const size_t kMax = OPENSSL_ARRAY_SIZE(kA);
+
+  // Compare whole buffers, so that a variant writing too far is caught too.
+  auto all = [](const BN_ULONG *p, size_t n) {
+    return Bytes(reinterpret_cast<const uint8_t *>(p), n * sizeof(BN_ULONG));
+  };
+
+  for (BN_ULONG w : kW) {
+    SCOPED_TRACE(w);
+    for (size_t num = 1; num <= kMax; num++) {
+      SCOPED_TRACE(num);
+      BN_ULONG nohw[2 * kMax], sse2[2 * kMax];
+
+      // bn_mul_words writes |num| words.
+      OPENSSL_memset(nohw, 0xa5, sizeof(nohw));
+      OPENSSL_memset(sse2, 0xa5, sizeof(sse2));
+      EXPECT_EQ(bn_mul_words_nohw(nohw, kA, num, w),
+                bn_mul_words_sse2(sse2, kA, num, w));
+      EXPECT_EQ(all(nohw, 2 * kMax), all(sse2, 2 * kMax));
+
+      // bn_mul_add_words reads and writes |num| words of |rp|.
+      OPENSSL_memset(nohw, 0, sizeof(nohw));
+      OPENSSL_memcpy(nohw, kA + 1, (kMax - 1) * sizeof(BN_ULONG));
+      OPENSSL_memcpy(sse2, nohw, sizeof(nohw));
+      EXPECT_EQ(bn_mul_add_words_nohw(nohw, kA, num, w),
+                bn_mul_add_words_sse2(sse2, kA, num, w));
+      EXPECT_EQ(all(nohw, 2 * kMax), all(sse2, 2 * kMax));
+
+      // bn_sqr_words writes 2*|num| words.
+      OPENSSL_memset(nohw, 0xa5, sizeof(nohw));
+      OPENSSL_memset(sse2, 0xa5, sizeof(sse2));
+      bn_sqr_words_nohw(nohw, kA, num);
+      bn_sqr_words_sse2(sse2, kA, num);
+      EXPECT_EQ(all(nohw, 2 * kMax), all(sse2, 2 * kMax));
+    }
+  }
+
+  // bn_mul_mont requires at least four words and an odd modulus.
+  for (size_t words : {4, 5, 6, 7, 8, 16, 32}) {
+    SCOPED_TRACE(words);
+    bssl::UniquePtr<BIGNUM> m(BN_new());
+    ASSERT_TRUE(m);
+    ASSERT_TRUE(BN_set_bit(m.get(), 0));
+    ASSERT_TRUE(BN_set_bit(m.get(), words * BN_BITS2 - 1));
+    bssl::UniquePtr<BN_MONT_CTX> mont(
+        BN_MONT_CTX_new_for_modulus(m.get(), ctx()));
+    ASSERT_TRUE(mont);
+
+    std::vector<BN_ULONG> nohw(words), sse2(words), a(words), b(words);
+    for (size_t i = 0; i < words; i++) {
+      a[i] = kA[i % kMax];
+      b[i] = kA[(i + 3) % kMax];
+    }
+    // The modulus is 2^(words*BN_BITS2-1) + 1, so reduce the inputs into range.
+    a[words - 1] &= ~(BN_ULONG)0 >> 1;
+    b[words - 1] &= ~(BN_ULONG)0 >> 1;
+
+    ASSERT_TRUE(bn_mul_mont_nohw(nohw.data(), a.data(), b.data(), mont->N.d,
+                                 mont->n0, words));
+    ASSERT_TRUE(bn_mul_mont_sse2(sse2.data(), a.data(), b.data(), mont->N.d,
+                                 mont->n0, words));
+    EXPECT_EQ(all(nohw.data(), words), all(sse2.data(), words));
+
+    // Squaring takes a separate path in the non-SSE2 implementation.
+    ASSERT_TRUE(bn_mul_mont_nohw(nohw.data(), a.data(), a.data(), mont->N.d,
+                                 mont->n0, words));
+    ASSERT_TRUE(bn_mul_mont_sse2(sse2.data(), a.data(), a.data(), mont->N.d,
+                                 mont->n0, words));
+    EXPECT_EQ(all(nohw.data(), words), all(sse2.data(), words));
+  }
+}
+#endif  // !OPENSSL_NO_ASM && OPENSSL_X86
 
 #if defined(OPENSSL_BN_ASM_MONT5) && defined(SUPPORTS_ABI_TEST)
 TEST_F(BNTest, BNMulMont5ABI) {

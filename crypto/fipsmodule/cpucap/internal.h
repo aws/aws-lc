@@ -59,6 +59,10 @@ OPENSSL_INLINE int CRYPTO_is_FXSR_capable(void) {
   return (OPENSSL_ia32cap_get()[0] & (1 << 24)) != 0;
 }
 
+OPENSSL_INLINE int CRYPTO_is_SSE2_capable(void) {
+  return (OPENSSL_ia32cap_get()[0] & (1 << 26)) != 0;
+}
+
 OPENSSL_INLINE int CRYPTO_is_intel_cpu(void) {
   // The reserved bit 30 is used to indicate an Intel CPU.
   return (OPENSSL_ia32cap_get()[0] & (1 << 30)) != 0;

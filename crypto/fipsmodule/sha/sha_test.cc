@@ -8,6 +8,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../../internal.h"
 #include "../../test/abi_test.h"
 #include "../../test/test_util.h"
 #include "internal.h"
@@ -101,9 +102,6 @@ TEST(SHATest, SHA512ABI) {
 
   static const uint8_t kBuf[SHA512_CBLOCK * 4] = {0};
   for (size_t blocks : {1, 2, 3, 4}) {
-#if defined(SHA512_ASM)
-    CHECK_ABI(sha512_block_data_order, ctx.h, kBuf, blocks);
-#endif
 #if defined(SHA512_ASM_HW)
     if (sha512_hw_capable()) {
       CHECK_ABI(sha512_block_data_order_hw, ctx.h, kBuf, blocks);
@@ -117,6 +115,16 @@ TEST(SHATest, SHA512ABI) {
 #if defined(SHA512_ASM_NEON)
     if (CRYPTO_is_NEON_capable()) {
       CHECK_ABI(sha512_block_data_order_neon, ctx.h, kBuf, blocks);
+    }
+#endif
+#if defined(SHA512_ASM_SSSE3)
+    if (sha512_ssse3_capable()) {
+      CHECK_ABI(sha512_block_data_order_ssse3, ctx.h, kBuf, blocks);
+    }
+#endif
+#if defined(SHA512_ASM_SSE2)
+    if (sha512_sse2_capable()) {
+      CHECK_ABI(sha512_block_data_order_sse2, ctx.h, kBuf, blocks);
     }
 #endif
 #if defined(SHA512_ASM_NOHW)
@@ -350,3 +358,41 @@ TEST(SHATest, SEHHandlerRestoresCallerState) {
   }
 }
 #endif  // SUPPORTS_ABI_TEST && X86_64 && WINDOWS && _MSC_VER
+
+#if defined(SHA512_ASM_SSE2) || defined(SHA512_ASM_SSSE3)
+// On 32-bit x86 SHA-512 has three implementations, and dispatch reaches only
+// one of them on any given machine. Compare them against each other directly.
+// See sha/asm/sha512-586.pl.
+TEST(SHATest, SHA512X86Variants) {
+  uint8_t buf[SHA512_CBLOCK * 3];
+  for (size_t i = 0; i < sizeof(buf); i++) {
+    buf[i] = (uint8_t)(i * 7 + 1);
+  }
+
+  for (size_t blocks : {1, 2, 3}) {
+    SHA512_CTX ctx;
+    SHA512_Init(&ctx);
+
+    uint64_t nohw[8], other[8];
+    OPENSSL_memcpy(nohw, ctx.h, sizeof(nohw));
+    sha512_block_data_order_nohw(nohw, buf, blocks);
+
+#if defined(SHA512_ASM_SSE2)
+    if (sha512_sse2_capable()) {
+      OPENSSL_memcpy(other, ctx.h, sizeof(other));
+      sha512_block_data_order_sse2(other, buf, blocks);
+      EXPECT_EQ(Bytes((const uint8_t *)nohw, sizeof(nohw)),
+                Bytes((const uint8_t *)other, sizeof(other)));
+    }
+#endif
+#if defined(SHA512_ASM_SSSE3)
+    if (sha512_ssse3_capable()) {
+      OPENSSL_memcpy(other, ctx.h, sizeof(other));
+      sha512_block_data_order_ssse3(other, buf, blocks);
+      EXPECT_EQ(Bytes((const uint8_t *)nohw, sizeof(nohw)),
+                Bytes((const uint8_t *)other, sizeof(other)));
+    }
+#endif
+  }
+}
+#endif  // SHA512_ASM_SSE2 || SHA512_ASM_SSSE3
