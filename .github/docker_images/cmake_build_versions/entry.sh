@@ -6,5 +6,7 @@
 set -ex -o pipefail
 
 export PATH="/opt/cmake/bin:${PATH}"
+# Go build tools do not need VCS metadata from the bind-mounted checkout.
+export GOFLAGS="${GOFLAGS:+${GOFLAGS} }-buildvcs=false"
 
-/awslc_build.sh "${argv[@]}"
+/awslc_build.sh "$@"

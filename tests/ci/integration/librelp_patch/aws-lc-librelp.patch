@@ -1,17 +1,7 @@
 diff --git a/src/tcp.c b/src/tcp.c
-index 18cffda..110fcd0 100644
 --- a/src/tcp.c
 +++ b/src/tcp.c
-@@ -276,7 +276,7 @@ int opensslh_THREAD_cleanup(void)
-  * alorbach, 2018-06-11
-  */
- 
--#if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)
-+#if OPENSSL_VERSION_NUMBER >= 0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
- long BIO_debug_callback_ex(BIO *bio, int cmd, const char LIBRELP_ATTR_UNUSED *argp,
- 			   size_t LIBRELP_ATTR_UNUSED len, int argi, long LIBRELP_ATTR_UNUSED argl,
- 			   int ret, size_t LIBRELP_ATTR_UNUSED *processed)
-@@ -1230,10 +1230,18 @@ relpTcpTLSSetPrio_ossl(relpTcp_t *const pThis)
+@@ -1167,11 +1167,20 @@
  {
  	char pristringBuf[4096];
  	char *pristring;
@@ -20,26 +10,20 @@ index 18cffda..110fcd0 100644
  	/* Compute priority string (in simple cases where the user does not care...) */
  	if(pThis->pristring == NULL) {
  		if (pThis->authmode == eRelpAuthMode_None) {
+-			#if OPENSSL_VERSION_NUMBER >= 0x10100000L \
 +			#if defined(OPENSSL_IS_AWSLC)
-+			snprintf(errmsg, sizeof(errmsg),
-+				"Warning: AWS-LC does not support anonymous ciphersuites.");
-+			callOnErr(pThis, errmsg, RELP_RET_ERR_TLS);
-+			ABORT_FINALIZE(RELP_RET_ERR_TLS_SETUP);
-+			#endif
-+
- 			#if OPENSSL_VERSION_NUMBER >= 0x10100000L \
++			if(isAnonAuth(pThis->pSrv == NULL ? pThis : pThis->pSrv->pTcp)) {
++				snprintf(errmsg, sizeof(errmsg),
++					"Warning: AWS-LC does not support anonymous ciphersuites.");
++				callOnErr(pThis, errmsg, RELP_RET_ERR_TLS);
++				ABORT_FINALIZE(RELP_RET_ERR_TLS_SETUP);
++			}
++			strncpy(pristringBuf, "DEFAULT", sizeof(pristringBuf));
++			#elif OPENSSL_VERSION_NUMBER >= 0x10100000L \
  				&& !defined(LIBRESSL_VERSION_NUMBER)
  			 /* NOTE: do never use: +eNULL, it DISABLES encryption! */
-@@ -1362,7 +1370,7 @@ relpTcpInitTLS(relpTcp_t *const pThis)
- 
- 	/* Load readable error strings */
- 	SSL_load_error_strings();
--#if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)
-+#if OPENSSL_VERSION_NUMBER >= 0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
- 	/*
- 	* ERR_load_*(), ERR_func_error_string(), ERR_get_error_line(), ERR_get_error_line_data(), ERR_get_state()
- 	* OpenSSL now loads error strings automatically so these functions are not needed.
-@@ -1660,7 +1668,7 @@ relpTcpSetSslConfCmd_ossl(relpTcp_t *const pThis, char *tlsConfigCmd)
+ 			strncpy(pristringBuf, "ALL:+COMPLEMENTOFDEFAULT:+ADH:+ECDH:+aNULL@SECLEVEL=0",
+@@ -1627,7 +1636,7 @@
  	} else {
  		pThis->pEngine->dbgprint((char*)"relpTcpSetSslConfCmd_ossl: set to '%s'\n", tlsConfigCmd);
  		char errmsg[1424];
@@ -48,50 +32,67 @@ index 18cffda..110fcd0 100644
  		char *pCurrentPos;
  		char *pNextPos;
  		char *pszCmd;
-@@ -1803,7 +1811,7 @@ relpTcpAcceptConnReqInitTLS_ossl(relpTcp_t *const pThis, relpSrv_t *const pSrv)
- 	pThis->pEngine->dbgprint((char*)"relpTcpAcceptConnReqInitTLS_ossl: Init client BIO[%p] done\n", (void *)client);
+diff --git a/tests/Makefile.am b/tests/Makefile.am
+--- a/tests/Makefile.am
++++ b/tests/Makefile.am
+@@ -31,7 +31,7 @@
+ check_PROGRAMS+=tls_ossl_retry_state
+ tls_ossl_retry_state_SOURCES=tls-ossl-retry-state.c
+ tls_ossl_retry_state_LDADD=../src/.libs/librelp.a $(GNUTLS_LIBS) $(OPENSSL_LIBS) $(rt_libs) $(socket_libs) $(pthread_libs)
+-tls_ossl_retry_state_LDFLAGS=-Wl,--wrap=SSL_write -Wl,--wrap=SSL_read -Wl,--wrap=SSL_get_error
++tls_ossl_retry_state_LDFLAGS=-Wl,--wrap=SSL_write -Wl,--wrap=SSL_read -Wl,--wrap=SSL_get_error -Wl,--wrap=SSL_get_shutdown
+ tls_ossl_retry_state_CFLAGS=$(AM_CFLAGS) -I${top_srcdir}/src $(WARN_CFLAGS)
+ endif
+ endif
+diff --git a/tests/tls-ossl-retry-state.c b/tests/tls-ossl-retry-state.c
+--- a/tests/tls-ossl-retry-state.c
++++ b/tests/tls-ossl-retry-state.c
+@@ -33,6 +33,7 @@
+ int __wrap_SSL_write(SSL *ssl, const void *buf, int num);
+ int __wrap_SSL_read(SSL *ssl, void *buf, int num);
+ int __wrap_SSL_get_error(const SSL *ssl, int ret);
++int __wrap_SSL_get_shutdown(const SSL *ssl);
  
- 	/* Set debug Callback for client BIO as well! */
--#if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)
-+#if OPENSSL_VERSION_NUMBER >= 0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
- 	BIO_set_callback_ex(client, BIO_debug_callback_ex);
- #else
- 	BIO_set_callback(client, BIO_debug_callback);
-@@ -1909,7 +1917,7 @@ relpTcpConnectTLSInit_ossl(relpTcp_t *const pThis)
- 	pThis->pEngine->dbgprint((char*)"relpTcpConnectTLSInit: Init conn BIO[%p] done\n", (void *)conn);
+ int
+ __wrap_SSL_write(SSL *const ssl __attribute__((unused)), const void *const buf __attribute__((unused)), const int num)
+@@ -54,6 +55,12 @@
+ __wrap_SSL_get_error(const SSL *const ssl __attribute__((unused)), const int ret __attribute__((unused)))
+ {
+ 	return current_operation == OP_SEND_WANT ? SSL_ERROR_WANT_WRITE : SSL_ERROR_WANT_READ;
++}
++
++int
++__wrap_SSL_get_shutdown(const SSL *const ssl __attribute__((unused)))
++{
++	return 0;
+ }
  
- 	/* Set debug Callback for client BIO as well! */
--#if OPENSSL_VERSION_NUMBER >= 0x30000000L && !defined(LIBRESSL_VERSION_NUMBER)
-+#if OPENSSL_VERSION_NUMBER >= 0x10100000L && !defined(LIBRESSL_VERSION_NUMBER)
- 	BIO_set_callback_ex(conn, BIO_debug_callback_ex);
- #else
- 	BIO_set_callback(conn, BIO_debug_callback);
+ static void
 diff --git a/tests/tls-basic-anon.sh b/tests/tls-basic-anon.sh
-index 32b6682..fa1f327 100755
 --- a/tests/tls-basic-anon.sh
 +++ b/tests/tls-basic-anon.sh
-@@ -14,6 +14,13 @@ function actual_test() {
- 		printf "\nDEBUG: content of ${OUTFILE}\n"
+@@ -16,6 +16,13 @@
  		cat $FILE_TO_CHECK
  
-+		terminate
+ 		terminate
 +		exit 77;
 +	elif check_output_only "AWS-LC does not support anonymous ciphersuites"; then
 +		printf "\nSKIP: AWS-LC does not support anonymous ciphersuites.\n"
 +		printf "\nDEBUG: content of ${OUTFILE}\n"
 +		cat $FILE_TO_CHECK
 +
- 		terminate
++		terminate
  		exit 77; 
  	fi
-diff --git a/tests/tls-wrong-signedcert.sh b/tests/tls-wrong-signedcert.sh
-index 81b5390..3dd8d69 100755
---- a/tests/tls-wrong-signedcert.sh
-+++ b/tests/tls-wrong-signedcert.sh
-@@ -9,5 +9,5 @@ echo 'Send Message...'
+ 
+diff --git a/tests/tls-ossl-client-untrusted-server.sh b/tests/tls-ossl-client-untrusted-server.sh
+--- a/tests/tls-ossl-client-untrusted-server.sh
++++ b/tests/tls-ossl-client-untrusted-server.sh
+@@ -15,6 +15,6 @@
+ 	-e $TESTDIR/$errorlog $OPT_VERBOSE > $TESTDIR/sender.log 2>&1
  
  stop_receiver
- # Perform multiline GREP with -z
--check_output "authentication error.*signed certificate in certificate chain" $TESTDIR/$errorlog -z
-+check_output "authentication error.*signed certificate in certificate chain\|authentication error.*unable to get local issuer certificate" $TESTDIR/$errorlog -z
+-check_output "send: authentication error.*self[- ]signed certificate in certificate chain" \
++check_output "send: authentication error.*self[- ]signed certificate in certificate chain\|send: authentication error.*unable to get local issuer certificate" \
+ 	$TESTDIR/sender.log -z
  terminate

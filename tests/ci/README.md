@@ -51,6 +51,12 @@ with the `GOPROXY=direct`. For example:
 docker run -e GOPROXY=direct -v `pwd`:`pwd` -w `pwd` -it ubuntu-20.04:clang-9x
 ```
 
+## CI helper regression tests
+
+Run the offline helper tests from the repository root with `python3 -m unittest discover -s tests/ci -p 'test_*.py'`. They require Python 3, Bash, Git, make, patch, and GNU coreutils; on macOS, put Homebrew coreutils' `gnubin` directory on `PATH`. They do not contact AWS or run the integration suites. The general CI sanity job also runs them.
+
+The Python integration launcher resets SIGINT before test commands so legacy CodeBuild's inherited ignored disposition does not reach CPython workers. EC2 Git-source runs require `CODEBUILD_RESOLVED_SOURCE_VERSION` to be a full commit SHA; the worker fetches and verifies that exact commit without requiring webhook metadata. The separate S3 archive path is unchanged.
+
 ## Test locations
 
 Our CI uses a combination of CodeBuild and GitHub Workflow build environments. Both for transparency and to assist 

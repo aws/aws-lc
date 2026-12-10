@@ -8,6 +8,8 @@ source tests/ci/common_posix_setup.sh
 
 set -exuo pipefail
 
+source "${SRC_ROOT}/tests/ci/integration/python_signals.sh"
+
 # Set up environment.
 
 # Default env parameters to "off"
@@ -80,7 +82,7 @@ function python_run_tests() {
         test_urllib2_localnet \
         test_xmlrpc \
     "
-    make -j ${NUM_CPU_THREADS} test TESTOPTS="${TEST_OPTS}"
+    run_with_default_sigint make -j "${NUM_CPU_THREADS}" test TESTOPTS="${TEST_OPTS}"
     popd
 }
 
@@ -147,8 +149,8 @@ function python_run_3rd_party_tests() {
     python -m pip install 'pyopenssl' \
         || python -c 'import sys; assert sys.version_info.minor >= 3.14'
     echo running minor integration test of those dependencies...
-    for test in ${PYTHON_INTEG_TEST_FOLDER}/*.py; do
-        python ${test}
+    for test in "${PYTHON_INTEG_TEST_FOLDER}"/*.py; do
+        run_with_default_sigint python "${test}"
     done
     deactivate # function defined by .venv/bin/activate
     rm -rf ${venv}
@@ -181,17 +183,25 @@ function python_patch() {
     local branch=${1}
     local src_dir="${PYTHON_SRC_FOLDER}/${branch}"
     local patch_dir="${PYTHON_PATCH_FOLDER}/${branch}"
-    if [[ ! $(find -L ${patch_dir} -type f -name '*.patch') ]]; then
-        echo "No patch for ${branch}!"
-        exit 1
+    local aws_lc_cxx_libs=""
+    if [[ ${branch} == "3.9" && ${BUILD_SHARED_LIBS} == "OFF" && $(uname -s) == "Linux" ]]; then
+        # GCC 15's libstdc++ assertions can be referenced by static libssl.
+        # CPython 3.9 uses the C linker driver, so link libstdc++ after the AWS-LC archives.
+        aws_lc_cxx_libs="-lstdc++"
     fi
+
     git clone https://github.com/python/cpython.git ${src_dir} \
         --depth 1 \
         --branch ${branch}
+    # Newer branches support AWS-LC upstream and need no patch directory.
+    if [[ ! -d ${patch_dir} ]]; then
+        return
+    fi
     for patchfile in $(find -L ${patch_dir} -type f -name '*.patch'); do
       echo "Apply patch ${patchfile}..."
       cat ${patchfile} \
           | sed -e "s|AWS_LC_INSTALL_PLACEHOLDER|${AWS_LC_INSTALL_FOLDER}|g" \
+                -e "s|AWS_LC_CXX_LIBS_PLACEHOLDER|${aws_lc_cxx_libs}|g" \
           | patch -p1 --quiet -d ${src_dir}
     done
 }
@@ -218,6 +228,7 @@ fi
 
 aws_lc_build ${SRC_ROOT} ${AWS_LC_BUILD_FOLDER} ${AWS_LC_INSTALL_FOLDER} \
     -DBUILD_TESTING=OFF \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DBUILD_SHARED_LIBS=${BUILD_SHARED_LIBS} \
     -DFIPS=${FIPS}
 

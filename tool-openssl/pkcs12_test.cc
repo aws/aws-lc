@@ -14,14 +14,21 @@
 #include <openssl/stack.h>
 #include <openssl/x509.h>
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 #if !defined(OPENSSL_WINDOWS)
+#include <atomic>
+#include <chrono>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
 #include <unistd.h>
 #endif
 #include "internal.h"
@@ -72,6 +79,92 @@ bool WriteBytesToFile(const char *path, const std::vector<uint8_t> &bytes) {
   }
   return true;
 }
+
+#if !defined(OPENSSL_WINDOWS)
+// Feed a nonseekable stdin without assuming the payload fits in the pipe.
+// Nonblocking writes and cancellation keep cleanup bounded if the reader exits
+// early; the deadline closes the writer so a stalled reader can observe EOF.
+class ScopedStdinPipe {
+ public:
+  explicit ScopedStdinPipe(const std::vector<uint8_t> &data) {
+    int fds[2];
+    if (pipe(fds) != 0) {
+      return;
+    }
+    ScopedFD read_end(fds[0]), write_end(fds[1]);
+    saved_stdin_ = ScopedFD(dup(STDIN_FILENO));
+    int flags = fcntl(write_end.get(), F_GETFL);
+    if (!saved_stdin_ || flags == -1 ||
+        fcntl(write_end.get(), F_SETFL, flags | O_NONBLOCK) == -1 ||
+        dup2(read_end.get(), STDIN_FILENO) != STDIN_FILENO) {
+      return;
+    }
+    redirected_ = true;
+    clearerr(stdin);
+    int output_fd = write_end.release();
+    writer_ = std::thread([this, output_fd, data] {
+      ScopedFD output(output_fd);
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      size_t offset = 0;
+      while (offset < data.size() && !stop_.load() &&
+             std::chrono::steady_clock::now() < deadline) {
+        ssize_t n = write(output.get(), data.data() + offset,
+                          data.size() - offset);
+        if (n > 0) {
+          offset += static_cast<size_t>(n);
+        } else if (n < 0 && errno == EINTR) {
+          continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+          struct pollfd pfd = {output.get(), POLLOUT, 0};
+          int ret = poll(&pfd, 1, 100);
+          if ((ret < 0 && errno != EINTR) ||
+              (ret > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))) {
+            return;
+          }
+        } else {
+          // SetupGoogleTest ignores SIGPIPE, so a closed reader yields EPIPE.
+          return;
+        }
+      }
+      write_ok_ = offset == data.size();
+    });
+  }
+
+  ~ScopedStdinPipe() { EXPECT_TRUE(Stop()); }
+
+  bool ok() const { return redirected_; }
+
+  bool Finish() {
+    bool restored = Stop();
+    return restored && write_ok_;
+  }
+
+ private:
+  bool Stop() {
+    stop_.store(true);
+    if (writer_.joinable()) {
+      writer_.join();
+    }
+    if (!redirected_) {
+      return true;
+    }
+    int ret;
+    do {
+      ret = dup2(saved_stdin_.get(), STDIN_FILENO);
+    } while (ret == -1 && errno == EINTR);
+    redirected_ = false;
+    clearerr(stdin);
+    return ret == STDIN_FILENO;
+  }
+
+  ScopedFD saved_stdin_;
+  std::atomic<bool> stop_{false};
+  std::thread writer_;
+  bool redirected_ = false;
+  bool write_ok_ = false;  // Read only after joining the writer.
+};
+#endif
 
 // Parses every PEM certificate present in |path|, in order. Comparison
 // tests work at the certificate level rather than byte-for-byte because
@@ -680,6 +773,32 @@ TEST_F(PKCS12Test, ReadsPasswordAndBundleFromStdin) {
 }
 
 #if !defined(OPENSSL_WINDOWS)
+TEST(PKCS12StdinPipeTest, EmptyInputReachesEOF) {
+  ScopedStdinPipe input(std::vector<uint8_t>{});
+  ASSERT_TRUE(input.ok());
+  char byte;
+  EXPECT_EQ(0, read(STDIN_FILENO, &byte, 1));
+  EXPECT_TRUE(input.Finish());
+}
+
+TEST(PKCS12StdinPipeTest, EarlyReaderFailureRestoresStdin) {
+  struct stat before, after;
+  ASSERT_EQ(0, fstat(STDIN_FILENO, &before));
+  {
+    ScopedStdinPipe input(std::vector<uint8_t>(1024 * 1024, 'x'));
+    ASSERT_TRUE(input.ok());
+    char byte;
+    ASSERT_EQ(1, read(STDIN_FILENO, &byte, 1));
+    EXPECT_EQ('x', byte);
+    EXPECT_EQ(kToolExitFailure, pkcs12Tool({"-unknown"}));
+    // Leave most of the input unread, exercising destructor cancellation.
+  }
+  ASSERT_EQ(0, fstat(STDIN_FILENO, &after));
+  EXPECT_EQ(before.st_dev, after.st_dev);
+  EXPECT_EQ(before.st_ino, after.st_ino);
+  EXPECT_EQ(before.st_mode, after.st_mode);
+}
+
 // -in may be omitted to read the PKCS#12 data from stdin.
 TEST_F(PKCS12Test, ReadsFromStdin) {
   ASSERT_TRUE(WriteCertOnlyBundle("certsonly"));
@@ -692,31 +811,16 @@ TEST_F(PKCS12Test, ReadsFromStdin) {
   }
   ASSERT_FALSE(der.empty());
 
-  int pipefd[2];
-  ASSERT_EQ(pipe(pipefd), 0);
-  // Write before swapping fd 0 so a failed ASSERT here cannot leave the
-  // process stdin pointed at this pipe.
-  ASSERT_EQ(write(pipefd[1], der.data(), der.size()),
-            static_cast<ssize_t>(der.size()));
-  close(pipefd[1]);
-
-  int old_stdin = dup(STDIN_FILENO);
-  ASSERT_GE(old_stdin, 0);
-  ASSERT_GE(dup2(pipefd[0], STDIN_FILENO), 0);
-  close(pipefd[0]);
-  // |stdin|'s EOF/error indicators survive the dup2 above; clear them so a
-  // previous test having drained the original stdin does not make this read
-  // report EOF immediately.
-  clearerr(stdin);
+  ScopedStdinPipe input(der);
+  ASSERT_TRUE(input.ok());
+  ASSERT_EQ(-1, lseek(STDIN_FILENO, 0, SEEK_CUR));
+  ASSERT_EQ(ESPIPE, errno);
 
   args_list_t args = {"-nokeys", "-password", "pass:certsonly", "-out",
                       out_path};
   int result = pkcs12Tool(args);
 
-  dup2(old_stdin, STDIN_FILENO);
-  close(old_stdin);
-  clearerr(stdin);
-
+  ASSERT_TRUE(input.Finish());
   EXPECT_EQ(kToolExitSuccess, result);
   EXPECT_EQ(ParseAllCertsFromPEMFile(out_path).size(), 2u);
 }
@@ -1207,42 +1311,28 @@ class PKCS12ExportTest : public ::testing::Test {
       ADD_FAILURE() << "failed to write stdin file";
       return -1;
     }
+
+#if defined(OPENSSL_WINDOWS)
     ScopedFILE input_file(fopen(stdin_path, "rb"));
     if (!input_file) {
       ADD_FAILURE() << "failed to open stdin file";
       RemoveFile(stdin_path);
       return -1;
     }
-#if defined(OPENSSL_WINDOWS)
     _putenv_s("AWSLC_CONSOLE_NO_TTY_DETECT", "1");
     ScopedFD saved_stdin(_dup(_fileno(stdin)));
     bool redirected = saved_stdin.get() >= 0 &&
                       _dup2(_fileno(input_file.get()), _fileno(stdin)) == 0;
-#else
-    setenv("AWSLC_CONSOLE_NO_TTY_DETECT", "1", 1);
-    ScopedFD saved_stdin(dup(STDIN_FILENO));
-    bool redirected =
-        saved_stdin.get() >= 0 &&
-        dup2(fileno(input_file.get()), STDIN_FILENO) == STDIN_FILENO;
-#endif
     int result = -1;
     if (redirected) {
       clearerr(stdin);
       testing::internal::CaptureStderr();
       result = pkcs12Tool(args);
       *errors = testing::internal::GetCapturedStderr();
-#if defined(OPENSSL_WINDOWS)
       redirected = _dup2(saved_stdin.get(), _fileno(stdin)) == 0;
-#else
-      redirected = dup2(saved_stdin.get(), STDIN_FILENO) == STDIN_FILENO;
-#endif
       clearerr(stdin);
     }
-#if defined(OPENSSL_WINDOWS)
     _putenv_s("AWSLC_CONSOLE_NO_TTY_DETECT", "");
-#else
-    unsetenv("AWSLC_CONSOLE_NO_TTY_DETECT");
-#endif
     input_file.reset();
     RemoveFile(stdin_path);
     if (!redirected) {
@@ -1250,6 +1340,53 @@ class PKCS12ExportTest : public ::testing::Test {
       return -1;
     }
     return result;
+#else
+    // Replacing a descriptor under an active FILE leaves its buffered state
+    // intact. Run in a child so freopen can reset both streams without
+    // corrupting the test process's stdin or stderr state.
+    char stderr_path[PATH_MAX];
+    if (createTempFILEpath(stderr_path) == 0) {
+      ADD_FAILURE() << "failed to create stderr file";
+      RemoveFile(stdin_path);
+      return -1;
+    }
+
+    pid_t child = fork();
+    if (child == -1) {
+      ADD_FAILURE() << "failed to fork pkcs12Tool child process";
+      RemoveFile(stderr_path);
+      RemoveFile(stdin_path);
+      return -1;
+    }
+    if (child == 0) {
+      if (freopen(stdin_path, "rb", stdin) == nullptr ||
+          freopen(stderr_path, "wb", stderr) == nullptr ||
+          setenv("AWSLC_CONSOLE_NO_TTY_DETECT", "1", 1) != 0) {
+        _exit(255);
+      }
+      int result = pkcs12Tool(args);
+      if (fflush(stderr) != 0) {
+        _exit(255);
+      }
+      _exit(result);
+    }
+
+    int status = 0;
+    pid_t wait_result;
+    do {
+      wait_result = waitpid(child, &status, 0);
+    } while (wait_result == -1 && errno == EINTR);
+
+    *errors = ReadFileToString(stderr_path);
+    RemoveFile(stderr_path);
+    RemoveFile(stdin_path);
+    if (wait_result != child || !WIFEXITED(status) ||
+        WEXITSTATUS(status) == 255) {
+      ADD_FAILURE() << "failed to run pkcs12Tool child process";
+      return -1;
+    }
+    return WEXITSTATUS(status);
+#endif
   }
 
   void ExpectImportedContentsMatch(const char *path, const char *password,
@@ -1458,21 +1595,13 @@ TEST_F(PKCS12ExportTest, CertBeforeKeyViaFileAndStdin) {
 
   std::vector<uint8_t> pem;
   ASSERT_TRUE(ReadBytesFromFile(in_path, &pem));
-  int pipefd[2];
-  ASSERT_EQ(pipe(pipefd), 0);
-  ASSERT_EQ(write(pipefd[1], pem.data(), pem.size()),
-            static_cast<ssize_t>(pem.size()));
-  close(pipefd[1]);
-  int old_stdin = dup(STDIN_FILENO);
-  ASSERT_GE(old_stdin, 0);
-  ASSERT_GE(dup2(pipefd[0], STDIN_FILENO), 0);
-  close(pipefd[0]);
-  clearerr(stdin);
+  ScopedStdinPipe input(pem);
+  ASSERT_TRUE(input.ok());
+  ASSERT_EQ(-1, lseek(STDIN_FILENO, 0, SEEK_CUR));
+  ASSERT_EQ(ESPIPE, errno);
   int result =
       pkcs12Tool({"-export", "-passout", "pass:outpw", "-out", out_path});
-  dup2(old_stdin, STDIN_FILENO);
-  close(old_stdin);
-  clearerr(stdin);
+  ASSERT_TRUE(input.Finish());
   ASSERT_EQ(kToolExitSuccess, result);
 
   ExpectImportedContentsMatch(out_path, "outpw", rsa_key.get(),

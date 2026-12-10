@@ -18,16 +18,16 @@ index 6c532ac..a53162c 100644
 -#ifdef OPENSSL_FIPS
 +#if defined(OPENSSL_FIPS) || defined(OPENSSL_IS_AWSLC)
      if (RTEST(enabled)) {
-     int mode = FIPS_mode();
-     if(!mode && !FIPS_mode_set(1)) /* turning on twice leads to an error */
+ 	int mode = FIPS_mode();
+ 	if(!mode && !FIPS_mode_set(1)) /* turning on twice leads to an error */
 @@ -1200,6 +1200,8 @@ Init_openssl(void)
      rb_define_const(mOSSL, "OPENSSL_FIPS",
  #ifdef OPENSSL_FIPS
-              Qtrue
+ 		    Qtrue
 +#elif defined(OPENSSL_IS_AWSLC) // AWS-LC FIPS can only be enabled during compile time.
 +            FIPS_mode() ? Qtrue : Qfalse
  #else
-              Qfalse
+ 		    Qfalse
  #endif
 diff --git ruby/ext/openssl/ossl_pkcs12.c ruby/ext/openssl/ossl_pkcs12.c
 index fb947df..969aa25 100644
@@ -51,7 +51,7 @@ index 92842f9..1af95d0 100644
 --- ruby/ext/openssl/ossl_pkey_ec.c
 +++ ruby/ext/openssl/ossl_pkey_ec.c
 @@ -601,8 +601,11 @@ static VALUE ossl_ec_group_initialize(int argc, VALUE *argv, VALUE self)
-          ossl_clear_error(); /* ignore errors in d2i_ECPKParameters_bio() */
+ 		ossl_clear_error(); /* ignore errors in d2i_ECPKParameters_bio() */
                  if (nid == NID_undef)
                      ossl_raise(eEC_GROUP, "unknown curve name (%"PRIsVALUE")", arg1);
 -
@@ -73,8 +73,8 @@ index 92842f9..1af95d0 100644
          ossl_raise(eEC_POINT, "EC_POINT_make_affine");
  #endif
 @@ -1460,7 +1463,7 @@ static VALUE ossl_ec_point_mul(int argc, VALUE *argv, VALUE self)
-     if (EC_POINT_mul(group, point_result, bn_g, point_self, bn, ossl_bn_ctx) != 1)
-         ossl_raise(eEC_POINT, NULL);
+ 	if (EC_POINT_mul(group, point_result, bn_g, point_self, bn, ossl_bn_ctx) != 1)
+ 	    ossl_raise(eEC_POINT, NULL);
      } else {
 -#if (defined(OPENSSL_VERSION_MAJOR) && OPENSSL_VERSION_MAJOR >= 3) || defined(LIBRESSL_VERSION_NUMBER)
 +#if (defined(OPENSSL_VERSION_MAJOR) && OPENSSL_VERSION_MAJOR >= 3) || defined(LIBRESSL_VERSION_NUMBER) || defined(OPENSSL_IS_AWSLC)

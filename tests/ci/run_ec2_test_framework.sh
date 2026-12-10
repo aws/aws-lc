@@ -7,20 +7,38 @@ set -exo pipefail
 # You'll want to set the codebuild env variables set if running locally
 source tests/ci/common_ssm_setup.sh
 
+export s3_bucket_name="aws-lc-codebuild"
+source_commit=""
+if [[ "${CODEBUILD_SOURCE_REPO_URL:-}" == "${s3_bucket_name}"* ]]; then
+  resource_version="${CODEBUILD_SOURCE_VERSION:-}"
+else
+  # A manually retried batch retains its resolved commit, not its webhook event.
+  source_commit="${CODEBUILD_RESOLVED_SOURCE_VERSION:-}"
+  if [[ ! "${source_commit}" =~ ^[0123456789abcdefABCDEF]{40}$ ]]; then
+    echo "ERROR: CODEBUILD_RESOLVED_SOURCE_VERSION must be a full 40-hex commit SHA for Git sources." >&2
+    exit 1
+  fi
+  source_commit=$(printf '%s' "${source_commit}" | tr 'ABCDEF' 'abcdef')
+  resource_version="${source_commit}"
+fi
+
 AWS_ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
 
-# Cleanup AWS resources.
+# Cleanup AWS resources created by this run.
 cleanup() {
   set +e
-  aws ec2 terminate-instances --instance-ids "${instance_id}"
-  aws ssm delete-document --name "${ssm_doc_name}"
+  if [[ -n "${instance_id}" ]]; then
+    aws ec2 terminate-instances --instance-ids "${instance_id}"
+  fi
+  if [[ -n "${ssm_doc_name}" ]]; then
+    aws ssm delete-document --name "${ssm_doc_name}"
+  fi
 }
 
 generate_ssm_document_file() {
   # use sed to replace placeholder values inside preexisting document
   sed -e "s,{AWS_ACCOUNT_ID},${AWS_ACCOUNT_ID},g" \
-    -e "s,{PR_NUM},${CODEBUILD_WEBHOOK_TRIGGER//pr\/},g" \
-    -e "s,{COMMIT_ID},${CODEBUILD_SOURCE_VERSION},g" \
+    -e "s,{COMMIT_ID},${source_commit},g" \
     -e "s,{SOURCE},${CODEBUILD_SOURCE_REPO_URL},g" \
     -e "s,{S3_BUCKET},${s3_bucket_name},g" \
     -e "s,{ECR_DOCKER_TAG},${ecr_docker_tag},g" \
@@ -35,27 +53,28 @@ create_ec2_instances() {
   instance_id="$(aws ec2 run-instances --image-id "$1" --count 1 \
     --instance-type "$2" --security-group-ids "${EC2_SECURITY_GROUP_ID}" --subnet-id "${EC2_SUBNET_ID}" \
     --block-device-mappings 'DeviceName="/dev/sda1",Ebs={DeleteOnTermination=True,VolumeSize=200}' \
-    --tag-specifications 'ResourceType="instance",Tags=[{Key="Name",Value="ec2-test-'"$CODEBUILD_WEBHOOK_TRIGGER"'"},
+    --tag-specifications 'ResourceType="instance",Tags=[{Key="Name",Value="ec2-test-'"${resource_version}"'"},
                                                         {Key="ec2-framework-host",Value="ec2-framework-host"},
-                                                        {Key="ec-framework-commit-tag",Value="'"$CODEBUILD_SOURCE_VERSION"'"}]' \
+                                                        {Key="ec-framework-commit-tag",Value="'"${resource_version}"'"}]' \
     --iam-instance-profile Name=aws-lc-ci-ec2-test-framework-ec2-profile \
     --placement 'AvailabilityZone=us-west-2a' \
     --instance-initiated-shutdown-behavior terminate \
-    --query Instances[*].InstanceId --output text)"
+    --query Instances[*].InstanceId --output text)" || return
   echo "${instance_id}"
 }
 
+instance_id=""
+ssm_doc_name=""
 trap cleanup EXIT
 
 # print some information for reference
-echo GitHub PR Number: "${CODEBUILD_WEBHOOK_TRIGGER}"
+echo "GitHub webhook trigger: ${CODEBUILD_WEBHOOK_TRIGGER:-}"
 echo AWS Account ID: "${AWS_ACCOUNT_ID}"
 echo Source: "${CODEBUILD_SOURCE_REPO_URL}"
 export ec2_ami_id="$1"
 export ec2_instance_type="$2"
 export ecr_docker_tag="$3"
 export target_test_script="$4"
-export s3_bucket_name="aws-lc-codebuild"
 
 # create the ssm documents that will be used for the various ssm commands
 ssm_prefix="$(echo "$ec2_instance_type" | awk -F'.' '{print $1}')_$(basename "$target_test_script" .sh)"
@@ -82,8 +101,8 @@ for i in {1..30}; do
   sleep 60
 done
 
-# Create, and run ssm command.
-ssm_doc_name=$(create_ssm_document "${ssm_prefix}")
+# Concurrent runs of the same commit must not share an SSM document.
+ssm_doc_name=$(create_ssm_document "${ssm_prefix}" "${resource_version}_${instance_id}")
 
 # Wait 5 minutes for instance to "warm up"?
 echo "Instances need to initialize a few minutes before SSM commands can be properly run"

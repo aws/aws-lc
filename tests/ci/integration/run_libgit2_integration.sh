@@ -4,6 +4,14 @@
 
 set -exu
 
+# Required first argument: libgit2 git ref (release tag, branch, or commit SHA).
+if [ "$#" -lt 1 ] || [ -z "${1:-}" ]; then
+  echo "Usage: $0 <libgit2-git-ref>" >&2
+  echo "  ref may be a release tag (e.g. 'v1.9.4'), branch, or commit SHA." >&2
+  exit 1
+fi
+LIBGIT2_REF="$1"
+
 source tests/ci/common_posix_setup.sh
 
 # Set up environment.
@@ -45,23 +53,32 @@ function libgit2_patch_build() {
 }
 
 function libgit2_build_shared() {
-  cmake -B "${LIBGIT2_BUILD_FOLDER}" -DBUILD_SHARED_LIBS=ON -DLINK_WITH_STATIC_LIBRARIES=OFF -DBUILD_TESTS=1 -DCMAKE_INSTALL_PREFIX="${LIBGIT2_INSTALL_FOLDER}" -DOPENSSL_ROOT_DIR="${AWS_LC_INSTALL_FOLDER}" -DUSE_SSH=exec -DUSE_HTTPS=openssl -DUSE_SHA1=HTTPS -DUSE_SHA256=HTTPS -DCMAKE_C_STANDARD=99 -DUSE_AUTH_NTLM=builtin
+  cmake -B "${LIBGIT2_BUILD_FOLDER}" -DBUILD_SHARED_LIBS=ON -DLINK_WITH_STATIC_LIBRARIES=OFF -DBUILD_TESTS=1 -DCMAKE_INSTALL_PREFIX="${LIBGIT2_INSTALL_FOLDER}" -DOPENSSL_ROOT_DIR="${AWS_LC_INSTALL_FOLDER}" -DUSE_SSH=exec -DUSE_HTTPS=OpenSSL -DUSE_SHA1=HTTPS -DUSE_SHA256=HTTPS -DCMAKE_C_STANDARD=99 -DUSE_AUTH_NTLM=builtin
   cmake --build "${LIBGIT2_BUILD_FOLDER}" --target install
   ${SCRATCH_FOLDER}/check-linkage.sh "${LIBGIT2_INSTALL_FOLDER}/bin/git2" crypto || exit 1
 }
 
 function libgit2_build_static() {
-  cmake -B "${LIBGIT2_BUILD_FOLDER}" -DBUILD_SHARED_LIBS=OFF -DLINK_WITH_STATIC_LIBRARIES=ON -DBUILD_TESTS=1 -DCMAKE_INSTALL_PREFIX="${LIBGIT2_INSTALL_FOLDER}" -DOPENSSL_ROOT_DIR="${AWS_LC_INSTALL_FOLDER}" -DUSE_SSH=exec -DUSE_HTTPS=openssl -DUSE_SHA1=HTTPS -DUSE_SHA256=HTTPS -DCMAKE_C_STANDARD=99 -DUSE_AUTH_NTLM=builtin
+  cmake -B "${LIBGIT2_BUILD_FOLDER}" -DBUILD_SHARED_LIBS=OFF -DLINK_WITH_STATIC_LIBRARIES=ON -DBUILD_TESTS=1 -DCMAKE_INSTALL_PREFIX="${LIBGIT2_INSTALL_FOLDER}" -DOPENSSL_ROOT_DIR="${AWS_LC_INSTALL_FOLDER}" -DUSE_SSH=exec -DUSE_HTTPS=OpenSSL -DUSE_SHA1=HTTPS -DUSE_SHA256=HTTPS -DCMAKE_C_STANDARD=99 -DUSE_AUTH_NTLM=builtin
   cmake --build "${LIBGIT2_BUILD_FOLDER}" --target install
   nm --defined-only "${LIBGIT2_INSTALL_FOLDER}/bin/git2" | grep awslc_version_string || exit 1
 }
 
 function libgit2_run_tests() {
-  ctest --extra-verbose
+  ctest --extra-verbose -R '^(offline|invasive|util)$'
+
+  # Run the TLS tests directly to exclude the flaky *.badssl.com requests and
+  # the custom certificate suite's unreachable test.libgit2.org endpoint.
+  # certificate_invalid still tests callback rejection, not badssl's backend
+  # hostname/trust checks. Replacing those checks needs a local TLS fixture.
+  timeout --kill-after=60s 1200s \
+    "${LIBGIT2_BUILD_FOLDER}/libgit2_tests" -v -sonline -xonline::customcert -xonline::badssl
 }
 
-# Get latest libgit2 version.
-git clone https://github.com/libgit2/libgit2.git "${LIBGIT2_SRC_FOLDER}"
+# Fetch only the requested libgit2 ref and build exactly that revision.
+git init "${LIBGIT2_SRC_FOLDER}"
+git -C "${LIBGIT2_SRC_FOLDER}" fetch --depth 1 -- https://github.com/libgit2/libgit2.git "${LIBGIT2_REF}"
+git -C "${LIBGIT2_SRC_FOLDER}" checkout --detach FETCH_HEAD
 mkdir -p "${AWS_LC_BUILD_FOLDER}" "${AWS_LC_INSTALL_FOLDER}" "${LIBGIT2_BUILD_FOLDER}" "${LIBGIT2_INSTALL_FOLDER}"
 ls
 
