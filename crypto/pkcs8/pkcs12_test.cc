@@ -755,9 +755,27 @@ TEST(PKCS12Test, SetMacFailureKeepsP12) {
                           ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED));
   EXPECT_EQ(Bytes(before), Bytes(PKCS12ToBytes(p12.get())));
 
+  for (int iterations : {-1, INT_MAX}) {
+    SCOPED_TRACE(iterations);
+    EXPECT_FALSE(PKCS12_set_mac(p12.get(), kPassword, strlen(kPassword),
+                                nullptr, 0, iterations, nullptr));
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_PKCS8,
+                            PKCS8_R_BAD_ITERATION_COUNT));
+    EXPECT_EQ(Bytes(before), Bytes(PKCS12ToBytes(p12.get())));
+  }
+
+  EXPECT_FALSE(
+      PKCS12_set_mac(p12.get(), kPassword, -2, nullptr, 0, 1, nullptr));
+  EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_PKCS8,
+                          ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED));
+  EXPECT_EQ(Bytes(before), Bytes(PKCS12ToBytes(p12.get())));
+
+  ERR_clear_error();
   EXPECT_FALSE(PKCS12_set_mac(p12.get(), kUnicodePassword,
                               strlen(kUnicodePassword), nullptr, 0, 1,
                               nullptr));
+  EXPECT_NE(0u, ERR_peek_error());
+  ERR_clear_error();
   EXPECT_EQ(Bytes(before), Bytes(PKCS12ToBytes(p12.get())));
   EXPECT_TRUE(PKCS12_verify_mac(p12.get(), kPassword, strlen(kPassword)));
 

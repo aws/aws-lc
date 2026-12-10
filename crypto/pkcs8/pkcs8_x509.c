@@ -1341,11 +1341,16 @@ int PKCS12_set_mac(PKCS12 *p12, const char *password, int password_len,
   } else if (password_len == -1) {
     password_len = (int)strlen(password);
   } else if (password_len < 0) {
+    OPENSSL_PUT_ERROR(PKCS8, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
     return 0;
   }
 
   if (mac_iterations == 0) {
     mac_iterations = 1;
+  }
+  if (!pkcs12_iterations_acceptable((uint64_t)mac_iterations)) {
+    OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_BAD_ITERATION_COUNT);
+    return 0;
   }
   if (salt_len < 0 || (salt != NULL && salt_len == 0)) {
     OPENSSL_PUT_ERROR(PKCS8, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
@@ -1422,7 +1427,12 @@ int PKCS12_set_mac(PKCS12 *p12, const char *password, int password_len,
 
   // Verify that the new password is consistent with the original. This is
   // behavior specific to AWS-LC.
-  if (!PKCS12_verify_mac(&new_p12, password, password_len)) {
+  EVP_PKEY *pkey = NULL;
+  X509 *cert = NULL;
+  int parsed = PKCS12_parse(&new_p12, password, &pkey, &cert, NULL);
+  EVP_PKEY_free(pkey);
+  X509_free(cert);
+  if (!parsed) {
     OPENSSL_free(new_p12.ber_bytes);
     goto out;
   }

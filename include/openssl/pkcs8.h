@@ -150,10 +150,10 @@ OPENSSL_EXPORT int PKCS12_parse(const PKCS12 *p12, const char *password,
 // invalid state with a different |password|, AWS-LC will throw an error and
 // return 0.
 //
-// If |salt| is NULL, a random salt of |salt_len| bytes is generated. If
-// |salt_len| is zero, a default salt length is used instead. A non-NULL |salt|
-// with a |salt_len| of zero is an error. OpenSSL instead reads the default
-// salt length from |salt|.
+// If |salt| is NULL, a random salt of |salt_len| bytes is generated, or of a
+// default length if |salt_len| is zero. It is an error for |salt_len| to be
+// zero when |salt| is non-NULL; OpenSSL instead reads a default-length salt
+// from |salt|.
 // If |md| is NULL, the default is use SHA1 to align with OpenSSL.
 //
 // On error, |p12| is left unchanged.
