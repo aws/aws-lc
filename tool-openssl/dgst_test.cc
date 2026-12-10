@@ -389,6 +389,30 @@ TEST_F(SHA1ComparisonTest, Digest) {
   EXPECT_EQ(awslc_hash, openssl_hash);
 }
 
+class SHA2ComparisonTest : public DgstComparisonTest {};
+
+// The SHA-2 digest commands read standard input when given no file, as in
+// `... | openssl sha256`.
+TEST_F(SHA2ComparisonTest, DigestStdin) {
+  for (const char *name : {"sha224", "sha256", "sha384", "sha512"}) {
+    SCOPED_TRACE(name);
+    std::string awslc_command = ShellEscape(awslc_executable_path) + " " +
+                                name + " < " + ShellEscape(in_path) + " > " +
+                                ShellEscape(out_path_awslc);
+    std::string openssl_command = ShellEscape(openssl_executable_path) + " " +
+                                  name + " < " + ShellEscape(in_path) + " > " +
+                                  ShellEscape(out_path_openssl);
+
+    RunCommandsAndCompareOutput(awslc_command, openssl_command, out_path_awslc,
+                                out_path_openssl, awslc_output_str,
+                                openssl_output_str);
+
+    std::string awslc_hash = GetHash(awslc_output_str);
+    EXPECT_FALSE(awslc_hash.empty());
+    EXPECT_EQ(awslc_hash, GetHash(openssl_output_str));
+  }
+}
+
 class DgstTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -641,4 +665,44 @@ class SHA1Test : public DgstTest {};
 TEST_F(SHA1Test, Sign) {
   args_list_t args = {in_path};
   EXPECT_EQ(kToolExitSuccess, sha1Tool(args));
+}
+
+// Each SHA-2 digest command produces the same output as dgst with the
+// corresponding digest flag.
+TEST_F(DgstTest, SHA2Commands) {
+  const struct {
+    tool_func_t tool;
+    const char *flag;
+  } kCommands[] = {
+      {sha224Tool, "-sha224"},
+      {sha256Tool, "-sha256"},
+      {sha384Tool, "-sha384"},
+      {sha512Tool, "-sha512"},
+  };
+  char dgst_out_path[PATH_MAX];
+  ASSERT_GT(createTempFILEpath(dgst_out_path), 0u);
+
+  for (const auto &command : kCommands) {
+    SCOPED_TRACE(command.flag);
+    args_list_t args = {"-r", "-out", out_path, in_path};
+    ASSERT_EQ(kToolExitSuccess, command.tool(args));
+    args_list_t dgst_args = {command.flag, "-r", "-out", dgst_out_path,
+                             in_path};
+    ASSERT_EQ(kToolExitSuccess, dgstTool(dgst_args));
+
+    std::string out = ReadFileToString(out_path);
+    EXPECT_FALSE(out.empty());
+    EXPECT_EQ(ReadFileToString(dgst_out_path), out);
+  }
+
+  RemoveFile(dgst_out_path);
+}
+
+TEST_F(DgstTest, SHA256Command) {
+  args_list_t args = {"-out", out_path, in_path};
+  ASSERT_EQ(kToolExitSuccess, sha256Tool(args));
+  const std::string expected =
+      "SHA256(" + std::string(in_path) +
+      ")= cd8465678c8a28c26d117d6215f32de0c2652cbc78d25d86baeaee5a57a8999b\n";
+  EXPECT_EQ(expected, ReadFileToString(out_path));
 }
