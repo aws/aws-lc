@@ -8,7 +8,6 @@
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
-#include <openssl/indicator.h>
 #include <openssl/param_build.h>
 #include <openssl/params.h>
 #include <openssl/pem.h>
@@ -852,13 +851,6 @@ TEST_F(RsaKeymgmtTest, ChecksKeyWithoutFactorsLikeDefault) {
   }
 }
 
-int g_unapproved_calls = 0;
-
-int CountUnapproved(const char *, const char *, const OSSL_PARAM[]) {
-  g_unapproved_calls++;
-  return 0;
-}
-
 int KeygenIndicator(EVP_PKEY_CTX *ctx) {
   int approved = -1;
   OSSL_PARAM params[] = {
@@ -869,8 +861,7 @@ int KeygenIndicator(EVP_PKEY_CTX *ctx) {
 }
 
 TEST_F(RsaKeymgmtTest, ReportsKeygenFipsIndicator) {
-  g_unapproved_calls = 0;
-  OSSL_INDICATOR_set_callback(libctx(), CountUnapproved);
+  UnapprovedCallCounter unapproved(libctx());
 
   PkeyCtxPtr approved_ctx = KeygenCtx(kRequireAwslc, 2048);
   ASSERT_TRUE(approved_ctx);
@@ -894,8 +885,7 @@ TEST_F(RsaKeymgmtTest, ReportsKeygenFipsIndicator) {
                                                    kAwslcRsaBadRsaParameters),
             ours[0].reason());
   EXPECT_EQ(0, KeygenIndicator(small_ctx.get()));
-  EXPECT_EQ(0, g_unapproved_calls);
-  OSSL_INDICATOR_set_callback(libctx(), nullptr);
+  EXPECT_EQ(0, unapproved.count());
 }
 
 // The slots called the way libcrypto calls them, for selections no public EVP
