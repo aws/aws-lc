@@ -666,6 +666,12 @@ int ec_GFp_simple_points_equal(const EC_GROUP *, const EC_JACOBIAN *a,
 void ec_simple_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
                                       const EC_SCALAR *a);
 
+// ec_nistp_scalar_inv0_montgomery implements |ec_scalar_inv0_montgomery| using
+// s2n-bignum's |bignum_modinv|. It is only available if
+// |EC_NISTP_USE_S2N_BIGNUM| is defined and |OPENSSL_SMALL| is not.
+void ec_nistp_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
+                                     const EC_SCALAR *a);
+
 int ec_simple_scalar_to_montgomery_inv_vartime(const EC_GROUP *group,
                                                EC_SCALAR *r,
                                                const EC_SCALAR *a);

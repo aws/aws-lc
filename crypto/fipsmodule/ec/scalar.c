@@ -8,6 +8,11 @@
 #include "internal.h"
 #include "../bn/internal.h"
 #include "../../internal.h"
+#include "ec_nistp.h"
+
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+#include "../../../third_party/s2n-bignum/s2n-bignum_aws-lc.h"
+#endif
 
 
 int ec_bignum_to_scalar(const EC_GROUP *group, EC_SCALAR *out,
@@ -131,6 +136,34 @@ void ec_simple_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
   bn_mod_inverse0_prime_mont_small(r->words, a->words, order->width,
                                    &group->order);
 }
+
+#if defined(EC_NISTP_USE_S2N_BIGNUM) && !defined(OPENSSL_SMALL)
+void ec_nistp_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
+                                     const EC_SCALAR *a) {
+  const BIGNUM *order = &group->order.N;
+
+  // |bignum_modinv| requires a non-zero input, but this function must map zero
+  // to zero. Compute the mask before writing |r|, which may alias |a|.
+  BN_ULONG mask = 0;
+  for (int i = 0; i < order->width; i++) {
+    mask |= a->words[i];
+  }
+  mask = ~constant_time_is_zero_w(mask);
+
+  // |a| is aR, so |bignum_modinv| returns a^-1 R^-1. A Montgomery
+  // multiplication by R^3 then gives a^-1 R.
+  BN_ULONG inv[EC_MAX_WORDS], r3[EC_MAX_WORDS], tmp[3 * EC_MAX_WORDS];
+  bignum_modinv(order->width, inv, a->words, order->d, tmp);
+  bn_mod_mul_montgomery_small(r3, group->order.RR.d, group->order.RR.d,
+                              order->width, &group->order);
+  bn_mod_mul_montgomery_small(r->words, inv, r3, order->width, &group->order);
+  for (int i = 0; i < order->width; i++) {
+    r->words[i] &= mask;
+  }
+  OPENSSL_cleanse(inv, sizeof(inv));
+  OPENSSL_cleanse(tmp, sizeof(tmp));
+}
+#endif  // EC_NISTP_USE_S2N_BIGNUM && !OPENSSL_SMALL
 
 int ec_simple_scalar_to_montgomery_inv_vartime(const EC_GROUP *group,
                                                EC_SCALAR *r,
