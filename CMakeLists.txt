@@ -485,9 +485,6 @@ if(BORINGSSL_ALLOW_CXX_RUNTIME)
 endif()
 
 string(TOLOWER "${CMAKE_BUILD_TYPE}" CMAKE_BUILD_TYPE_LOWER)
-if(NOT FIPS AND CMAKE_BUILD_TYPE_LOWER MATCHES "rel")
-  add_definitions(-DBORINGSSL_RELEASE_BUILD)
-endif()
 
 # Add a RelWithAsserts build configuration. It is the same as Release, except it
 # does not define NDEBUG, so asserts run.
