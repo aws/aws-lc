@@ -5,8 +5,8 @@
 #include <openssl/core_dispatch.h>
 
 #include "boundary/names.h"
+#include "frontend/operations/digests/digests.h"
 #include "frontend/operations/rsa.h"
-#include "frontend/operations/sha2.h"
 #include "frontend/provider.h"
 
 // A macro for defining algorithm rows for the OpenSSL provider dispatch table.
@@ -22,9 +22,8 @@
 #define AWSLC_PROV_ALG(names, property_definition, algorithm, description) \
   {names, property_definition, awslc_prov_##algorithm##_functions, description},
 
-// The digest rows, expanded once per table below. |fips_property_definition| is
-// given to every algorithm AWS-LC can approve; a row AWS-LC can never approve
-// uses AWSLC_PROV_PROPERTIES directly.
+// |fips_property_definition| is given to every algorithm AWS-LC can approve;
+// a row AWS-LC can never approve uses AWSLC_PROV_PROPERTIES directly.
 #define AWSLC_PROV_DIGESTS(fips_property_definition)                           \
   AWSLC_PROV_ALG(AWSLC_PROV_NAMES_SHA2_224, fips_property_definition,          \
                  sha224, "AWS-LC SHA2-224 implementation")                     \
@@ -46,7 +45,6 @@ static const OSSL_ALGORITHM awslc_prov_digests[] = {
     AWSLC_PROV_DIGESTS(AWSLC_PROV_PROPERTIES)
     {NULL, NULL, NULL, NULL}};
 
-// The key management rows, expanded the same way as the digest rows.
 #define AWSLC_PROV_KEYMGMT(fips_property_definition)                           \
   AWSLC_PROV_ALG(AWSLC_PROV_NAMES_RSA, fips_property_definition,               \
                  rsa_keymgmt, "AWS-LC RSA implementation")
