@@ -19,7 +19,6 @@
 #include "boundary/operations/rsa.h"
 #include "boundary/utils.h"
 #include "frontend/operations/rsa.h"
-#include "frontend/operations/signature/signature.h"
 #include "frontend/provider.h"
 #include "frontend/utils.h"
 
