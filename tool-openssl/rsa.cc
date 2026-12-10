@@ -1,12 +1,14 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
+#include <openssl/asn1.h>
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <cstdio>
 #include <string>
+#include <vector>
 #include "internal.h"
 #include "openssl/base.h"
 #include "openssl/bio.h"
@@ -22,6 +24,7 @@ static const argument_t kArguments[] = {
   { "-pubout", kBooleanArgument, "Output only public components" },
   { "-noout", kBooleanArgument, "Prevents output of the encoded version of the RSA key" },
   { "-modulus", kBooleanArgument, "Prints out the value of the modulus of the RSA key" },
+  { "-passin", kOptionalArgument, "Input file pass phrase source" },
   { "-RSAPublicKey_in", kOptionalArgument,
     "Pass in the RSAPublicKey format. (no-op, we fallback to this"
     " format if the initial parse is unsuccessful)" },
@@ -52,6 +55,17 @@ static bool handleModulus(RSA *rsa, BIO* out_file) {
   return ret_val;
 }
 
+// OpenSSL 1.1.1 prompts even for -passin pass:. If stdin ends at the
+// prompt, the explicitly supplied empty password is still a valid input.
+static int PromptForEmptyPassin(char *buf, int size, int rwflag, void *) {
+  int len = PEM_def_callback(buf, size, rwflag, nullptr);
+  if (len < 0 && feof(stdin) && !ferror(stdin)) {
+    ERR_clear_error();
+    return 0;
+  }
+  return len;
+}
+
 // Map arguments using tool/args.cc
 int rsaTool(const args_list_t &args) {
   using namespace ordered_args;
@@ -64,6 +78,7 @@ int rsaTool(const args_list_t &args) {
   }
 
   std::string in_path, out_path, inform, outform;
+  Password passin;
   bool noout = false, help = false, pubin = false, pubout = false;
   int input_format = FORMAT_UNKNOWN;
   int output_format = FORMAT_PEM;
@@ -73,6 +88,7 @@ int rsaTool(const args_list_t &args) {
   GetString(&inform, "-inform", "", parsed_args);
   GetString(&out_path, "-out", "", parsed_args);
   GetString(&outform, "-outform", "", parsed_args);
+  GetLastString(&passin.get(), "-passin", "", parsed_args);
   GetBoolArgument(&pubin, "-pubin", parsed_args);
   GetBoolArgument(&pubout, "-pubout", parsed_args);
   GetBoolArgument(&noout, "-noout", parsed_args);
@@ -88,17 +104,32 @@ int rsaTool(const args_list_t &args) {
     pubout = true;
   }
 
-  // Read from stdin if no -in path provided
+  pem_password_cb *password_cb = nullptr;
+  const char *password = nullptr;
+  if (HasArgument(parsed_args, "-passin")) {
+    if (!pass_util::ExtractPassword(passin)) {
+      fprintf(stderr, "Error: Failed to extract password\n");
+      return kToolExitFailure;
+    }
+    if (passin.empty()) {
+      password_cb = PromptForEmptyPassin;
+    } else {
+      password = passin.get().c_str();
+    }
+  }
+
+  // A read-only memory BIO borrows its input, so keep the buffer alive longer.
+  std::vector<uint8_t> buffered_input;
   bssl::UniquePtr<BIO> in_file;
   if (in_path.empty()) {
-      in_file.reset(BIO_new_fp(stdin, BIO_NOCLOSE));
-    } else {
-      in_file.reset(BIO_new_file(in_path.c_str(), "rb"));
-      if (!in_file) {
-        fprintf(stderr, "Error: unable to load RSA key from '%s'\n",
+    in_file.reset(BIO_new_fp(stdin, BIO_NOCLOSE));
+  } else {
+    in_file.reset(BIO_new_file(in_path.c_str(), "rb"));
+  }
+  if (!in_file) {
+    fprintf(stderr, "Error: unable to open RSA key input '%s'\n",
             in_path.c_str());
-        return kToolExitFailure;
-      }
+    return kToolExitFailure;
   }
 
   // Check input format
@@ -125,6 +156,34 @@ int rsaTool(const args_list_t &args) {
     }
   }
 
+  if (input_format == FORMAT_UNKNOWN) {
+    // All supported DER keys start with an ASN.1 SEQUENCE. Don't try a DER
+    // decoder on PEM: it consumes the header, and a pipe cannot rewind.
+    FILE *fp;
+    if (!BIO_get_fp(in_file.get(), &fp)) {
+      return kToolExitFailure;
+    }
+    int first = fgetc(fp);
+    if (first == EOF || ungetc(first, fp) == EOF) {
+      fprintf(stderr, "Error: unable to read RSA key input\n");
+      return kToolExitFailure;
+    }
+    if (first != (V_ASN1_CONSTRUCTED | V_ASN1_SEQUENCE)) {
+      input_format = FORMAT_PEM;
+    } else if (BIO_tell(in_file.get()) < 0) {
+      // The DER tag can also be the '0' in a PEM preamble. Only ambiguous,
+      // non-seekable input needs buffering (ReadAll is bounded at 1 MiB).
+      if (!ReadAll(&buffered_input, fp) || buffered_input.empty()) {
+        return kToolExitFailure;
+      }
+      in_file.reset(
+          BIO_new_mem_buf(buffered_input.data(), buffered_input.size()));
+      if (!in_file) {
+        return kToolExitFailure;
+      }
+    }
+  }
+
   bssl::UniquePtr<RSA> rsa;
   // Load the key
   if (pubin) {
@@ -141,8 +200,10 @@ int rsaTool(const args_list_t &args) {
         rsa.reset(d2i_RSAPublicKey_bio(in_file.get(), nullptr));
       }
     }
-    if (input_format == FORMAT_PEM || (!rsa && input_format == FORMAT_UNKNOWN)) {
-      bssl::UniquePtr<EVP_PKEY> pkey(PEM_read_bio_PUBKEY(in_file.get(), nullptr, nullptr, nullptr));
+    if (input_format == FORMAT_PEM || (!rsa && input_format == FORMAT_UNKNOWN &&
+                                       BIO_seek(in_file.get(), 0) == 0)) {
+      bssl::UniquePtr<EVP_PKEY> pkey(
+          PEM_read_bio_PUBKEY(in_file.get(), nullptr, nullptr, nullptr));
       if (pkey) {
         rsa.reset(EVP_PKEY_get1_RSA(pkey.get()));
       }
@@ -164,14 +225,11 @@ int rsaTool(const args_list_t &args) {
         rsa.reset(d2i_RSAPrivateKey_bio(in_file.get(), nullptr));
       }
     }
-    if (input_format == FORMAT_PEM || (!rsa && input_format == FORMAT_UNKNOWN)) {
-      bssl::UniquePtr<EVP_PKEY> pkey(PEM_read_bio_PrivateKey(in_file.get(), nullptr, nullptr, nullptr));
-      if (pkey) {
-        rsa.reset(EVP_PKEY_get1_RSA(pkey.get()));
-      }
-      if (!rsa && BIO_seek(in_file.get(), 0) == 0) {
-        rsa.reset(PEM_read_bio_RSAPrivateKey(in_file.get(), nullptr, nullptr, nullptr));
-      }
+    if (input_format == FORMAT_PEM || (!rsa && input_format == FORMAT_UNKNOWN &&
+                                       BIO_seek(in_file.get(), 0) == 0)) {
+      // This reader handles both traditional RSA and PKCS#8 PEM in one pass.
+      rsa.reset(PEM_read_bio_RSAPrivateKey(in_file.get(), nullptr, password_cb,
+                                           const_cast<char *>(password)));
     }
   }
 

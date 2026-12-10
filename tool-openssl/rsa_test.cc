@@ -110,6 +110,163 @@ TEST_F(RSATest, ModulusFilePermissionsUnchanged) {
 }
 #endif
 
+// -------------------- RSA -passin Tests -------------------------------------
+
+static const char kPassinPassword[] = "testpassword";
+
+// Writes the same RSA key encrypted in the traditional (RFC 1423) PEM form and
+// as encrypted PKCS#8, plus a certificate for that key.
+class RSAPassinTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ASSERT_GT(createTempFILEpath(traditional_path), 0u);
+    ASSERT_GT(createTempFILEpath(pkcs8_path), 0u);
+    ASSERT_GT(createTempFILEpath(cert_path), 0u);
+    ASSERT_GT(createTempFILEpath(out_path), 0u);
+
+    bssl::UniquePtr<X509> x509;
+    CreateAndSignX509Certificate(x509, &pkey);
+    ASSERT_TRUE(x509);
+    ASSERT_TRUE(pkey);
+
+    ScopedFILE cert_file(fopen(cert_path, "wb"));
+    ASSERT_TRUE(cert_file);
+    ASSERT_TRUE(PEM_write_X509(cert_file.get(), x509.get()));
+
+    ScopedFILE traditional_file(fopen(traditional_path, "wb"));
+    ASSERT_TRUE(traditional_file);
+    ASSERT_TRUE(PEM_write_RSAPrivateKey(
+        traditional_file.get(), EVP_PKEY_get0_RSA(pkey.get()),
+        EVP_des_ede3_cbc(), (unsigned char *)kPassinPassword,
+        strlen(kPassinPassword), nullptr, nullptr));
+
+    ScopedFILE pkcs8_file(fopen(pkcs8_path, "wb"));
+    ASSERT_TRUE(pkcs8_file);
+    ASSERT_TRUE(
+        PEM_write_PrivateKey(pkcs8_file.get(), pkey.get(), EVP_aes_256_cbc(),
+                             (unsigned char *)kPassinPassword,
+                             strlen(kPassinPassword), nullptr, nullptr));
+  }
+
+  void TearDown() override {
+    RemoveFile(traditional_path);
+    RemoveFile(pkcs8_path);
+    RemoveFile(cert_path);
+    RemoveFile(out_path);
+  }
+
+  char traditional_path[PATH_MAX];
+  char pkcs8_path[PATH_MAX];
+  char cert_path[PATH_MAX];
+  char out_path[PATH_MAX];
+  bssl::UniquePtr<EVP_PKEY> pkey;
+};
+
+// `rsa -modulus -noout -passin` on an encrypted key prints exactly what
+// `x509 -modulus -noout` prints for its certificate, so scripts can compare
+// the two to check that a certificate belongs to a key.
+TEST_F(RSAPassinTest, ModulusMatchesCertificate) {
+  args_list_t x509_args = {"-in",    cert_path, "-modulus",
+                           "-noout", "-out",    out_path};
+  ASSERT_EQ(kToolExitSuccess, X509Tool(x509_args));
+  const std::string cert_modulus = ReadFileToString(out_path);
+  ASSERT_EQ(0u, cert_modulus.rfind("Modulus=", 0)) << cert_modulus;
+
+  for (const char *key_path : {traditional_path, pkcs8_path}) {
+    SCOPED_TRACE(key_path);
+    args_list_t args = {"-in",      key_path, "-passin", "pass:testpassword",
+                        "-modulus", "-noout", "-out",    out_path};
+    ASSERT_EQ(kToolExitSuccess, rsaTool(args));
+    EXPECT_EQ(cert_modulus, ReadFileToString(out_path));
+  }
+}
+
+// -passin also applies when writing the key out, which writes it unencrypted.
+TEST_F(RSAPassinTest, DecryptsKey) {
+  for (const char *key_path : {traditional_path, pkcs8_path}) {
+    SCOPED_TRACE(key_path);
+    args_list_t args = {"-in",  key_path, "-passin", "pass:testpassword",
+                        "-out", out_path};
+    ASSERT_EQ(kToolExitSuccess, rsaTool(args));
+
+    bssl::UniquePtr<BIO> bio(BIO_new_file(out_path, "rb"));
+    ASSERT_TRUE(bio);
+    // The output is unencrypted; the empty pass phrase only rules out a prompt.
+    bssl::UniquePtr<EVP_PKEY> decrypted(PEM_read_bio_PrivateKey(
+        bio.get(), nullptr, nullptr, const_cast<char *>("")));
+    ASSERT_TRUE(decrypted);
+    EXPECT_EQ(1, EVP_PKEY_cmp(pkey.get(), decrypted.get()));
+  }
+}
+
+// A wrong pass phrase fails without writing any output.
+TEST_F(RSAPassinTest, WrongPassphrase) {
+  for (const char *key_path : {traditional_path, pkcs8_path}) {
+    SCOPED_TRACE(key_path);
+    RemoveFile(out_path);
+    args_list_t args = {"-in",      key_path, "-passin", "pass:wrongpassword",
+                        "-modulus", "-noout", "-out",    out_path};
+    EXPECT_EQ(kToolExitFailure, rsaTool(args));
+    EXPECT_EQ("", ReadFileToString(out_path));
+  }
+}
+
+TEST_F(RSAPassinTest, LastPassinWins) {
+  EXPECT_EQ(kToolExitSuccess,
+            rsaTool({"-in", pkcs8_path, "-noout", "-passin", "invalid-source",
+                     "-passin", "pass:testpassword"}));
+  EXPECT_EQ(kToolExitFailure,
+            rsaTool({"-in", pkcs8_path, "-noout", "-passin",
+                     "pass:testpassword", "-passin", "pass:wrong"}));
+}
+
+#if !defined(OPENSSL_NO_TTY)
+TEST_F(RSAPassinTest, ExplicitEmptyPassinPrompts) {
+  const char *tool = getenv("AWSLC_TOOL_PATH");
+  if (!tool) {
+    GTEST_SKIP() << "AWSLC_TOOL_PATH not set";
+  }
+  {
+    ScopedFILE file(fopen(pkcs8_path, "wb"));
+    ASSERT_TRUE(file);
+    ASSERT_TRUE(PEM_write_PKCS8PrivateKey(
+        file.get(), pkey.get(), EVP_aes_256_cbc(), "", 0, nullptr, nullptr));
+  }
+  // Force the child to read the prompt response from redirected stdin, never
+  // from the developer's terminal.
+#if defined(OPENSSL_WINDOWS)
+  const std::string env = "set \"AWSLC_CONSOLE_NO_TTY_DETECT=1\" && ";
+  const char *eof = "NUL";
+#else
+  const std::string env = "AWSLC_CONSOLE_NO_TTY_DETECT=1 ";
+  const char *eof = "/dev/null";
+#endif
+  auto run = [&](const char *key, const std::string &options,
+                 const std::string &response) {
+    return ExecuteCommandExitCode(env + ShellEscape(tool) + " rsa -in " +
+                                  ShellEscape(key) + " -noout " + options +
+                                  " < " + ShellEscape(response));
+  };
+  EXPECT_EQ(0, run(pkcs8_path, "-passin pass:", eof));
+  EXPECT_NE(0, run(traditional_path, "-passin pass:", eof));
+  EXPECT_NE(0, run(pkcs8_path, "", eof));  // No empty fallback without -passin.
+
+  {
+    ScopedFILE file(fopen(out_path, "wb"));
+    ASSERT_TRUE(file);
+    ASSERT_GT(fputs("testpassword\n", file.get()), -1);
+  }
+  EXPECT_EQ(0, run(traditional_path, "-passin pass:", out_path));
+  EXPECT_NE(0, run(pkcs8_path, "-passin pass:", out_path));
+}
+#endif
+
+TEST_F(RSAPassinTest, InvalidPassinSource) {
+  args_list_t args = {"-in",          traditional_path, "-passin",
+                      "testpassword", "-modulus",       "-noout"};
+  EXPECT_EQ(kToolExitFailure, rsaTool(args));
+}
+
 
 // -------------------- RSA Option Usage Error Tests --------------------------
 
@@ -515,6 +672,56 @@ TEST_F(RSAComparisonTest, RSAToolCompareModulusNooutOpenSSL) {
   ASSERT_EQ(tool_output_str, openssl_output_str);
 }
 
+// Test against OpenSSL output "openssl rsa -in file -passin pass:... -modulus
+// -noout" for an encrypted key, in both the traditional and PKCS#8 PEM forms.
+TEST_F(RSAComparisonTest, RSAToolCompareModulusPassinOpenSSL) {
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+  ASSERT_TRUE(pkey);
+  ASSERT_TRUE(EVP_PKEY_set1_RSA(pkey.get(), rsa.get()));
+  static const char kPassword[] = "testpassword";
+
+  for (bool pkcs8 : {false, true}) {
+    SCOPED_TRACE(pkcs8 ? "PKCS#8" : "traditional");
+    {
+      ScopedFILE in_file(fopen(in_path, "wb"));
+      ASSERT_TRUE(in_file);
+      if (pkcs8) {
+        // '0' is also the first byte of a DER SEQUENCE. A PEM preamble
+        // starting with it must not lose the key on a non-seekable input.
+        ASSERT_GE(fputs("0 attributes\n", in_file.get()), 0);
+        ASSERT_TRUE(PEM_write_PrivateKey(
+            in_file.get(), pkey.get(), EVP_aes_256_cbc(),
+            (unsigned char *)kPassword, strlen(kPassword), nullptr, nullptr));
+      } else {
+        ASSERT_TRUE(PEM_write_RSAPrivateKey(
+            in_file.get(), rsa.get(), EVP_des_ede3_cbc(),
+            (unsigned char *)kPassword, strlen(kPassword), nullptr, nullptr));
+      }
+    }
+
+    // Use a pipe rather than shell input redirection, which is seekable when
+    // the shell opens a regular file.
+#if defined(OPENSSL_WINDOWS)
+    const std::string feed = "type " + ShellEscape(in_path) + " | ";
+#else
+    const std::string feed = "cat " + ShellEscape(in_path) + " | ";
+#endif
+    const std::string args =
+        " rsa -passin pass:testpassword -modulus -noout > ";
+    std::string tool_command = feed + ShellEscape(tool_executable_path) + args +
+                               ShellEscape(out_path_tool);
+    std::string openssl_command = feed + ShellEscape(openssl_executable_path) +
+                                  args + ShellEscape(out_path_openssl);
+
+    RunCommandsAndCompareOutput(tool_command, openssl_command, out_path_tool,
+                                out_path_openssl, tool_output_str,
+                                openssl_output_str);
+
+    ASSERT_EQ(0u, tool_output_str.rfind(MODULUS, 0));
+    ASSERT_EQ(tool_output_str, openssl_output_str);
+  }
+}
+
 // Test against OpenSSL output "openssl rsa -in file -modulus -out out_file"
 // Modulus and rsa private key are printed to output file
 TEST_F(RSAComparisonTest, RSAToolCompareModulusOutOpenSSL) {
@@ -562,10 +769,11 @@ TEST_F(RSAComparisonTest, StdinRSA) {
 
   ASSERT_EQ(tool_output_str, openssl_output_str);
 
+  // Keep AWS-LC's implicit DER support for pipes; 1.1.1 needs -inform DER.
   tool_command =
       ShellEscape(tool_executable_path) + " rsa -in " + ShellEscape(in_path) +
       " -pubout -outform DER | " + ShellEscape(tool_executable_path) +
-      " rsa -pubin -inform DER -outform PEM > " + ShellEscape(out_path_tool);
+      " rsa -pubin -outform PEM > " + ShellEscape(out_path_tool);
   openssl_command = ShellEscape(openssl_executable_path) + " rsa -in " +
                     ShellEscape(in_path) + " -pubout -outform DER | " +
                     ShellEscape(openssl_executable_path) +
