@@ -101,7 +101,7 @@ int awslc_prov_param_set_bn(const AWSLC_PROV_CTX *provctx,
   p->return_size = written;
   if (p->data != NULL && p->data_size < written) {
     (void)AWSLC_PROV_CALL_END(&call, 1, key);
-    AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER, key);
+    AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL, key);
     return 0;
   }
   int ok = awslc_prov_bn_to_bytes(bn, is_signed, (unsigned char *)p->data,
