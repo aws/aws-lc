@@ -59,15 +59,11 @@ constexpr const char *kPssRestrictions[] = {OSSL_PKEY_PARAM_RSA_DIGEST,
 struct KeymgmtDeleter {
   void operator()(EVP_KEYMGMT *keymgmt) const { EVP_KEYMGMT_free(keymgmt); }
 };
-struct ParamBldDeleter {
-  void operator()(OSSL_PARAM_BLD *bld) const { OSSL_PARAM_BLD_free(bld); }
-};
 struct BnDeleter {
   void operator()(BIGNUM *bn) const { BN_free(bn); }
 };
 
 using KeymgmtPtr = std::unique_ptr<EVP_KEYMGMT, KeymgmtDeleter>;
-using ParamBldPtr = std::unique_ptr<OSSL_PARAM_BLD, ParamBldDeleter>;
 using BnPtr = std::unique_ptr<BIGNUM, BnDeleter>;
 
 // Exported components by name, as hex.
@@ -132,17 +128,6 @@ class RsaKeymgmtTest : public ProviderTest {
                                               nullptr, libctx(), propq));
   }
 
-  PkeyPtr FromData(const char *propq, int selection, const OSSL_PARAM *params) {
-    PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), "RSA", propq));
-    EVP_PKEY *pkey = nullptr;
-    if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) <= 0 ||
-        EVP_PKEY_fromdata(ctx.get(), &pkey, selection,
-                          const_cast<OSSL_PARAM *>(params)) <= 0) {
-      return nullptr;
-    }
-    return PkeyPtr(pkey);
-  }
-
   // |src|'s components less |omit|, plus rsa-derive-from-pq when
   // |derive_from_pq| is not negative.
   ParamsPtr ComponentParams(const EVP_PKEY *src,
@@ -171,29 +156,11 @@ class RsaKeymgmtTest : public ProviderTest {
     return ParamsPtr(OSSL_PARAM_BLD_to_param(bld.get()));
   }
 
-  // |src|'s components, imported into the key manager |propq| selects.
-  PkeyPtr CopyInto(const EVP_PKEY *src, const char *propq,
-                   int selection = EVP_PKEY_KEYPAIR) {
-    OSSL_PARAM *params = nullptr;
-    if (!EVP_PKEY_todata(src, selection, &params)) {
-      return nullptr;
-    }
-    PkeyPtr out = FromData(propq, selection, params);
-    OSSL_PARAM_free(params);
-    return out;
-  }
-
   // |src|'s key pair plus |digests| and a non-negative |saltlen|, imported
   // into |type|'s key manager under |propq|.
-  PkeyPtr CopyIntoType(const EVP_PKEY *src, const char *type,
-                       const char *propq,
+  PkeyPtr CopyIntoType(const EVP_PKEY *src, const char *type, const char *propq,
                        const std::map<std::string, std::string> &digests = {},
                        int saltlen = -1) {
-    OSSL_PARAM *exported = nullptr;
-    if (!EVP_PKEY_todata(src, EVP_PKEY_KEYPAIR, &exported)) {
-      return nullptr;
-    }
-    ParamsPtr keypair(exported);
     ParamBldPtr bld(OSSL_PARAM_BLD_new());
     if (!bld) {
       return nullptr;
@@ -207,16 +174,8 @@ class RsaKeymgmtTest : public ProviderTest {
                               saltlen);
     }
     ParamsPtr extra(OSSL_PARAM_BLD_to_param(bld.get()));
-    ParamsPtr params(OSSL_PARAM_merge(keypair.get(), extra.get()));
-
-    PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), type, propq));
-    EVP_PKEY *out = nullptr;
-    if (!params || !ctx || EVP_PKEY_fromdata_init(ctx.get()) <= 0 ||
-        EVP_PKEY_fromdata(ctx.get(), &out, EVP_PKEY_KEYPAIR, params.get()) <=
-            0) {
-      return nullptr;
-    }
-    return PkeyPtr(out);
+    return extra ? CopyInto(src, type, propq, EVP_PKEY_KEYPAIR, extra.get())
+                 : nullptr;
   }
 
   // A NULL |e| is 65537.
@@ -348,7 +307,7 @@ TEST_F(RsaKeymgmtTest, ImportsDecodedKeyAndRoundTrips) {
   EXPECT_EQ("default", ProviderOf(decoded.get()));
 
   // Import into LC
-  PkeyPtr imported = CopyInto(decoded.get(), kRequireAwslc);
+  PkeyPtr imported = CopyInto(decoded.get(), "RSA", kRequireAwslc);
   ASSERT_TRUE(imported);
   EXPECT_EQ(kProviderName, ProviderOf(imported.get()));
 
@@ -359,7 +318,7 @@ TEST_F(RsaKeymgmtTest, ImportsDecodedKeyAndRoundTrips) {
   EXPECT_EQ(expected, Sign(imported.get(), kRequireDefault));
 
   // Import into default and compare
-  PkeyPtr returned = CopyInto(imported.get(), kRequireDefault);
+  PkeyPtr returned = CopyInto(imported.get(), "RSA", kRequireDefault);
   ASSERT_TRUE(returned);
   EXPECT_EQ("default", ProviderOf(returned.get()));
   EXPECT_EQ(Exported(decoded.get()), Exported(returned.get()));
@@ -372,7 +331,7 @@ TEST_F(RsaKeymgmtTest, ImportsDecodedKeyAndRoundTrips) {
 TEST_F(RsaKeymgmtTest, ImplicitBridgeImportsAndMatches) {
   PkeyPtr decoded = Decode();
   ASSERT_TRUE(decoded);
-  PkeyPtr imported = CopyInto(decoded.get(), kRequireAwslc);
+  PkeyPtr imported = CopyInto(decoded.get(), "RSA", kRequireAwslc);
   ASSERT_TRUE(imported);
 
   ERR_clear_error();
@@ -387,7 +346,8 @@ TEST_F(RsaKeymgmtTest, ImplicitBridgeImportsAndMatches) {
   ParamsPtr params = BuildParams(
       {{OSSL_PKEY_PARAM_RSA_N, n.get()}, {OSSL_PKEY_PARAM_RSA_E, e.get()}});
   ASSERT_TRUE(params);
-  PkeyPtr other = FromData(kRequireDefault, EVP_PKEY_PUBLIC_KEY, params.get());
+  PkeyPtr other =
+      FromData("RSA", kRequireDefault, EVP_PKEY_PUBLIC_KEY, params.get());
   ASSERT_TRUE(other);
 
   EXPECT_EQ(0, EVP_PKEY_eq(other.get(), imported.get()));
@@ -400,7 +360,7 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
 
   {
     SCOPED_TRACE("full key");
-    PkeyPtr ours = CopyInto(decoded.get(), kRequireAwslc);
+    PkeyPtr ours = CopyInto(decoded.get(), "RSA", kRequireAwslc);
     ASSERT_TRUE(ours);
     EXPECT_EQ(Exported(decoded.get()), Exported(ours.get()));
   }
@@ -412,8 +372,10 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
          OSSL_PKEY_PARAM_RSA_EXPONENT1, OSSL_PKEY_PARAM_RSA_EXPONENT2,
          OSSL_PKEY_PARAM_RSA_COEFFICIENT1});
     ASSERT_TRUE(params);
-    PkeyPtr ours = FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
-    PkeyPtr theirs = FromData(kRequireDefault, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr ours =
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr theirs =
+        FromData("RSA", kRequireDefault, EVP_PKEY_KEYPAIR, params.get());
     ASSERT_TRUE(ours);
     ASSERT_TRUE(theirs);
     EXPECT_EQ(kProviderName, ProviderOf(ours.get()));
@@ -447,13 +409,15 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
     ASSERT_TRUE(OSSL_PARAM_BLD_push_int(bld.get(), "not-an-rsa-key", 1));
     ParamsPtr params(OSSL_PARAM_BLD_to_param(bld.get()));
     ASSERT_TRUE(params);
-    PkeyPtr ours = FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr ours =
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
     ASSERT_TRUE(ours);
     EXPECT_EQ(Exported(decoded.get()), Exported(ours.get()));
   }
   {
     SCOPED_TRACE("public only");
-    PkeyPtr ours = CopyInto(decoded.get(), kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
+    PkeyPtr ours =
+        CopyInto(decoded.get(), "RSA", kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
     ASSERT_TRUE(ours);
     const Components components = Exported(ours.get());
     EXPECT_EQ(
@@ -475,7 +439,7 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
     ASSERT_TRUE(BN_set_bit(e.get(), 0));
     PkeyPtr large = Generate(kRequireDefault, 2048, e.get());
     ASSERT_TRUE(large);
-    PkeyPtr ours = CopyInto(large.get(), kRequireAwslc);
+    PkeyPtr ours = CopyInto(large.get(), "RSA", kRequireAwslc);
     ASSERT_TRUE(ours);
     EXPECT_EQ(Exported(large.get()), Exported(ours.get()));
     EXPECT_EQ(Sign(large.get(), kRequireDefault),
@@ -521,7 +485,8 @@ TEST_F(RsaKeymgmtTest, RefusesShapesAwslcCannotRepresent) {
     ASSERT_TRUE(params);
 
     ERR_clear_error();
-    EXPECT_FALSE(FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get()));
+    EXPECT_FALSE(
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get()));
     const std::vector<ErrorRecord> ours = ProviderErrors(DrainErrors());
     ASSERT_EQ(1u, ours.size());
     EXPECT_EQ((unsigned long)AWSLC_PROV_R_INVALID_PARAMETER, ours[0].reason());
@@ -535,7 +500,7 @@ TEST_F(RsaKeymgmtTest, RefusesShapesAwslcCannotRepresent) {
     ASSERT_EQ(1u, Exported(multi.get()).count(OSSL_PKEY_PARAM_RSA_FACTOR3));
 
     ERR_clear_error();
-    EXPECT_FALSE(CopyInto(multi.get(), kRequireAwslc));
+    EXPECT_FALSE(CopyInto(multi.get(), "RSA", kRequireAwslc));
     const std::vector<ErrorRecord> ours = ProviderErrors(DrainErrors());
     ASSERT_EQ(1u, ours.size());
     EXPECT_EQ((unsigned long)AWSLC_PROV_R_INVALID_PARAMETER, ours[0].reason());
@@ -560,7 +525,7 @@ TEST_F(RsaKeymgmtTest, ReportsAwslcOriginImportFailure) {
   ASSERT_TRUE(OSSL_PARAM_set_BN(q, wrong_q.get()));
 
   ERR_clear_error();
-  EXPECT_FALSE(FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get()));
+  EXPECT_FALSE(FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get()));
   const std::vector<ErrorRecord> all = DrainErrors();
   const std::vector<ErrorRecord> ours = ProviderErrors(all);
   ASSERT_EQ(1u, ours.size());
@@ -851,7 +816,7 @@ TEST_F(RsaKeymgmtTest, ReportsSp80057StrengthAtTableBoundaries) {
 TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
   PkeyPtr theirs = Decode();
   ASSERT_TRUE(theirs);
-  PkeyPtr ours = CopyInto(theirs.get(), kRequireAwslc);
+  PkeyPtr ours = CopyInto(theirs.get(), "RSA", kRequireAwslc);
   ASSERT_TRUE(ours);
 
   char theirs_md[64] = {0};
@@ -922,7 +887,8 @@ TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
     EXPECT_EQ(theirs_bytes, ours_bytes);
   }
 
-  PkeyPtr pub = CopyInto(theirs.get(), kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
+  PkeyPtr pub =
+      CopyInto(theirs.get(), "RSA", kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
   ASSERT_TRUE(pub);
   EXPECT_FALSE(GetBn(pub.get(), OSSL_PKEY_PARAM_RSA_D));
   ERR_clear_error();
@@ -931,7 +897,7 @@ TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
 TEST_F(RsaKeymgmtTest, ValidatesDuplicatesAndExposesLegacyRsa) {
   PkeyPtr decoded = Decode();
   ASSERT_TRUE(decoded);
-  PkeyPtr ours = CopyInto(decoded.get(), kRequireAwslc);
+  PkeyPtr ours = CopyInto(decoded.get(), "RSA", kRequireAwslc);
   ASSERT_TRUE(ours);
 
   PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_pkey(libctx(), ours.get(), nullptr));
@@ -1007,8 +973,10 @@ TEST_F(RsaKeymgmtTest, ChecksKeyWithoutFactorsLikeDefault) {
                                     {OSSL_PKEY_PARAM_RSA_E, e.get()},
                                     {OSSL_PKEY_PARAM_RSA_D, row.d}});
     ASSERT_TRUE(params);
-    PkeyPtr ours = FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
-    PkeyPtr theirs = FromData(kRequireDefault, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr ours =
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr theirs =
+        FromData("RSA", kRequireDefault, EVP_PKEY_KEYPAIR, params.get());
     ASSERT_TRUE(ours);
     ASSERT_TRUE(theirs);
     ASSERT_EQ(kProviderName, ProviderOf(ours.get()));

@@ -73,36 +73,26 @@ class RsaSignatureTest : public ProviderTest {
         bio.get(), nullptr, nullptr, nullptr, libctx(), kRequireDefault));
   }
 
-  // |pkey|'s key pair plus |extra|, imported into |type|'s key manager under
-  // |propq|.
-  PkeyPtr CopyInto(const EVP_PKEY *pkey, const char *type, const char *propq,
-                   const std::map<std::string, std::string> &digests = {},
-                   int saltlen = -1) {
-    OSSL_PARAM *exported = nullptr;
-    if (!EVP_PKEY_todata(pkey, EVP_PKEY_KEYPAIR, &exported)) {
+  // |src|'s key pair plus |digests| and a non-negative |saltlen|, imported
+  // into |type|'s key manager under |propq|.
+  PkeyPtr CopyIntoType(const EVP_PKEY *src, const char *type, const char *propq,
+                       const std::map<std::string, std::string> &digests = {},
+                       int saltlen = -1) {
+    ParamBldPtr bld(OSSL_PARAM_BLD_new());
+    if (!bld) {
       return nullptr;
     }
-    ParamsPtr keypair(exported);
-    OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
     for (const auto &d : digests) {
-      OSSL_PARAM_BLD_push_utf8_string(bld, d.first.c_str(), d.second.c_str(),
-                                      0);
+      OSSL_PARAM_BLD_push_utf8_string(bld.get(), d.first.c_str(),
+                                      d.second.c_str(), 0);
     }
     if (saltlen >= 0) {
-      OSSL_PARAM_BLD_push_int(bld, OSSL_PKEY_PARAM_RSA_PSS_SALTLEN, saltlen);
+      OSSL_PARAM_BLD_push_int(bld.get(), OSSL_PKEY_PARAM_RSA_PSS_SALTLEN,
+                              saltlen);
     }
-    ParamsPtr extra(OSSL_PARAM_BLD_to_param(bld));
-    OSSL_PARAM_BLD_free(bld);
-    ParamsPtr params(OSSL_PARAM_merge(keypair.get(), extra.get()));
-
-    PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), type, propq));
-    EVP_PKEY *out = nullptr;
-    if (!params || !ctx || EVP_PKEY_fromdata_init(ctx.get()) <= 0 ||
-        EVP_PKEY_fromdata(ctx.get(), &out, EVP_PKEY_KEYPAIR, params.get()) <=
-            0) {
-      return nullptr;
-    }
-    return PkeyPtr(out);
+    ParamsPtr extra(OSSL_PARAM_BLD_to_param(bld.get()));
+    return extra ? CopyInto(src, type, propq, EVP_PKEY_KEYPAIR, extra.get())
+                 : nullptr;
   }
 
   // EVP_DigestSign by the signer |propq| selects, which |signer| names.
@@ -295,7 +285,7 @@ TEST_F(RsaSignatureTest, MapsOpenSslSaltLengths) {
 TEST_F(RsaSignatureTest, InitsUnrestrictedRsaPssKeyBeforeDigest) {
   PkeyPtr rsa = Decode();
   ASSERT_TRUE(rsa);
-  PkeyPtr ours = CopyInto(rsa.get(), "RSA-PSS", kRequireAwslc);
+  PkeyPtr ours = CopyIntoType(rsa.get(), "RSA-PSS", kRequireAwslc);
   ASSERT_TRUE(ours);
   const std::vector<unsigned char> digest = Digest();
   ASSERT_FALSE(digest.empty());
@@ -691,12 +681,12 @@ TEST_F(RsaSignatureTest, AwslcEnforcesPssRestrictions) {
   PkeyPtr rsa = Decode();
   ASSERT_TRUE(rsa);
   PkeyPtr theirs =
-      CopyInto(rsa.get(), "RSA-PSS", kRequireDefault,
-               {{OSSL_PKEY_PARAM_RSA_DIGEST, kSignatureDigest},
-                {OSSL_PKEY_PARAM_RSA_MGF1_DIGEST, kSignatureDigest}},
-               32);
+      CopyIntoType(rsa.get(), "RSA-PSS", kRequireDefault,
+                   {{OSSL_PKEY_PARAM_RSA_DIGEST, kSignatureDigest},
+                    {OSSL_PKEY_PARAM_RSA_MGF1_DIGEST, kSignatureDigest}},
+                   32);
   ASSERT_TRUE(theirs);
-  PkeyPtr ours = CopyInto(theirs.get(), "RSA-PSS", kRequireAwslc);
+  PkeyPtr ours = CopyIntoType(theirs.get(), "RSA-PSS", kRequireAwslc);
   ASSERT_TRUE(ours);
 
   // The mandatory digest is the one libcrypto asks for when none is named, and
