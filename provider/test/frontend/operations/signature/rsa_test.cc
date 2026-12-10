@@ -7,7 +7,6 @@
 #include <openssl/bn.h>
 #include <openssl/core_names.h>
 #include <openssl/evp.h>
-#include <openssl/indicator.h>
 #include <openssl/param_build.h>
 #include <openssl/params.h>
 #include <openssl/pem.h>
@@ -507,13 +506,6 @@ TEST_F(RsaSignatureTest, RefusesUndersizedOutput) {
   EXPECT_FALSE(ProviderErrors(DrainErrors()).empty());
 }
 
-int g_unapproved_calls = 0;
-
-int CountUnapproved(const char *, const char *, const OSSL_PARAM[]) {
-  g_unapproved_calls++;
-  return 1;
-}
-
 // Only EVP_DigestSign* and EVP_DigestVerify* credit AWS-LC's indicator; the
 // prehash slots report unapproved whatever its counter does.
 TEST_F(RsaSignatureTest, ReportsFipsIndicatorByEntryPoint) {
@@ -521,8 +513,7 @@ TEST_F(RsaSignatureTest, ReportsFipsIndicatorByEntryPoint) {
   ASSERT_TRUE(key);
   const std::vector<unsigned char> digest = Digest();
   ASSERT_FALSE(digest.empty());
-  g_unapproved_calls = 0;
-  OSSL_INDICATOR_set_callback(libctx(), CountUnapproved);
+  UnapprovedCallCounter unapproved(libctx());
 
   MdCtxPtr ctx(EVP_MD_CTX_new());
   EVP_PKEY_CTX *pctx = nullptr;
@@ -537,7 +528,7 @@ TEST_F(RsaSignatureTest, ReportsFipsIndicatorByEntryPoint) {
   ASSERT_TRUE(EVP_DigestSign(ctx.get(), sig.data(), &len, Message(),
                              sizeof(kMessage) - 1));
   EXPECT_EQ(kFipsBuild, FipsIndicator(pctx));
-  EXPECT_EQ(0, g_unapproved_calls);
+  EXPECT_EQ(0, unapproved.count());
 
   PkeyCtxPtr sign = PrehashCtx(key.get(), kRequireAwslc);
   ASSERT_TRUE(sign);
@@ -548,7 +539,7 @@ TEST_F(RsaSignatureTest, ReportsFipsIndicatorByEntryPoint) {
       EVP_PKEY_sign(sign.get(), sig.data(), &len, digest.data(), digest.size()),
       0);
   EXPECT_EQ(0, FipsIndicator(sign.get()));
-  EXPECT_EQ(kFipsBuild, g_unapproved_calls);
+  EXPECT_EQ(kFipsBuild, unapproved.count());
 
   PkeyCtxPtr verify = PrehashCtx(key.get(), kRequireAwslc);
   ASSERT_TRUE(verify);
@@ -557,8 +548,7 @@ TEST_F(RsaSignatureTest, ReportsFipsIndicatorByEntryPoint) {
   EXPECT_EQ(1, EVP_PKEY_verify(verify.get(), sig.data(), len, digest.data(),
                                digest.size()));
   EXPECT_EQ(0, FipsIndicator(verify.get()));
-  EXPECT_EQ(2 * kFipsBuild, g_unapproved_calls);
-  OSSL_INDICATOR_set_callback(libctx(), nullptr);
+  EXPECT_EQ(2 * kFipsBuild, unapproved.count());
 }
 
 // AWS-LC approves PSS only with a digest-length salt, so a 20-byte salt
@@ -576,8 +566,7 @@ TEST_F(RsaSignatureTest, ReportsAwslcVerdictWhenFinalizedInPlace) {
   const std::vector<unsigned char> sig =
       Sign(key.get(), kRequireAwslc, kSignatureDigest, kUnapprovedPss);
   ASSERT_FALSE(sig.empty());
-  g_unapproved_calls = 0;
-  OSSL_INDICATOR_set_callback(libctx(), CountUnapproved);
+  UnapprovedCallCounter unapproved(libctx());
 
   MdCtxPtr sign(EVP_MD_CTX_new());
   EVP_PKEY_CTX *sign_pctx = nullptr;
@@ -593,7 +582,7 @@ TEST_F(RsaSignatureTest, ReportsAwslcVerdictWhenFinalizedInPlace) {
       EVP_DigestSignUpdate(sign.get(), Message(), sizeof(kMessage) - 1));
   ASSERT_TRUE(EVP_DigestSignFinal(sign.get(), out.data(), &len));
   EXPECT_EQ(0, FipsIndicator(sign_pctx));
-  EXPECT_EQ(kFipsBuild, g_unapproved_calls);
+  EXPECT_EQ(kFipsBuild, unapproved.count());
 
   MdCtxPtr verify(EVP_MD_CTX_new());
   EVP_PKEY_CTX *verify_pctx = nullptr;
@@ -607,8 +596,7 @@ TEST_F(RsaSignatureTest, ReportsAwslcVerdictWhenFinalizedInPlace) {
       EVP_DigestVerifyUpdate(verify.get(), Message(), sizeof(kMessage) - 1));
   ASSERT_EQ(1, EVP_DigestVerifyFinal(verify.get(), sig.data(), sig.size()));
   EXPECT_EQ(0, FipsIndicator(verify_pctx));
-  EXPECT_EQ(2 * kFipsBuild, g_unapproved_calls);
-  OSSL_INDICATOR_set_callback(libctx(), nullptr);
+  EXPECT_EQ(2 * kFipsBuild, unapproved.count());
 }
 
 // A wrong signature is 0, not -1, and the reason is AWS-LC's, filed under the
