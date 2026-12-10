@@ -437,6 +437,7 @@ TEST(SSLTest, PaddingAfterEmptyCustomExtension) {
   ASSERT_TRUE(
       SSL_CTX_set_strict_cipher_list(ctx.get(), "ECDHE-RSA-AES128-SHA"));
   ASSERT_TRUE(SSL_CTX_set1_curves_list(ctx.get(), "x25519"));
+  SSL_CTX_set_options(ctx.get(), SSL_OP_NO_TICKET);
   ASSERT_TRUE(SSL_CTX_add_client_custom_ext(ctx.get(), 0x1234, nullptr,
                                             nullptr, nullptr, nullptr,
                                             nullptr));

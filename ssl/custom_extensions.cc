@@ -45,6 +45,7 @@ static int default_add_callback(SSL *ssl, unsigned extension_value,
   if (ssl->server) {
     return 0;
   }
+  *out = nullptr;
   *out_len = 0;
   return 1;
 }
