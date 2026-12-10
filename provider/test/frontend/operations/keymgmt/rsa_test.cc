@@ -643,8 +643,8 @@ TEST_F(RsaKeymgmtTest, DeclaresPssImportTypes) {
             Names(EVP_PKEY_fromdata_settable(ctx.get(), EVP_PKEY_KEYPAIR)));
 }
 
-// AWS-LC's RSASSA-PSS parser decides which restrictions it can enforce, and it
-// refuses before a key is generated.
+// AWS-LC cannot encode a SHA3 digest in RSASSA-PSS-params, so the restriction
+// is refused when set, before a key is generated.
 TEST_F(RsaKeymgmtTest, RefusesPssRestrictionAwslcCannotEnforce) {
   PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), "RSA-PSS", kRequireAwslc));
   ASSERT_TRUE(ctx);
