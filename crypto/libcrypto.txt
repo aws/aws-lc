@@ -2800,8 +2800,11 @@ ec_hash_to_scalar_p384_xmd_sha384 AWS_LC_1.0 PRIVATE
 ec_hash_to_scalar_p384_xmd_sha512_draft07 AWS_LC_1.0 PRIVATE
 ec_jacobian_to_affine AWS_LC_1.0 PRIVATE
 ec_point_mul_scalar_public AWS_LC_1.0 PRIVATE
+ec_random_nonzero_scalar AWS_LC_1.0 PRIVATE
 ec_scalar_from_bytes AWS_LC_1.0 PRIVATE
+ec_scalar_inv0_montgomery AWS_LC_1.0 PRIVATE
 ec_scalar_to_bytes AWS_LC_1.0 PRIVATE
+ec_simple_scalar_inv0_montgomery AWS_LC_1.0 PRIVATE
 get_entropy_source_method_id_FOR_TESTING AWS_LC_1.0 PRIVATE
 get_private_thread_generate_calls_since_seed AWS_LC_1.0 PRIVATE
 get_private_thread_reseed_calls_since_initialization AWS_LC_1.0 PRIVATE
