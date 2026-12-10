@@ -53,4 +53,20 @@ int CRYPTO_refcount_dec_and_test_zero(CRYPTO_refcount_t *in_count) {
   }
 }
 
+OPENSSL_STATIC_ASSERT(alignof(void *) == alignof(_Atomic(void *)),
+                      _Atomic_alters_the_needed_alignment_of_a_pointer)
+OPENSSL_STATIC_ASSERT(sizeof(void *) == sizeof(_Atomic(void *)),
+                      _Atomic_alters_the_size_of_a_pointer)
+
+void *CRYPTO_atomic_load_ptr(void *const *ptr) {
+  return atomic_load_explicit((_Atomic(void *) *)ptr, memory_order_acquire);
+}
+
+int CRYPTO_atomic_compare_exchange_ptr(void **ptr, void **expected,
+                                       void *desired) {
+  return atomic_compare_exchange_strong_explicit(
+      (_Atomic(void *) *)ptr, expected, desired, memory_order_acq_rel,
+      memory_order_acquire);
+}
+
 #endif  // OPENSSL_C11_ATOMIC

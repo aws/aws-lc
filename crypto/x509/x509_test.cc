@@ -36,6 +36,7 @@
 #include "../fipsmodule/pqdsa/internal.h"
 
 #if defined(OPENSSL_THREADS)
+#include <atomic>
 #include <thread>
 #endif
 
@@ -6092,6 +6093,780 @@ TEST(X509Test, NameHash) {
     ASSERT_TRUE(name);
     EXPECT_EQ(t.hash, X509_NAME_hash(name.get()));
     EXPECT_EQ(t.hash_old, X509_NAME_hash_old(name.get()));
+  }
+}
+
+namespace {
+
+// NameAVA is one attribute in a test name. |value| is the contents of an
+// element with tag |tag|.
+struct NameAVA {
+  const char *oid;
+  CBS_ASN1_TAG tag;
+  std::string value;
+};
+using NameRDN = std::vector<NameAVA>;
+
+// EncodeTestName returns the DER encoding of a name with |rdns|, without
+// sorting multi-valued RDNs.
+static std::vector<uint8_t> EncodeTestName(const std::vector<NameRDN> &rdns) {
+  bssl::ScopedCBB cbb;
+  CBB seq;
+  if (!CBB_init(cbb.get(), 64) ||
+      !CBB_add_asn1(cbb.get(), &seq, CBS_ASN1_SEQUENCE)) {
+    return {};
+  }
+  for (const auto &rdn : rdns) {
+    CBB set;
+    if (!CBB_add_asn1(&seq, &set, CBS_ASN1_SET)) {
+      return {};
+    }
+    for (const auto &ava : rdn) {
+      CBB attr, oid, value;
+      if (!CBB_add_asn1(&set, &attr, CBS_ASN1_SEQUENCE) ||
+          !CBB_add_asn1(&attr, &oid, CBS_ASN1_OBJECT) ||
+          !CBB_add_asn1_oid_from_text(&oid, ava.oid, strlen(ava.oid)) ||
+          !CBB_add_asn1(&attr, &value, ava.tag) ||
+          !CBB_add_bytes(&value,
+                         reinterpret_cast<const uint8_t *>(ava.value.data()),
+                         ava.value.size()) ||
+          !CBB_flush(&set)) {
+        return {};
+      }
+    }
+    if (!CBB_flush(&seq)) {
+      return {};
+    }
+  }
+  uint8_t *der = nullptr;
+  size_t der_len = 0;
+  if (!CBB_finish(cbb.get(), &der, &der_len)) {
+    return {};
+  }
+  std::vector<uint8_t> ret(der, der + der_len);
+  OPENSSL_free(der);
+  return ret;
+}
+
+static bssl::UniquePtr<X509_NAME> ParseTestName(
+    const std::vector<uint8_t> &der) {
+  const uint8_t *inp = der.data();
+  bssl::UniquePtr<X509_NAME> name(d2i_X509_NAME(nullptr, &inp, der.size()));
+  if (name != nullptr && inp != der.data() + der.size()) {
+    return nullptr;
+  }
+  return name;
+}
+
+// ParseEagerTestName parses |der| and then recomputes the canonical encoding
+// from the entries, the way a modified name is re-encoded. That path builds the
+// canonical encoding eagerly, so it is the reference for the lazy path.
+static bssl::UniquePtr<X509_NAME> ParseEagerTestName(
+    const std::vector<uint8_t> &der) {
+  bssl::UniquePtr<X509_NAME> name = ParseTestName(der);
+  if (name == nullptr) {
+    return nullptr;
+  }
+  name->modified = 1;
+  if (i2d_X509_NAME(name.get(), nullptr) < 0 || name->modified ||
+      (name->canon_enclen > 0 && name->canon_enc == nullptr)) {
+    return nullptr;
+  }
+  return name;
+}
+
+static bool IsLazyCanonType(CBS_ASN1_TAG tag) {
+  switch (tag) {
+    case V_ASN1_UTF8STRING:
+    case V_ASN1_BMPSTRING:
+    case V_ASN1_UNIVERSALSTRING:
+    case V_ASN1_PRINTABLESTRING:
+    case V_ASN1_T61STRING:
+    case V_ASN1_IA5STRING:
+    case V_ASN1_NUMERICSTRING:
+      return true;
+    default:
+      return false;
+  }
+}
+
+static std::string UCS2(const std::u16string &s) {
+  std::string ret;
+  for (char16_t c : s) {
+    ret.push_back(static_cast<char>(c >> 8));
+    ret.push_back(static_cast<char>(c & 0xff));
+  }
+  return ret;
+}
+
+static std::string UCS4(const std::u32string &s) {
+  std::string ret;
+  for (char32_t c : s) {
+    ret.push_back(static_cast<char>(c >> 24));
+    ret.push_back(static_cast<char>((c >> 16) & 0xff));
+    ret.push_back(static_cast<char>((c >> 8) & 0xff));
+    ret.push_back(static_cast<char>(c & 0xff));
+  }
+  return ret;
+}
+
+static const char kOIDCN[] = "2.5.4.3";
+static const char kOIDO[] = "2.5.4.10";
+static const char kOIDC[] = "2.5.4.6";
+static const char kOIDEmail[] = "1.2.840.113549.1.9.1";
+static const char kOIDUnknown[] = "1.2.3.4.5.6.7.8.9.10.11.12";
+
+// LazyNameTestCorpus returns names that cover every string type, case and
+// whitespace folding, multi-valued RDNs, empty names and values, and lengths
+// on both sides of each DER length-encoding boundary, before and after
+// canonicalization.
+static std::vector<std::vector<NameRDN>> LazyNameTestCorpus() {
+  std::vector<std::vector<NameRDN>> ret = {
+      // Empty name, and a name whose value is empty or all whitespace.
+      {},
+      {{{kOIDCN, V_ASN1_UTF8STRING, ""}}},
+      {{{kOIDCN, V_ASN1_UTF8STRING, " \t\n\v\f\r "}}},
+      {{{kOIDCN, V_ASN1_PRINTABLESTRING, "  "}}},
+      // One name in many encodings. These all canonicalize to "test name".
+      {{{kOIDCN, V_ASN1_UTF8STRING, "Test Name"}}},
+      {{{kOIDCN, V_ASN1_UTF8STRING, "  test   NAME  "}}},
+      {{{kOIDCN, V_ASN1_PRINTABLESTRING, "TEST NAME"}}},
+      {{{kOIDCN, V_ASN1_IA5STRING, "test\tname"}}},
+      {{{kOIDCN, V_ASN1_T61STRING, "Test\r\nName "}}},
+      {{{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"\t\n\v\f\r tEST\t nAME\r ")}}},
+      {{{kOIDCN, V_ASN1_UNIVERSALSTRING, UCS4(U"Test Name")}}},
+      // Same length as "test name" after folding, but a different name.
+      {{{kOIDCN, V_ASN1_UTF8STRING, "Test Nume"}}},
+      {{{kOIDCN, V_ASN1_PRINTABLESTRING, "TEST NAMF"}}},
+      // NumericString is not folded.
+      {{{kOIDCN, V_ASN1_NUMERICSTRING, "123 45"}}},
+      {{{kOIDCN, V_ASN1_NUMERICSTRING, " 123  45 "}}},
+      {{{kOIDCN, V_ASN1_UTF8STRING, "123 45"}}},
+      // Non-ASCII. Only ASCII is lowercased. Latin-1 becomes two UTF-8 bytes.
+      {{{kOIDCN, V_ASN1_UTF8STRING, "T\xc3\xa9st N\xc3\x84me"}}},
+      {{{kOIDCN, V_ASN1_UTF8STRING, "t\xc3\xa9st n\xc3\xa4me"}}},
+      {{{kOIDCN, V_ASN1_T61STRING, "T\xe9st N\xc4me"}}},
+      {{{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"T\x00e9st N\x00c4me")}}},
+      {{{kOIDCN, V_ASN1_UTF8STRING, "\xe2\x82\xac \xf0\x9f\x98\x80"}}},
+      {{{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"\x20ac  ")}}},
+      {{{kOIDCN, V_ASN1_UNIVERSALSTRING, UCS4(U"\x20ac \U0001f600")}}},
+      // U+FEFF is only rejected as the first character.
+      {{{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"a\xfeff")}}},
+      // A NUL character is not whitespace.
+      {{{kOIDCN, V_ASN1_UTF8STRING, std::string("a\0b", 3)}}},
+      // Types that are canonicalized when parsed, as before.
+      {{{kOIDCN, V_ASN1_BIT_STRING, std::string("\x00\xff", 2)}}},
+      {{{kOIDCN, CBS_ASN1_SEQUENCE, std::string("\x02\x01\x05", 3)}}},
+      {{{kOIDO, V_ASN1_UTF8STRING, "Org"}},
+       {{kOIDCN, V_ASN1_BIT_STRING, std::string("\x00\xff", 2)}}},
+      // Typical names, including one that differs from another only in case
+      // and string type.
+      {{{kOIDC, V_ASN1_PRINTABLESTRING, "US"}},
+       {{kOIDO, V_ASN1_UTF8STRING, "Example Org"}},
+       {{kOIDCN, V_ASN1_UTF8STRING, "Example CA"}}},
+      {{{kOIDC, V_ASN1_UTF8STRING, "us"}},
+       {{kOIDO, V_ASN1_PRINTABLESTRING, "EXAMPLE  ORG"}},
+       {{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"example ca")}}},
+      {{{kOIDC, V_ASN1_PRINTABLESTRING, "US"}},
+       {{kOIDO, V_ASN1_UTF8STRING, "Example Org"}},
+       {{kOIDCN, V_ASN1_UTF8STRING, "Example CB"}}},
+      {{{kOIDC, V_ASN1_PRINTABLESTRING, "US"}},
+       {{kOIDCN, V_ASN1_UTF8STRING, "Example CA"}},
+       {{kOIDO, V_ASN1_UTF8STRING, "Example Org"}}},
+      {{{kOIDEmail, V_ASN1_IA5STRING, "Test@Example.COM"}}},
+      {{{kOIDUnknown, V_ASN1_UTF8STRING, "Test Name"}}},
+      // Multi-valued RDNs, in both orders. Canonicalization sorts them.
+      {{{kOIDCN, V_ASN1_UTF8STRING, "b"}, {kOIDO, V_ASN1_UTF8STRING, "a"}},
+       {{kOIDC, V_ASN1_PRINTABLESTRING, "US"}}},
+      {{{kOIDO, V_ASN1_PRINTABLESTRING, "A"}, {kOIDCN, V_ASN1_UTF8STRING, "B"}},
+       {{kOIDC, V_ASN1_PRINTABLESTRING, "US"}}},
+      {{{kOIDCN, V_ASN1_UTF8STRING, "b"},
+        {kOIDO, V_ASN1_UTF8STRING, "a"},
+        {kOIDC, V_ASN1_PRINTABLESTRING, "US"}}},
+      // Repeated attributes.
+      {{{kOIDCN, V_ASN1_UTF8STRING, "a"}}, {{kOIDCN, V_ASN1_UTF8STRING, "a"}}},
+  };
+
+  // Lengths around the one-, two- and three-byte DER length boundaries, where
+  // folding moves the canonical length across a boundary in either
+  // direction.
+  for (size_t len : {126, 127, 128, 129, 255, 256, 257, 65535, 65536}) {
+    ret.push_back({{{kOIDCN, V_ASN1_UTF8STRING, std::string(len, 'A')}}});
+    ret.push_back(
+        {{{kOIDCN, V_ASN1_PRINTABLESTRING, "  " + std::string(len, 'a')}}});
+    ret.push_back(
+        {{{kOIDCN, V_ASN1_T61STRING, std::string(len / 2 + 1, '\xe9')}}});
+    ret.push_back(
+        {{{kOIDCN, V_ASN1_UTF8STRING,
+           std::string(len / 2, 'a') + "     " + std::string(len / 2, 'b')}}});
+  }
+  // Many RDNs, so that only the whole name crosses the length boundaries.
+  for (size_t n : {10, 11, 12, 30, 31, 32, 3000}) {
+    std::vector<NameRDN> name;
+    for (size_t i = 0; i < n; i++) {
+      name.push_back(
+          {{kOIDO, V_ASN1_UTF8STRING, " Unit " + std::to_string(i)}});
+    }
+    ret.push_back(std::move(name));
+  }
+  return ret;
+}
+
+}  // namespace
+
+// The canonical encoding is built lazily. The result must match building it
+// eagerly, as is still done when a modified name is re-encoded, and the
+// length recorded at parse time must be the length of that encoding.
+TEST(X509Test, LazyNameCanonicalization) {
+  std::vector<std::vector<uint8_t>> ders;
+  for (const auto &rdns : LazyNameTestCorpus()) {
+    ders.push_back(EncodeTestName(rdns));
+    ASSERT_FALSE(ders.back().empty());
+  }
+  auto corpus = LazyNameTestCorpus();
+
+  std::vector<bssl::UniquePtr<X509_NAME>> eager;
+  for (size_t i = 0; i < ders.size(); i++) {
+    SCOPED_TRACE(i);
+    bssl::UniquePtr<X509_NAME> name = ParseTestName(ders[i]);
+    ASSERT_TRUE(name);
+
+    // Parsing records the canonical length, but only builds the encoding for
+    // names with value types that |x509_name_canon_len| does not measure.
+    bool lazy = true;
+    for (const auto &rdn : corpus[i]) {
+      for (const auto &ava : rdn) {
+        lazy = lazy && IsLazyCanonType(ava.tag);
+      }
+    }
+    EXPECT_EQ(lazy, name->canon_enc == nullptr);
+
+    // i2d output is the parsed DER.
+    uint8_t *der = nullptr;
+    int der_len = i2d_X509_NAME(name.get(), &der);
+    ASSERT_GE(der_len, 0);
+    bssl::UniquePtr<uint8_t> free_der(der);
+    EXPECT_EQ(Bytes(ders[i]), Bytes(der, der_len));
+    EXPECT_EQ(lazy, name->canon_enc == nullptr);
+
+    bssl::UniquePtr<X509_NAME> ref = ParseEagerTestName(ders[i]);
+    ASSERT_TRUE(ref);
+    EXPECT_EQ(ref->canon_enclen, name->canon_enclen);
+    EXPECT_EQ(X509_NAME_hash(ref.get()), X509_NAME_hash(name.get()));
+    const uint8_t *canon = x509_name_get_canon(name.get());
+    ASSERT_TRUE(canon);
+    EXPECT_EQ(
+        Bytes(static_cast<const uint8_t *>(ref->canon_enc), ref->canon_enclen),
+        Bytes(canon, name->canon_enclen));
+    // The cached encoding is reused.
+    EXPECT_EQ(canon, x509_name_get_canon(name.get()));
+    eager.push_back(std::move(ref));
+  }
+
+  // Every pair of names compares the same as their eager references. Each
+  // comparison uses freshly parsed names, so it starts with nothing cached.
+  for (size_t i = 0; i < ders.size(); i++) {
+    for (size_t j = 0; j < ders.size(); j++) {
+      // Long names are only compared with each other, to keep the test fast.
+      // Their lengths differ from every short name.
+      if ((ders[i].size() > 1024) != (ders[j].size() > 1024)) {
+        continue;
+      }
+      SCOPED_TRACE(i);
+      SCOPED_TRACE(j);
+      bssl::UniquePtr<X509_NAME> a = ParseTestName(ders[i]);
+      bssl::UniquePtr<X509_NAME> b = ParseTestName(ders[j]);
+      ASSERT_TRUE(a);
+      ASSERT_TRUE(b);
+      bool a_lazy = a->canon_enc == nullptr, b_lazy = b->canon_enc == nullptr;
+      int expected = X509_NAME_cmp(eager[i].get(), eager[j].get());
+      EXPECT_EQ(expected, X509_NAME_cmp(a.get(), b.get()));
+      EXPECT_EQ(-expected, X509_NAME_cmp(b.get(), a.get()));
+      // Names of different canonical length, or with the same DER, are
+      // ordered without building the encoding.
+      if (a->canon_enclen != b->canon_enclen || ders[i] == ders[j]) {
+        EXPECT_EQ(a_lazy, a->canon_enc == nullptr);
+        EXPECT_EQ(b_lazy, b->canon_enc == nullptr);
+      }
+      // Comparing with an eager name gives the same result.
+      EXPECT_EQ(expected, X509_NAME_cmp(a.get(), eager[j].get()));
+    }
+  }
+}
+
+// Names that cannot be canonicalized are rejected when parsed, with the error
+// that canonicalizing them reports.
+TEST(X509Test, LazyNameCanonicalizationErrors) {
+  const struct {
+    std::vector<NameRDN> rdns;
+    int lib, reason;
+  } kTests[] = {
+      {{{{kOIDCN, V_ASN1_UTF8STRING, "\xff"}}},
+       ERR_LIB_ASN1,
+       ASN1_R_INVALID_UTF8STRING},
+      {{{{kOIDCN, V_ASN1_UTF8STRING, "\xc0\x80"}}},
+       ERR_LIB_ASN1,
+       ASN1_R_INVALID_UTF8STRING},
+      {{{{kOIDCN, V_ASN1_UTF8STRING, "\xed\xa0\x80"}}},
+       ERR_LIB_ASN1,
+       ASN1_R_INVALID_UTF8STRING},
+      {{{{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"a\xd800")}}},
+       ERR_LIB_ASN1,
+       ASN1_R_INVALID_BMPSTRING},
+      {{{{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"\xfffe")}}},
+       ERR_LIB_ASN1,
+       ASN1_R_INVALID_BMPSTRING},
+      {{{{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"\xfeff\x0061")}}},
+       ERR_LIB_ASN1,
+       ASN1_R_ILLEGAL_CHARACTERS},
+      {{{{kOIDCN, V_ASN1_UNIVERSALSTRING, UCS4(U"\xfeff")}}},
+       ERR_LIB_ASN1,
+       ASN1_R_ILLEGAL_CHARACTERS},
+      {{{{kOIDCN, V_ASN1_UNIVERSALSTRING, UCS4(U"a\x110000")}}},
+       ERR_LIB_ASN1,
+       ASN1_R_INVALID_UNIVERSALSTRING},
+      // The first entry that cannot be canonicalized determines the error,
+      // even if a later entry would be canonicalized at parse time.
+      {{{{kOIDCN, V_ASN1_UTF8STRING, "ok"}},
+        {{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"\xdfff")}},
+        {{kOIDCN, V_ASN1_BIT_STRING, std::string("\x00", 1)}}},
+       ERR_LIB_ASN1,
+       ASN1_R_INVALID_BMPSTRING},
+      {{{{kOIDCN, V_ASN1_BIT_STRING, std::string("\x00", 1)}},
+        {{kOIDCN, V_ASN1_UTF8STRING, "\xff"}}},
+       ERR_LIB_ASN1,
+       ASN1_R_INVALID_UTF8STRING},
+  };
+  for (const auto &t : kTests) {
+    std::vector<uint8_t> der = EncodeTestName(t.rdns);
+    ASSERT_FALSE(der.empty());
+    SCOPED_TRACE(Bytes(der));
+    ERR_clear_error();
+    EXPECT_FALSE(ParseTestName(der));
+    uint32_t err = ERR_get_error();
+    EXPECT_EQ(t.lib, ERR_GET_LIB(err));
+    EXPECT_EQ(t.reason, ERR_GET_REASON(err));
+    // The name decoder then reports that it failed.
+    err = ERR_get_error();
+    EXPECT_EQ(ERR_LIB_X509, ERR_GET_LIB(err));
+    EXPECT_EQ(ERR_R_ASN1_LIB, ERR_GET_REASON(err));
+    EXPECT_EQ(0u, ERR_get_error());
+  }
+}
+
+// Modifying a parsed name makes later comparisons use the new contents,
+// whether or not the canonical encoding had been built.
+TEST(X509Test, LazyNameModifiedAfterParse) {
+  const std::vector<uint8_t> der =
+      EncodeTestName({{{kOIDCN, V_ASN1_UTF8STRING, "Test Name"}}});
+  const std::vector<uint8_t> der_more =
+      EncodeTestName({{{kOIDCN, V_ASN1_UTF8STRING, "Test Name"}},
+                      {{kOIDO, V_ASN1_UTF8STRING, "Org"}}});
+  bssl::UniquePtr<X509_NAME> more = ParseTestName(der_more);
+  ASSERT_TRUE(more);
+  bssl::UniquePtr<X509_NAME> more_eager = ParseEagerTestName(der_more);
+  ASSERT_TRUE(more_eager);
+
+  for (bool build_first : {false, true}) {
+    SCOPED_TRACE(build_first);
+    bssl::UniquePtr<X509_NAME> name = ParseTestName(der);
+    ASSERT_TRUE(name);
+    bssl::UniquePtr<X509_NAME> orig = ParseTestName(der);
+    ASSERT_TRUE(orig);
+    if (build_first) {
+      ASSERT_TRUE(x509_name_get_canon(name.get()));
+    }
+    EXPECT_EQ(0, X509_NAME_cmp(name.get(), orig.get()));
+    EXPECT_NE(0, X509_NAME_cmp(name.get(), more.get()));
+
+    ASSERT_TRUE(X509_NAME_add_entry_by_txt(
+        name.get(), "O", MBSTRING_UTF8,
+        reinterpret_cast<const uint8_t *>("Org"), -1, -1, 0));
+    EXPECT_EQ(0, X509_NAME_cmp(name.get(), more.get()));
+    EXPECT_EQ(0, X509_NAME_cmp(more.get(), name.get()));
+    EXPECT_EQ(X509_NAME_cmp(more_eager.get(), orig.get()),
+              X509_NAME_cmp(name.get(), orig.get()));
+    EXPECT_EQ(X509_NAME_hash(more.get()), X509_NAME_hash(name.get()));
+    uint8_t *out = nullptr;
+    int out_len = i2d_X509_NAME(name.get(), &out);
+    ASSERT_GE(out_len, 0);
+    bssl::UniquePtr<uint8_t> free_out(out);
+    EXPECT_EQ(Bytes(der_more), Bytes(out, out_len));
+
+    // Deleting the entry restores the original name.
+    X509_NAME_ENTRY_free(X509_NAME_delete_entry(name.get(), 1));
+    EXPECT_EQ(0, X509_NAME_cmp(name.get(), orig.get()));
+    EXPECT_EQ(X509_NAME_hash(orig.get()), X509_NAME_hash(name.get()));
+    EXPECT_NE(0, X509_NAME_cmp(more.get(), name.get()));
+  }
+
+  // A name built by hand is canonicalized when it is first encoded or
+  // compared, as before.
+  bssl::UniquePtr<X509_NAME> built(X509_NAME_new());
+  ASSERT_TRUE(built);
+  ASSERT_TRUE(X509_NAME_add_entry_by_txt(
+      built.get(), "CN", MBSTRING_UTF8,
+      reinterpret_cast<const uint8_t *>("  TEST name"), -1, -1, 0));
+  bssl::UniquePtr<X509_NAME> orig = ParseTestName(der);
+  ASSERT_TRUE(orig);
+  EXPECT_EQ(0, X509_NAME_cmp(orig.get(), built.get()));
+  EXPECT_FALSE(built->modified);
+  EXPECT_TRUE(built->canon_enc);
+
+  // A hand-built name that cannot be canonicalized fails to encode and
+  // compare, as before.
+  bssl::UniquePtr<X509_NAME> bad(X509_NAME_new());
+  ASSERT_TRUE(bad);
+  ASSERT_TRUE(X509_NAME_add_entry_by_txt(
+      bad.get(), "CN", V_ASN1_UTF8STRING,
+      reinterpret_cast<const uint8_t *>("\xff"), 1, -1, 0));
+  EXPECT_LT(i2d_X509_NAME(bad.get(), nullptr), 0);
+  ERR_clear_error();
+}
+
+// |X509_NAME_dup|, |X509_NAME_set| and sharing a name between certificates
+// work whether or not the canonical encoding has been built.
+TEST(X509Test, LazyNameDupAndSet) {
+  const std::vector<uint8_t> der =
+      EncodeTestName({{{kOIDC, V_ASN1_PRINTABLESTRING, "US"}},
+                      {{kOIDCN, V_ASN1_UTF8STRING, " Test  Name"}}});
+  const std::vector<uint8_t> other_der =
+      EncodeTestName({{{kOIDC, V_ASN1_UTF8STRING, "us"}},
+                      {{kOIDCN, V_ASN1_PRINTABLESTRING, "TEST NAME"}}});
+  bssl::UniquePtr<X509_NAME> other = ParseTestName(other_der);
+  ASSERT_TRUE(other);
+
+  for (bool build_first : {false, true}) {
+    SCOPED_TRACE(build_first);
+    bssl::UniquePtr<X509_NAME> name = ParseTestName(der);
+    ASSERT_TRUE(name);
+    if (build_first) {
+      ASSERT_TRUE(x509_name_get_canon(name.get()));
+    }
+
+    bssl::UniquePtr<X509_NAME> dup(X509_NAME_dup(name.get()));
+    ASSERT_TRUE(dup);
+    EXPECT_EQ(name->canon_enclen, dup->canon_enclen);
+    EXPECT_FALSE(dup->canon_enc);
+    EXPECT_EQ(0, X509_NAME_cmp(dup.get(), other.get()));
+    EXPECT_EQ(0, X509_NAME_cmp(name.get(), dup.get()));
+    EXPECT_EQ(X509_NAME_hash(name.get()), X509_NAME_hash(dup.get()));
+
+    // The same name set on two certificates. Each holds its own copy.
+    bssl::UniquePtr<X509> cert1(X509_new()), cert2(X509_new());
+    ASSERT_TRUE(cert1);
+    ASSERT_TRUE(cert2);
+    ASSERT_TRUE(X509_set_subject_name(cert1.get(), name.get()));
+    ASSERT_TRUE(X509_set_subject_name(cert2.get(), name.get()));
+    ASSERT_TRUE(X509_set_issuer_name(cert1.get(), dup.get()));
+    name.reset();
+    dup.reset();
+    EXPECT_EQ(0, X509_subject_name_cmp(cert1.get(), cert2.get()));
+    EXPECT_EQ(0, X509_NAME_cmp(X509_get_issuer_name(cert1.get()),
+                               X509_get_subject_name(cert2.get())));
+    EXPECT_EQ(0,
+              X509_NAME_cmp(X509_get_subject_name(cert1.get()), other.get()));
+
+    // |X509_NAME_set| replaces a name that has a cached encoding.
+    X509_NAME *standalone = X509_NAME_dup(X509_get_subject_name(cert2.get()));
+    ASSERT_TRUE(standalone);
+    bssl::UniquePtr<X509_NAME> copy(standalone);
+    ASSERT_TRUE(x509_name_get_canon(standalone));
+    ASSERT_TRUE(X509_NAME_set(&standalone, other.get()));
+    copy.release();
+    copy.reset(standalone);
+    EXPECT_EQ(0, X509_NAME_cmp(copy.get(), other.get()));
+    EXPECT_EQ(0, X509_NAME_cmp(copy.get(), X509_get_subject_name(cert1.get())));
+  }
+}
+
+#if defined(OPENSSL_THREADS)
+// Many threads using the canonical encoding of the same name for the first
+// time at once must all get the same result. Run this under TSan.
+TEST(X509Test, LazyNameThreads) {
+  const std::vector<uint8_t> der =
+      EncodeTestName({{{kOIDC, V_ASN1_PRINTABLESTRING, "US"}},
+                      {{kOIDO, V_ASN1_UTF8STRING, "Example  Org"}},
+                      {{kOIDCN, V_ASN1_UTF8STRING, "Test Name"}}});
+  // The same canonical length as |der| but different contents, so comparing
+  // the two needs the canonical encoding.
+  const std::vector<uint8_t> same_len_der =
+      EncodeTestName({{{kOIDC, V_ASN1_PRINTABLESTRING, "US"}},
+                      {{kOIDO, V_ASN1_UTF8STRING, "Example Org"}},
+                      {{kOIDCN, V_ASN1_UTF8STRING, "Test Nume"}}});
+  // The same name in another encoding.
+  const std::vector<uint8_t> equal_der =
+      EncodeTestName({{{kOIDC, V_ASN1_UTF8STRING, "us"}},
+                      {{kOIDO, V_ASN1_PRINTABLESTRING, "EXAMPLE ORG"}},
+                      {{kOIDCN, V_ASN1_BMPSTRING, UCS2(u"test name")}}});
+  bssl::UniquePtr<X509_NAME> eager = ParseEagerTestName(der);
+  bssl::UniquePtr<X509_NAME> same_len = ParseEagerTestName(same_len_der);
+  ASSERT_TRUE(eager);
+  ASSERT_TRUE(same_len);
+  const int expected_cmp = X509_NAME_cmp(eager.get(), same_len.get());
+  ASSERT_NE(0, expected_cmp);
+  const uint32_t expected_hash = X509_NAME_hash(eager.get());
+
+  const size_t kNumThreads = 10;
+  for (int iteration = 0; iteration < 20; iteration++) {
+    bssl::UniquePtr<X509_NAME> name = ParseTestName(der);
+    bssl::UniquePtr<X509_NAME> equal = ParseTestName(equal_der);
+    ASSERT_TRUE(name);
+    ASSERT_TRUE(equal);
+    ASSERT_FALSE(name->canon_enc);
+    ASSERT_FALSE(equal->canon_enc);
+
+    std::atomic<size_t> ready(0);
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < kNumThreads; i++) {
+      threads.emplace_back([&, i] {
+        ready++;
+        while (ready < kNumThreads) {
+        }
+        switch (i % 4) {
+          case 0:
+            EXPECT_EQ(expected_cmp, X509_NAME_cmp(name.get(), same_len.get()));
+            break;
+          case 1:
+            EXPECT_EQ(0, X509_NAME_cmp(equal.get(), name.get()));
+            break;
+          case 2:
+            EXPECT_EQ(expected_hash, X509_NAME_hash(name.get()));
+            break;
+          case 3: {
+            const uint8_t *canon = x509_name_get_canon(name.get());
+            ASSERT_TRUE(canon);
+            EXPECT_EQ(Bytes(static_cast<const uint8_t *>(eager->canon_enc),
+                            eager->canon_enclen),
+                      Bytes(canon, name->canon_enclen));
+            break;
+          }
+        }
+      });
+    }
+    for (auto &thread : threads) {
+      thread.join();
+    }
+    EXPECT_TRUE(name->canon_enc);
+  }
+}
+
+// Verifying against a shared store from many threads, with roots and chains
+// whose canonical encodings have not been built, while other threads add to
+// the store. Run this under TSan.
+TEST(X509Test, LazyNameStoreThreads) {
+  bssl::UniquePtr<X509> other1(CertFromPEM(kCRLTestRoot));
+  bssl::UniquePtr<X509> other2(CertFromPEM(kCRLTestLeaf));
+  ASSERT_TRUE(other1);
+  ASSERT_TRUE(other2);
+
+  for (int iteration = 0; iteration < 5; iteration++) {
+    bssl::UniquePtr<X509> root(CertFromPEM(kRootCAPEM));
+    bssl::UniquePtr<X509> shared_leaf(CertFromPEM(kLeafPEM));
+    bssl::UniquePtr<X509> shared_int(CertFromPEM(kIntermediatePEM));
+    ASSERT_TRUE(root);
+    ASSERT_TRUE(shared_leaf);
+    ASSERT_TRUE(shared_int);
+    bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+    ASSERT_TRUE(store);
+    ASSERT_TRUE(X509_STORE_add_cert(store.get(), root.get()));
+
+    const size_t kNumThreads = 8;
+    std::atomic<size_t> ready(0);
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < kNumThreads; i++) {
+      threads.emplace_back([&, i] {
+        ready++;
+        while (ready < kNumThreads) {
+        }
+        if (i == 0) {
+          EXPECT_TRUE(X509_STORE_add_cert(store.get(), other1.get()));
+          EXPECT_TRUE(X509_STORE_add_cert(store.get(), other2.get()));
+          return;
+        }
+        // Odd threads parse their own chain. Even threads share one.
+        bssl::UniquePtr<X509> leaf, intermediate;
+        if (i % 2) {
+          leaf = CertFromPEM(kLeafPEM);
+          intermediate = CertFromPEM(kIntermediatePEM);
+        } else {
+          leaf = bssl::UpRef(shared_leaf);
+          intermediate = bssl::UpRef(shared_int);
+        }
+        ASSERT_TRUE(leaf);
+        ASSERT_TRUE(intermediate);
+        bssl::UniquePtr<STACK_OF(X509)> intermediates =
+            CertsToStack({intermediate.get()});
+        ASSERT_TRUE(intermediates);
+        bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+        ASSERT_TRUE(ctx);
+        ASSERT_TRUE(X509_STORE_CTX_init(ctx.get(), store.get(), leaf.get(),
+                                        intermediates.get()));
+        X509_STORE_CTX_set_time_posix(ctx.get(), /*flags=*/0, kReferenceTime);
+        EXPECT_TRUE(X509_verify_cert(ctx.get()));
+        EXPECT_EQ(X509_V_OK, X509_STORE_CTX_get_error(ctx.get()));
+      });
+    }
+    for (auto &thread : threads) {
+      thread.join();
+    }
+  }
+}
+#endif  // OPENSSL_THREADS
+
+// ReparseCert round-trips |cert| through DER, so that its names are parsed and
+// their canonical encodings are not built.
+static bssl::UniquePtr<X509> ReparseCert(X509 *cert) {
+  uint8_t *der = nullptr;
+  int der_len = i2d_X509(cert, &der);
+  if (der_len < 0) {
+    return nullptr;
+  }
+  bssl::UniquePtr<uint8_t> free_der(der);
+  const uint8_t *inp = der;
+  return bssl::UniquePtr<X509>(d2i_X509(nullptr, &inp, der_len));
+}
+
+// MakeNamedTestCert is |MakeTestCert| with names given as an encoded string of
+// type |type|.
+static bssl::UniquePtr<X509> MakeNamedTestCert(
+    int issuer_type, const std::string &issuer, int subject_type,
+    const std::string &subject, EVP_PKEY *key, EVP_PKEY *signer, bool is_ca) {
+  bssl::UniquePtr<X509> cert = MakeTestCert("unused", "unused", key, is_ca);
+  bssl::UniquePtr<X509_NAME> issuer_name(X509_NAME_new()),
+      subject_name(X509_NAME_new());
+  if (cert == nullptr || issuer_name == nullptr || subject_name == nullptr ||
+      !X509_NAME_add_entry_by_txt(
+          issuer_name.get(), "CN", issuer_type,
+          reinterpret_cast<const uint8_t *>(issuer.data()), issuer.size(), -1,
+          0) ||
+      !X509_NAME_add_entry_by_txt(
+          subject_name.get(), "CN", subject_type,
+          reinterpret_cast<const uint8_t *>(subject.data()), subject.size(), -1,
+          0) ||
+      !X509_set_issuer_name(cert.get(), issuer_name.get()) ||
+      !X509_set_subject_name(cert.get(), subject_name.get()) ||
+      !X509_sign(cert.get(), signer, EVP_sha256())) {
+    return nullptr;
+  }
+  return ReparseCert(cert.get());
+}
+
+// A store with many roots whose names are equal after canonicalization, or
+// have the same canonical length, finds issuers by canonical name.
+TEST(X509Test, LazyNameStoreSharedNames) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<EVP_PKEY> other_key(EVP_PKEY_new());
+  ASSERT_TRUE(other_key);
+  {
+    bssl::UniquePtr<EVP_PKEY_CTX> pctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
+    ASSERT_TRUE(pctx);
+    ASSERT_TRUE(EVP_PKEY_keygen_init(pctx.get()));
+    ASSERT_TRUE(EVP_PKEY_CTX_set_ec_paramgen_curve_nid(pctx.get(),
+                                                       NID_X9_62_prime256v1));
+    EVP_PKEY *raw = nullptr;
+    ASSERT_TRUE(EVP_PKEY_keygen(pctx.get(), &raw));
+    other_key.reset(raw);
+  }
+
+  // Roots named "Shared Root" in five encodings, all with |key|.
+  const std::vector<std::pair<int, std::string>> kSharedNames = {
+      {V_ASN1_UTF8STRING, "Shared Root"},
+      {V_ASN1_PRINTABLESTRING, "SHARED ROOT"},
+      {V_ASN1_UTF8STRING, "  shared   root "},
+      {V_ASN1_IA5STRING, "Shared\tRoot"},
+      {V_ASN1_T61STRING, "sHARED rOOT"},
+  };
+  // Decoys with the same canonical length, and with other lengths, signed by
+  // |other_key|.
+  const std::vector<std::string> kDecoys = {"Shared Rooz", "Shared Roos",
+                                            "Shared Ro",   "Shared Rooooot",
+                                            "AAAAAAAAAAA", "zzzzzzzzzzz"};
+  std::vector<bssl::UniquePtr<X509>> roots;
+  for (const auto &n : kSharedNames) {
+    const std::string &value = n.second;
+    roots.push_back(MakeNamedTestCert(n.first, value, n.first, value, key.get(),
+                                      key.get(), /*is_ca=*/true));
+    ASSERT_TRUE(roots.back());
+  }
+  std::vector<bssl::UniquePtr<X509>> decoys;
+  for (const auto &n : kDecoys) {
+    decoys.push_back(MakeNamedTestCert(V_ASN1_UTF8STRING, n, V_ASN1_UTF8STRING,
+                                       n, other_key.get(), other_key.get(),
+                                       /*is_ca=*/true));
+    ASSERT_TRUE(decoys.back());
+  }
+  // The intermediate's issuer has a DER encoding that matches no root.
+  bssl::UniquePtr<X509> intermediate = MakeNamedTestCert(
+      V_ASN1_BMPSTRING, UCS2(u"shared root"), V_ASN1_UTF8STRING, "Intermediate",
+      key.get(), key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(intermediate);
+  bssl::UniquePtr<X509> leaf =
+      MakeNamedTestCert(V_ASN1_UTF8STRING, "Intermediate", V_ASN1_UTF8STRING,
+                        "Leaf", key.get(), key.get(), /*is_ca=*/false);
+  ASSERT_TRUE(leaf);
+
+  // Add the roots in several orders.
+  for (int order = 0; order < 3; order++) {
+    SCOPED_TRACE(order);
+    std::vector<X509 *> all;
+    for (const auto &r : roots) {
+      all.push_back(r.get());
+    }
+    for (const auto &d : decoys) {
+      all.push_back(d.get());
+    }
+    if (order == 1) {
+      std::reverse(all.begin(), all.end());
+    } else if (order == 2) {
+      std::rotate(all.begin(), all.begin() + 4, all.end());
+    }
+    // Fresh copies, so that no canonical encoding is cached yet.
+    std::vector<bssl::UniquePtr<X509>> fresh;
+    bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+    ASSERT_TRUE(store);
+    for (X509 *cert : all) {
+      fresh.push_back(ReparseCert(cert));
+      ASSERT_TRUE(fresh.back());
+      ASSERT_TRUE(X509_STORE_add_cert(store.get(), fresh.back().get()));
+    }
+
+    bssl::UniquePtr<X509> my_int = ReparseCert(intermediate.get());
+    bssl::UniquePtr<X509> my_leaf = ReparseCert(leaf.get());
+    ASSERT_TRUE(my_int);
+    ASSERT_TRUE(my_leaf);
+    bssl::UniquePtr<STACK_OF(X509)> intermediates =
+        CertsToStack({my_int.get()});
+    ASSERT_TRUE(intermediates);
+    bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+    ASSERT_TRUE(ctx);
+    ASSERT_TRUE(X509_STORE_CTX_init(ctx.get(), store.get(), my_leaf.get(),
+                                    intermediates.get()));
+    X509_STORE_CTX_set_time_posix(ctx.get(), /*flags=*/0, kReferenceTime);
+    EXPECT_TRUE(X509_verify_cert(ctx.get()));
+    EXPECT_EQ(X509_V_OK, X509_STORE_CTX_get_error(ctx.get()));
+
+    // Lookups sorted the store by |X509_subject_name_cmp|.
+    STACK_OF(X509_OBJECT) *objs = X509_STORE_get0_objects(store.get());
+    ASSERT_EQ(all.size(), sk_X509_OBJECT_num(objs));
+    for (size_t i = 1; i < sk_X509_OBJECT_num(objs); i++) {
+      EXPECT_LE(X509_subject_name_cmp(
+                    X509_OBJECT_get0_X509(sk_X509_OBJECT_value(objs, i - 1)),
+                    X509_OBJECT_get0_X509(sk_X509_OBJECT_value(objs, i))),
+                0);
+    }
+
+    // Every root with the shared name matches the intermediate's issuer.
+    bssl::UniquePtr<STACK_OF(X509)> matches(X509_STORE_CTX_get1_certs(
+        ctx.get(), X509_get_issuer_name(my_int.get())));
+    ASSERT_TRUE(matches);
+    EXPECT_EQ(roots.size(), sk_X509_num(matches.get()));
+    for (X509 *match : matches.get()) {
+      EXPECT_EQ(0, X509_NAME_cmp(X509_get_subject_name(match),
+                                 X509_get_issuer_name(my_int.get())));
+    }
   }
 }
 
