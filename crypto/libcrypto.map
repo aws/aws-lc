@@ -801,6 +801,7 @@ AWS_LC_1.0 {
     DSA_up_ref;
     DSA_verify;
     DSAparams_dup;
+    ECDH_KDF_X9_62;
     ECDH_compute_key;
     ECDH_compute_key_fips;
     ECDSA_SIG_free;

@@ -402,6 +402,7 @@ add_library(
   dsa/dsa.c
   dsa/dsa_asn1.c
   ecdh_extra/ecdh_extra.c
+  ecdh_extra/x963kdf.c
   ecdsa_extra/ecdsa_asn1.c
   ec_extra/ec_asn1.c
   ec_extra/ec_brainpool.c
@@ -790,6 +791,7 @@ if(BUILD_TESTING)
     constant_time_test.cc
     crypto_test.cc
     ecdh_extra/ecdh_test.cc
+    ecdh_extra/x963kdf_test.cc
     decrepit/blowfish/blowfish_test.cc
     decrepit/cast/cast_test.cc
     decrepit/cfb/cfb_test.cc
