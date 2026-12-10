@@ -68,6 +68,12 @@ Password-based encryption (`-k`, `-pass`, `-kfile`, `-S`, `-salt`, `-pbkdf2`, an
 
 Keys default to private-key PEM input, including for verification, which uses the public component of that key. Encryption or verification with a public-key PEM requires `-pubin -inkey <public-key>`. Signing and decryption reject `-pubin`. Private-key loading supports the existing `-passin` password sources for encrypted keys. Output write and flush failures return a nonzero exit status.
 
+### genrsa
+
+Like OpenSSL 1.1.1, `genrsa` writes the traditional `RSA PRIVATE KEY` PEM form; with a cipher option such as `-des3` or `-aes256`, the key is encrypted with the PEM `Proc-Type`/`DEK-Info` headers of RFC 1423. OpenSSL 3.0 and later write PKCS#8 instead unless given `-traditional`.
+
+Traditional PEM encryption derives the key from the passphrase using MD5 with an iteration count of one, even with `-aes256`. This makes offline password guessing cheaper than with encrypted PKCS#8. Unless a consumer requires the traditional format, use `openssl pkcs8 -topk8` to write encrypted PKCS#8 with PBKDF2 instead.
+
 ## rehash
 
 `openssl rehash [-compat] [cert-directory]` indexes PEM certificates and CRLs in files ending in `.pem`, `.crt`, `.cer`, or `.crl`. By default it creates modern SHA-1 name-hash links. `-compat` creates both modern SHA-1 and legacy MD5 name-hash links for certificate subjects and CRL issuers. These hashes are directory lookup identifiers, not certificate fingerprints or signature algorithms.
