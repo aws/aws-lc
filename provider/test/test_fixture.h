@@ -18,6 +18,7 @@
 #include <gtest/gtest.h>
 
 #include <openssl/bio.h>
+#include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -119,6 +120,16 @@ inline std::set<std::string> Names(const OSSL_PARAM *params) {
     names.insert(p->key);
   }
   return names;
+}
+
+// The context's "fips-indicator", or -1 when get_params fails.
+inline int FipsIndicator(EVP_PKEY_CTX *ctx) {
+  int approved = -1;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR,
+                               &approved),
+      OSSL_PARAM_construct_end()};
+  return EVP_PKEY_CTX_get_params(ctx, params) ? approved : -1;
 }
 
 // Counts calls to the FIPS indicator callback on |libctx| while in scope, and
