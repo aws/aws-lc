@@ -74,8 +74,9 @@ int awslc_prov_param_set_octet_string(const AWSLC_PROV_CTX *ctx,
                                       const void *value, size_t len) {
   OSSL_PARAM *p = OSSL_PARAM_locate(params, key);
 
-  return p == NULL || awslc_prov_param_settled(
-                          ctx, OSSL_PARAM_set_octet_string(p, value, len), key);
+  return p == NULL || awslc_prov_param_string_settled(
+                          ctx, p, OSSL_PARAM_OCTET_STRING,
+                          OSSL_PARAM_set_octet_string(p, value, len), key);
 }
 
 int awslc_prov_param_get_digest(const AWSLC_PROV_CTX *ctx, const OSSL_PARAM *p,
