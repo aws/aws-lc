@@ -110,47 +110,29 @@ int awslc_prov_param_set_bn(const AWSLC_PROV_CTX *provctx,
   return AWSLC_PROV_CALL_END(&call, ok, key);
 }
 
-int awslc_prov_param_encode_bns(const AWSLC_PROV_CTX *ctx,
-                                const AWSLC_PROV_PARAM_BN *bns, size_t count,
-                                OSSL_PARAM *params, unsigned char **buffer,
-                                size_t *size) {
+int awslc_prov_param_encode_bn(const AWSLC_PROV_CTX *ctx,
+                               const AWSLC_PROV_PARAM_BN *bn, OSSL_PARAM *param,
+                               unsigned char **buffer, size_t *size) {
   unsigned char *out = NULL;
-  size_t total = 0;
-  size_t offset = 0;
-  int ok = 1;
+  size_t len = 0;
+  size_t written = 0;
   AWSLC_PROV_CALL call;
 
   *buffer = NULL;
   *size = 0;
-  if (count == 0) {
-    return 1;
-  }
-
   awslc_prov_call_begin(&call, ctx);
-  for (size_t i = 0; ok && i < count; i++) {
-    size_t len = 0;
-
-    ok = awslc_prov_bn_to_bytes(bns[i].bn, 0, NULL, 0, &len);
-    params[i] = OSSL_PARAM_construct_BN(bns[i].key, NULL, len);
-    total += len;
-  }
+  int ok = awslc_prov_bn_to_bytes(bn->bn, 0, NULL, 0, &len);
   if (ok) {
-    out = awslc_prov_zalloc(total);
+    out = awslc_prov_zalloc(len);
     ok = out != NULL;
   }
-  for (size_t i = 0; ok && i < count; i++) {
-    size_t written = 0;
-
-    params[i].data = out + offset;
-    ok = awslc_prov_bn_to_bytes(bns[i].bn, 0, out + offset,
-                                params[i].data_size, &written);
-    offset += params[i].data_size;
-  }
-  if (!AWSLC_PROV_CALL_END(&call, ok, NULL)) {
-    awslc_prov_clear_free(out, total);
+  ok = ok && awslc_prov_bn_to_bytes(bn->bn, 0, out, len, &written);
+  if (!AWSLC_PROV_CALL_END(&call, ok, bn->key)) {
+    awslc_prov_clear_free(out, len);
     return 0;
   }
+  *param = OSSL_PARAM_construct_BN(bn->key, out, len);
   *buffer = out;
-  *size = total;
+  *size = len;
   return 1;
 }
