@@ -1383,10 +1383,12 @@ TEST(ChaChaPoly1305Test, ABI) {
 #if defined(OPENSSL_X86_64)
     CHECK_ABI(chacha20_poly1305_open_sse41, buf.get(), buf.get(), len,
               buf.get(), len % 128, &open_ctx);
-    if (CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI2_capable()) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+    if (chacha20_poly1305_avx2_capable()) {
       CHECK_ABI(chacha20_poly1305_open_avx2, buf.get(), buf.get(), len,
                 buf.get(), len % 128, &open_ctx);
     }
+#endif
 #else
     CHECK_ABI(chacha20_poly1305_open, buf.get(), buf.get(), len, buf.get(),
               len % 128, &open_ctx);
@@ -1399,10 +1401,12 @@ TEST(ChaChaPoly1305Test, ABI) {
 #if defined(OPENSSL_X86_64)
     CHECK_ABI(chacha20_poly1305_seal_sse41, buf.get(), buf.get(), len,
               buf.get(), len % 128, &seal_ctx);
-    if (CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI2_capable()) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+    if (chacha20_poly1305_avx2_capable()) {
       CHECK_ABI(chacha20_poly1305_seal_avx2, buf.get(), buf.get(), len,
                 buf.get(), len % 128, &seal_ctx);
     }
+#endif
 #else
     CHECK_ABI(chacha20_poly1305_seal, buf.get(), buf.get(), len, buf.get(),
               len % 128, &seal_ctx);

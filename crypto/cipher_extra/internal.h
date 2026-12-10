@@ -147,11 +147,16 @@ OPENSSL_INLINE int chacha20_poly1305_asm_capable(void) {
 #endif
 }
 
-// chacha20_poly1305_open is defined in chacha20_poly1305_*.pl. It decrypts
-// |plaintext_len| bytes from |ciphertext| and writes them to |out_plaintext|.
-// Additional input parameters are passed in |aead_data->in|. On exit, it will
-// write calculated tag value to |aead_data->out.tag|, which the caller must
-// check.
+#if defined(OPENSSL_X86_64) && !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+OPENSSL_INLINE int chacha20_poly1305_avx2_capable(void) {
+  return CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI2_capable();
+}
+#endif
+
+// chacha20_poly1305_open decrypts |plaintext_len| bytes from |ciphertext| and
+// writes them to |out_plaintext|. Additional input parameters are passed in
+// |aead_data->in|. On exit, it will write calculated tag value to
+// |aead_data->out.tag|, which the caller must check.
 #if defined(OPENSSL_X86_64)
 extern void chacha20_poly1305_open_sse41(
     uint8_t *out_plaintext, const uint8_t *ciphertext, size_t plaintext_len,
@@ -165,7 +170,7 @@ OPENSSL_INLINE void chacha20_poly1305_open(
     uint8_t *out_plaintext, const uint8_t *ciphertext, size_t plaintext_len,
     const uint8_t *ad, size_t ad_len, union chacha20_poly1305_open_data *data) {
 #if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
-  if (CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI2_capable()) {
+  if (chacha20_poly1305_avx2_capable()) {
     chacha20_poly1305_open_avx2(out_plaintext, ciphertext, plaintext_len, ad,
                                 ad_len, data);
     return;
@@ -182,11 +187,10 @@ extern void chacha20_poly1305_open(uint8_t *out_plaintext,
                                    union chacha20_poly1305_open_data *data);
 #endif
 
-// chacha20_poly1305_seal is defined in chacha20_poly1305_*.pl. It encrypts
-// |plaintext_len| bytes from |plaintext| and writes them to |out_ciphertext|.
-// Additional input parameters are passed in |aead_data->in|. The calculated tag
-// value is over the computed ciphertext concatenated with |extra_ciphertext|
-// and written to |aead_data->out.tag|.
+// chacha20_poly1305_seal encrypts |plaintext_len| bytes from |plaintext| and
+// writes them to |out_ciphertext|. Additional input parameters are passed in
+// |aead_data->in|. The calculated tag value is over the computed ciphertext
+// concatenated with |extra_ciphertext| and written to |aead_data->out.tag|.
 #if defined(OPENSSL_X86_64)
 extern void chacha20_poly1305_seal_sse41(
     uint8_t *out_ciphertext, const uint8_t *plaintext, size_t plaintext_len,
@@ -200,7 +204,7 @@ OPENSSL_INLINE void chacha20_poly1305_seal(
     uint8_t *out_ciphertext, const uint8_t *plaintext, size_t plaintext_len,
     const uint8_t *ad, size_t ad_len, union chacha20_poly1305_seal_data *data) {
 #if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
-  if (CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI2_capable()) {
+  if (chacha20_poly1305_avx2_capable()) {
     chacha20_poly1305_seal_avx2(out_ciphertext, plaintext, plaintext_len, ad,
                                 ad_len, data);
     return;
