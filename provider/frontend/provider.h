@@ -186,6 +186,9 @@ int awslc_prov_call_end_unapproved(AWSLC_PROV_CALL *call, int succeeded,
 // The |description| of each action, in PascalCase with its direction included.
 #define AWSLC_PROV_DIGEST_OPERATION_DESCRIPTION "Digest"
 #define AWSLC_PROV_KEYGEN_OPERATION_DESCRIPTION "KeyGen"
+#define AWSLC_PROV_SIGN_OPERATION_DESCRIPTION "Sign"
+#define AWSLC_PROV_VERIFY_OPERATION_DESCRIPTION "Verify"
+#define AWSLC_PROV_VERIFY_RECOVER_OPERATION_DESCRIPTION "VerifyRecover"
 
 #if defined(__cplusplus)
 }  // extern "C"
