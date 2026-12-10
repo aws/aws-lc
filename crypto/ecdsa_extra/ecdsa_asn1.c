@@ -13,7 +13,6 @@
 #include <openssl/mem.h>
 
 #include "../bytestring/internal.h"
-#include "../fipsmodule/ec/internal.h"
 #include "../internal.h"
 
 

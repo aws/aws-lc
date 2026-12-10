@@ -21,7 +21,6 @@
 #include "internal.h"
 #include "../internal.h"
 #include "../console/internal.h"
-#include "../fipsmodule/evp/internal.h"
 
 
 static int load_iv(char **fromp, unsigned char *to, size_t num);
