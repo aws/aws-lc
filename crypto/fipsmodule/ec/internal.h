@@ -89,8 +89,9 @@ void ec_scalar_reduce(const EC_GROUP *group, EC_SCALAR *out,
 
 // ec_random_nonzero_scalar sets |out| to a uniformly selected random value from
 // 1 to |group->order| - 1. It returns one on success and zero on error.
-int ec_random_nonzero_scalar(const EC_GROUP *group, EC_SCALAR *out,
-                             const uint8_t additional_data[32]);
+OPENSSL_EXPORT int ec_random_nonzero_scalar(const EC_GROUP *group,
+                                            EC_SCALAR *out,
+                                            const uint8_t additional_data[32]);
 
 // ec_scalar_equal_vartime returns one if |a| and |b| are equal and zero
 // otherwise. Both values are treated as public.
@@ -126,8 +127,8 @@ void ec_scalar_mul_montgomery(const EC_GROUP *group, EC_SCALAR *r,
 
 // ec_scalar_inv0_montgomery sets |r| to |a|^-1 where inputs and outputs are in
 // Montgomery form. If |a| is zero, |r| is set to zero.
-void ec_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
-                               const EC_SCALAR *a);
+OPENSSL_EXPORT void ec_scalar_inv0_montgomery(const EC_GROUP *group,
+                                              EC_SCALAR *r, const EC_SCALAR *a);
 
 // ec_scalar_to_montgomery_inv_vartime sets |r| to |a|^-1 R. That is, it takes
 // in |a| not in Montgomery form and computes the inverse in Montgomery form. It
@@ -663,14 +664,19 @@ int ec_GFp_simple_is_at_infinity(const EC_GROUP *, const EC_JACOBIAN *);
 int ec_GFp_simple_is_on_curve(const EC_GROUP *, const EC_JACOBIAN *);
 int ec_GFp_simple_points_equal(const EC_GROUP *, const EC_JACOBIAN *a,
                                const EC_JACOBIAN *b);
-void ec_simple_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
-                                      const EC_SCALAR *a);
+OPENSSL_EXPORT void ec_simple_scalar_inv0_montgomery(const EC_GROUP *group,
+                                                     EC_SCALAR *r,
+                                                     const EC_SCALAR *a);
 
-// ec_nistp_scalar_inv0_montgomery implements |ec_scalar_inv0_montgomery| using
-// s2n-bignum's |bignum_modinv|. It is only available if
+// ec_nistp_scalar_inv0_montgomery and
+// |ec_nistp_scalar_to_montgomery_inv_vartime| implement
+// |ec_scalar_inv0_montgomery| and |ec_scalar_to_montgomery_inv_vartime| using
+// s2n-bignum's |bignum_modinv|. They are only available if
 // |EC_NISTP_USE_S2N_BIGNUM| is defined and |OPENSSL_SMALL| is not.
 void ec_nistp_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
                                      const EC_SCALAR *a);
+int ec_nistp_scalar_to_montgomery_inv_vartime(const EC_GROUP *group,
+                                              EC_SCALAR *r, const EC_SCALAR *a);
 
 int ec_simple_scalar_to_montgomery_inv_vartime(const EC_GROUP *group,
                                                EC_SCALAR *r,

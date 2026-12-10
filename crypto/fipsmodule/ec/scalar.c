@@ -138,6 +138,18 @@ void ec_simple_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
 }
 
 #if defined(EC_NISTP_USE_S2N_BIGNUM) && !defined(OPENSSL_SMALL)
+// ec_nistp_scalar_inv sets |r| to |a|^-1 R. |a| must be non-zero.
+static void ec_nistp_scalar_inv(const EC_GROUP *group, BN_ULONG *r,
+                                const BN_ULONG *a) {
+  const BIGNUM *order = &group->order.N;
+  BN_ULONG inv[EC_MAX_WORDS], tmp[3 * EC_MAX_WORDS];
+  bignum_modinv(order->width, inv, a, order->d, tmp);
+  bn_mod_mul_montgomery_small(r, inv, group->order.RR.d, order->width,
+                              &group->order);
+  OPENSSL_cleanse(inv, sizeof(inv));
+  OPENSSL_cleanse(tmp, sizeof(tmp));
+}
+
 void ec_nistp_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
                                      const EC_SCALAR *a) {
   const BIGNUM *order = &group->order.N;
@@ -150,18 +162,24 @@ void ec_nistp_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
   }
   mask = ~constant_time_is_zero_w(mask);
 
-  // |a| is aR, so |bignum_modinv| returns a^-1 R^-1. A Montgomery
-  // multiplication by R^3 then gives a^-1 R.
-  BN_ULONG inv[EC_MAX_WORDS], r3[EC_MAX_WORDS], tmp[3 * EC_MAX_WORDS];
-  bignum_modinv(order->width, inv, a->words, order->d, tmp);
-  bn_mod_mul_montgomery_small(r3, group->order.RR.d, group->order.RR.d,
+  // |a| is aR, so |ec_nistp_scalar_inv| returns a^-1. One more Montgomery
+  // multiplication by R^2 gives a^-1 R.
+  ec_nistp_scalar_inv(group, r->words, a->words);
+  bn_mod_mul_montgomery_small(r->words, r->words, group->order.RR.d,
                               order->width, &group->order);
-  bn_mod_mul_montgomery_small(r->words, inv, r3, order->width, &group->order);
   for (int i = 0; i < order->width; i++) {
     r->words[i] &= mask;
   }
-  OPENSSL_cleanse(inv, sizeof(inv));
-  OPENSSL_cleanse(tmp, sizeof(tmp));
+}
+
+int ec_nistp_scalar_to_montgomery_inv_vartime(const EC_GROUP *group,
+                                              EC_SCALAR *r,
+                                              const EC_SCALAR *a) {
+  if (ec_scalar_is_zero(group, a)) {
+    return 0;
+  }
+  ec_nistp_scalar_inv(group, r->words, a->words);
+  return 1;
 }
 #endif  // EC_NISTP_USE_S2N_BIGNUM && !OPENSSL_SMALL
 
