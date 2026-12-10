@@ -568,32 +568,25 @@ static enum nc_rdn_result nc_dn_compare_rdn(CBS nm_rdn, CBS base_rdn) {
   // than half its length.
   size_t base_attrs_bound = CBS_len(&base_rdn) / 2;
 
-  // Merge the two RDNs. DER orders the members of a SET OF, so attributes that
-  // encode alike meet and the rest fall out as attributes only one RDN holds.
-  // The order is checked as the merge runs, because mispairing an attribute
-  // would hide a difference rather than invent one.
-  struct nc_dn_attr nm, base, nm_prev, base_prev, nm_only, base_only;
+  // Merge the two RDNs. |x509_name_canon| encodes each one as a SET OF, which
+  // DER orders by its members, so attributes that encode alike meet and the
+  // rest fall out as attributes only one RDN holds.
+  struct nc_dn_attr nm, base, nm_only, base_only;
   OPENSSL_memset(&nm_only, 0, sizeof(nm_only));
   OPENSSL_memset(&base_only, 0, sizeof(base_only));
-  int have_nm = 0, have_base = 0, have_nm_prev = 0, have_base_prev = 0;
+  int have_nm = 0, have_base = 0;
   size_t nm_only_count = 0, base_only_count = 0, unfoldable_count = 0;
   for (;;) {
     if (!have_nm && CBS_len(&nm_rdn) != 0) {
-      if (!nc_dn_next_attr(&nm_rdn, &nm) ||
-          (have_nm_prev && nc_dn_cmp_attr(&nm_prev, &nm) > 0)) {
+      if (!nc_dn_next_attr(&nm_rdn, &nm)) {
         return nc_rdn_unknown;
       }
-      nm_prev = nm;
-      have_nm_prev = 1;
       have_nm = 1;
     }
     if (!have_base && CBS_len(&base_rdn) != 0) {
-      if (!nc_dn_next_attr(&base_rdn, &base) ||
-          (have_base_prev && nc_dn_cmp_attr(&base_prev, &base) > 0)) {
+      if (!nc_dn_next_attr(&base_rdn, &base)) {
         return nc_rdn_unknown;
       }
-      base_prev = base;
-      have_base_prev = 1;
       have_base = 1;
     }
     if (!have_nm && !have_base) {
