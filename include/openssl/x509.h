@@ -2601,16 +2601,15 @@ OPENSSL_EXPORT int X509_STORE_CTX_init(X509_STORE_CTX *ctx, X509_STORE *store,
 // NOTE:
 //   1. Applications rarely call this function directly, but it is used
 //      internally for certificate validation.
-//   2. |X509_verify_cert| and other related functions call
-//      |sk_X509_OBJECT_sort| internally, which rearranges the certificate
-//      ordering. There will be cases where two certs have an identical
-//      |subject| and |X509_OBJECT_cmp| will return 0, but one is a valid cert
-//      and the other is invalid.
-//      Due to https://github.com/openssl/openssl/issues/18708, certificate
-//      verification could fail if an invalid cert is checked before the valid
-//      cert. What we do with sorting behavior when certs are identical is
-//      considered "unstable" and certain sorting expectations shouldn't be
-//      depended on.
+//   2. If several certificates in |ctx|'s |X509_STORE| have the subject name
+//      being looked up, they are tried in the order they were added to the
+//      store. The first that could have issued the certificate (see
+//      |X509_check_issued|) and is valid at the verification time is used. If
+//      none is valid at that time, the last one that could have issued it is
+//      used, and verification reports its time error. The chain does not
+//      backtrack: if the chosen certificate fails a later check, such as the
+//      signature, verification fails even if another candidate would have
+//      succeeded. See https://github.com/openssl/openssl/issues/18708.
 OPENSSL_EXPORT int X509_verify_cert(X509_STORE_CTX *ctx);
 
 // X509_STORE_CTX_get0_chain, after a successful |X509_verify_cert| call,
@@ -5063,9 +5062,10 @@ DEFINE_STACK_OF(X509_PURPOSE)
 // multiple threads, callers cannot safely inspect the result of this function,
 // because another thread may have concurrently added to it. In particular,
 // |X509_LOOKUP_add_dir| treats this list as a cache and may add to it in the
-// course of certificate verification. This API additionally prevents fixing
-// some quadratic worst-case behavior in |X509_STORE| and may be removed in the
-// future. Use |X509_STORE_get1_objects| instead.
+// course of certificate verification. |X509_STORE| keeps this list sorted, so
+// modifying it anyway makes the next lookup sort it again under the store's
+// write lock. This function may be removed in the future. Use
+// |X509_STORE_get1_objects| instead.
 OPENSSL_EXPORT STACK_OF(X509_OBJECT) *X509_STORE_get0_objects(
     X509_STORE *store);
 

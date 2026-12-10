@@ -1685,6 +1685,7 @@ AWS_LC_1.0 {
     OPENSSL_sk_find;
     OPENSSL_sk_free;
     OPENSSL_sk_insert;
+    OPENSSL_sk_insert_sorted;
     OPENSSL_sk_is_sorted;
     OPENSSL_sk_new;
     OPENSSL_sk_new_null;

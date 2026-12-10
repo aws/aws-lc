@@ -5,7 +5,9 @@
 #include <stdio.h>
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -7813,14 +7815,10 @@ TEST(X509Test, ExpiredCandidate) {
   bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
   bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
 
-  // TODO: Remove this ifdef when we pull in google/boringssl@1340a5b.
-#if defined(OPENSSL_WINDOWS)
-  ASSERT_TRUE(X509_STORE_add_cert(store.get(), intermediate1.get()));
-  ASSERT_TRUE(X509_STORE_add_cert(store.get(), intermediate2.get()));
-#else
+  // The store keeps certificates with the same name in the order they were
+  // added, so |intermediate2| is tried first.
   ASSERT_TRUE(X509_STORE_add_cert(store.get(), intermediate2.get()));
   ASSERT_TRUE(X509_STORE_add_cert(store.get(), intermediate1.get()));
-#endif
   ASSERT_TRUE(X509_STORE_CTX_init(ctx.get(), store.get(), leaf.get(),
                            intermediates_stack.get()));
 
@@ -11670,3 +11668,694 @@ TEST(X509Test, BlockedSPKIAtDepth) {
                    /*flags=*/0, /*configure_callback=*/nullptr, &depth));
   EXPECT_EQ(1, depth);
 }
+
+// |X509_STORE| keeps its objects sorted as they are added. The tests below
+// check that the order, and every lookup, matches what the store gave when it
+// pushed each object and stable sorted the list before the next lookup.
+
+// StoreObject is a certificate or a CRL in an |X509_STORE|.
+struct StoreObject {
+  explicit StoreObject(X509 *cert_arg) : cert(cert_arg) {}
+  explicit StoreObject(X509_CRL *crl_arg) : crl(crl_arg) {}
+
+  static StoreObject FromObject(const X509_OBJECT *obj) {
+    return X509_OBJECT_get_type(obj) == X509_LU_X509
+               ? StoreObject(X509_OBJECT_get0_X509(obj))
+               : StoreObject(X509_OBJECT_get0_X509_CRL(obj));
+  }
+
+  int type() const { return cert != nullptr ? X509_LU_X509 : X509_LU_CRL; }
+  const X509_NAME *name() const {
+    return cert != nullptr ? X509_get_subject_name(cert)
+                           : X509_CRL_get_issuer(crl);
+  }
+  bool Add(X509_STORE *store) const {
+    return cert != nullptr ? X509_STORE_add_cert(store, cert)
+                           : X509_STORE_add_crl(store, crl);
+  }
+  // Same returns whether |other| is the same object.
+  bool Same(const StoreObject &other) const {
+    return cert == other.cert && crl == other.crl;
+  }
+  // IsDuplicate returns whether a store treats |other| as a copy of this
+  // object.
+  bool IsDuplicate(const StoreObject &other) const {
+    if (type() != other.type() || X509_NAME_cmp(name(), other.name()) != 0) {
+      return false;
+    }
+    return cert != nullptr ? X509_cmp(cert, other.cert) == 0
+                           : X509_CRL_match(crl, other.crl) == 0;
+  }
+
+  X509 *cert = nullptr;
+  X509_CRL *crl = nullptr;
+};
+
+// StoreObjects returns |store|'s objects, in order.
+static std::vector<StoreObject> StoreObjects(X509_STORE *store) {
+  std::vector<StoreObject> ret;
+  for (const X509_OBJECT *obj : X509_STORE_get0_objects(store)) {
+    ret.push_back(StoreObject::FromObject(obj));
+  }
+  return ret;
+}
+
+// StoreIsSorted returns whether |store|'s list is known to be sorted, so that
+// lookups do not need to sort it.
+static bool StoreIsSorted(X509_STORE *store) {
+  return sk_X509_OBJECT_is_sorted(X509_STORE_get0_objects(store));
+}
+
+// ExpectedStoreOrder returns |added| without duplicates, stable sorted by type
+// and then name.
+static std::vector<StoreObject> ExpectedStoreOrder(
+    const std::vector<StoreObject> &added) {
+  std::vector<StoreObject> ret;
+  for (const StoreObject &obj : added) {
+    if (std::none_of(ret.begin(), ret.end(), [&](const StoreObject &other) {
+          return obj.IsDuplicate(other);
+        })) {
+      ret.push_back(obj);
+    }
+  }
+  std::stable_sort(ret.begin(), ret.end(),
+                   [](const StoreObject &a, const StoreObject &b) {
+                     if (a.type() != b.type()) {
+                       return a.type() < b.type();
+                     }
+                     return X509_NAME_cmp(a.name(), b.name()) < 0;
+                   });
+  return ret;
+}
+
+// ExpectStoreMatches checks that |store| holds |expected|, in order, and that
+// looking up each name in |names| returns the matching objects of |expected|,
+// in order.
+static void ExpectStoreMatches(X509_STORE *store,
+                               const std::vector<StoreObject> &expected,
+                               const std::vector<const X509_NAME *> &names) {
+  EXPECT_TRUE(StoreIsSorted(store));
+  std::vector<StoreObject> stored = StoreObjects(store);
+  ASSERT_EQ(expected.size(), stored.size());
+  for (size_t i = 0; i < expected.size(); i++) {
+    EXPECT_TRUE(expected[i].Same(stored[i])) << i;
+  }
+
+  bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(X509_STORE_CTX_init(ctx.get(), store, nullptr, nullptr));
+  for (const X509_NAME *name : names) {
+    bssl::UniquePtr<char> name_str(X509_NAME_oneline(name, nullptr, 0));
+    SCOPED_TRACE(name_str ? name_str.get() : "");
+    std::vector<const void *> want_certs, want_crls, got_certs, got_crls;
+    for (const StoreObject &obj : expected) {
+      if (X509_NAME_cmp(obj.name(), name) == 0) {
+        if (obj.cert != nullptr) {
+          want_certs.push_back(obj.cert);
+        } else {
+          want_crls.push_back(obj.crl);
+        }
+      }
+    }
+    // |X509_NAME| lookups take a non-const name.
+    X509_NAME *nm = const_cast<X509_NAME *>(name);
+    bssl::UniquePtr<STACK_OF(X509)> certs(
+        X509_STORE_CTX_get1_certs(ctx.get(), nm));
+    for (const X509 *x : certs.get()) {
+      got_certs.push_back(x);
+    }
+    EXPECT_EQ(want_certs, got_certs);
+    bssl::UniquePtr<STACK_OF(X509_CRL)> crls(
+        X509_STORE_CTX_get1_crls(ctx.get(), nm));
+    for (const X509_CRL *crl : crls.get()) {
+      got_crls.push_back(crl);
+    }
+    EXPECT_EQ(want_crls, got_crls);
+
+    bssl::UniquePtr<X509_OBJECT> obj(X509_OBJECT_new());
+    ASSERT_TRUE(obj);
+    if (want_certs.empty()) {
+      EXPECT_FALSE(X509_STORE_CTX_get_by_subject(ctx.get(), X509_LU_X509, nm,
+                                                 obj.get()));
+    } else {
+      ASSERT_TRUE(X509_STORE_CTX_get_by_subject(ctx.get(), X509_LU_X509, nm,
+                                                obj.get()));
+      EXPECT_EQ(want_certs[0], X509_OBJECT_get0_X509(obj.get()));
+    }
+  }
+}
+
+// MakeStoreCert returns a certificate from |issuer| to |subject| with |serial|,
+// signed with |key| after |configure|, if any, adjusts it. It is re-parsed, so
+// its names are as they would be from the wire.
+static bssl::UniquePtr<X509> MakeStoreCert(
+    const char *subject, long serial, EVP_PKEY *key,
+    const char *issuer = "Store Root",
+    const std::function<bool(X509 *)> &configure = nullptr) {
+  bssl::UniquePtr<X509> cert =
+      MakeTestCert(issuer, subject, key, /*is_ca=*/true);
+  if (!cert ||
+      !ASN1_INTEGER_set(X509_get_serialNumber(cert.get()), serial) ||
+      (configure && !configure(cert.get())) ||
+      !X509_sign(cert.get(), key, EVP_sha256())) {
+    return nullptr;
+  }
+  return ReencodeCertificate(cert.get());
+}
+
+// MakeStoreCerts returns |MakeStoreCert| of each of |subjects|, with serials
+// 0, 1, and so on. It returns an empty vector on error.
+static std::vector<bssl::UniquePtr<X509>> MakeStoreCerts(
+    const std::vector<std::string> &subjects, EVP_PKEY *key) {
+  std::vector<bssl::UniquePtr<X509>> ret;
+  for (const std::string &subject : subjects) {
+    ret.push_back(
+        MakeStoreCert(subject.c_str(), static_cast<long>(ret.size()), key));
+    if (!ret.back()) {
+      return {};
+    }
+  }
+  return ret;
+}
+
+// MakeStoreCRLs returns a CRL from each of |issuers|, each with a different
+// lastUpdate. It returns an empty vector on error.
+static std::vector<bssl::UniquePtr<X509_CRL>> MakeStoreCRLs(
+    const std::vector<X509 *> &issuers, EVP_PKEY *key) {
+  std::vector<bssl::UniquePtr<X509_CRL>> ret;
+  for (X509 *issuer : issuers) {
+    ret.push_back(MakeTestCRL(issuer, key, /*idp_uri=*/nullptr,
+                              /*revoked_serials=*/{},
+                              -static_cast<int>(ret.size())));
+    if (!ret.back()) {
+      return {};
+    }
+  }
+  return ret;
+}
+
+// MakeCNName returns a name with one common name, |cn|, or an empty name if
+// |cn| is empty. The name is built in memory, so it is not yet encoded.
+static bssl::UniquePtr<X509_NAME> MakeCNName(const char *cn) {
+  bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+  if (!name ||
+      (cn[0] != '\0' &&
+       !X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_UTF8,
+                                   reinterpret_cast<const uint8_t *>(cn), -1,
+                                   -1, 0))) {
+    return nullptr;
+  }
+  return name;
+}
+
+TEST(X509Test, StoreObjectOrder) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+
+  // Several certificates share a name, including names that are only equal
+  // after canonicalization (case and whitespace), and names of the same length
+  // that differ. The names also differ in length, which orders them first.
+  std::vector<bssl::UniquePtr<X509>> certs = MakeStoreCerts(
+      {"B", "Shared Name", "A", "shared  name", "BB", "C", "SHARED NAME", "B",
+       "Bc", "Shared Name", "A"},
+      key.get());
+  ASSERT_FALSE(certs.empty());
+  // CRLs, some with the same issuer as each other and as certificates.
+  std::vector<bssl::UniquePtr<X509_CRL>> crls = MakeStoreCRLs(
+      {certs[1].get(), certs[0].get(), certs[4].get(), certs[1].get(),
+       certs[0].get(), certs[4].get()},
+      key.get());
+  ASSERT_FALSE(crls.empty());
+  // Byte-identical copies of a certificate and a CRL are duplicates.
+  bssl::UniquePtr<X509> cert_copy = ReencodeCertificate(certs[1].get());
+  ASSERT_TRUE(cert_copy);
+  bssl::UniquePtr<X509_CRL> crl_copy = ReencodeCRL(crls[0].get());
+  ASSERT_TRUE(crl_copy);
+
+  std::vector<StoreObject> objects;
+  for (const auto &cert : certs) {
+    objects.emplace_back(cert.get());
+  }
+  for (const auto &crl : crls) {
+    objects.emplace_back(crl.get());
+  }
+
+  // Look up every name, plus names that are not in the store and sort before,
+  // between and after the others.
+  std::vector<bssl::UniquePtr<X509_NAME>> other_names;
+  for (const char *cn : {"", "AA", "Shared Nam", "Unknown Name That Is Long"}) {
+    other_names.push_back(MakeCNName(cn));
+    ASSERT_TRUE(other_names.back());
+  }
+  std::vector<const X509_NAME *> names;
+  for (const StoreObject &obj : objects) {
+    names.push_back(obj.name());
+  }
+  for (const auto &name : other_names) {
+    names.push_back(name.get());
+  }
+
+  // An empty store finds nothing.
+  bssl::UniquePtr<X509_STORE> empty(X509_STORE_new());
+  ASSERT_TRUE(empty);
+  ExpectStoreMatches(empty.get(), {}, names);
+
+  std::mt19937 rng(0x5eed);
+  for (int trial = 0; trial < 24; trial++) {
+    SCOPED_TRACE(trial);
+    std::vector<StoreObject> order = objects;
+    if (trial == 1) {
+      std::reverse(order.begin(), order.end());
+    } else if (trial > 1) {
+      std::shuffle(order.begin(), order.end(), rng);
+    }
+
+    bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+    ASSERT_TRUE(store);
+    std::vector<StoreObject> added;
+    for (size_t i = 0; i < order.size(); i++) {
+      ASSERT_TRUE(order[i].Add(store.get()));
+      added.push_back(order[i]);
+      // Each addition leaves the list sorted, so lookups need not sort it.
+      EXPECT_TRUE(StoreIsSorted(store.get()));
+      // In the first trials, look everything up between additions.
+      if (trial < 4) {
+        ExpectStoreMatches(store.get(), ExpectedStoreOrder(added), names);
+      }
+      // Adding an object again, or a copy of one, is ignored.
+      if (i % 3 == 0) {
+        ASSERT_TRUE(order[i / 2].Add(store.get()));
+      }
+    }
+    ASSERT_TRUE(X509_STORE_add_cert(store.get(), cert_copy.get()));
+    ASSERT_TRUE(X509_STORE_add_crl(store.get(), crl_copy.get()));
+
+    std::vector<StoreObject> expected = ExpectedStoreOrder(added);
+    EXPECT_EQ(objects.size(), expected.size());
+    ExpectStoreMatches(store.get(), expected, names);
+  }
+}
+
+// When several trusted certificates share a name, verification uses the first
+// one added that can issue the certificate and is valid, and does not
+// backtrack, as documented for |X509_verify_cert|.
+TEST(X509Test, StoreSameNameRoots) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<EVP_PKEY> other_key = PrivateKeyFromPEM(kRSAKey);
+  ASSERT_TRUE(other_key);
+
+  // make_root returns a root named "Root" that is valid until |not_after_days|
+  // after |kReferenceTime|, and may sign certificates only if |cert_sign|.
+  auto make_root = [&](long serial, EVP_PKEY *root_key, bool cert_sign,
+                       int not_after_days) {
+    return MakeStoreCert("Root", serial, root_key, "Root", [&](X509 *root) {
+      return ASN1_TIME_adj(X509_getm_notBefore(root), kReferenceTime,
+                           not_after_days - 3, 0) != nullptr &&
+             ASN1_TIME_adj(X509_getm_notAfter(root), kReferenceTime,
+                           not_after_days, 0) != nullptr &&
+             AddKeyUsage(root, {cert_sign ? KeyUsage::kKeyCertSign
+                                          : KeyUsage::kDigitalSignature});
+    });
+  };
+
+  // Decoys share the name but may not sign certificates.
+  std::vector<bssl::UniquePtr<X509>> roots;
+  for (long i = 0; i < 6; i++) {
+    roots.push_back(make_root(i, key.get(), /*cert_sign=*/false, 1));
+    ASSERT_TRUE(roots.back());
+  }
+  bssl::UniquePtr<X509> expired = make_root(10, key.get(), true, -1);
+  bssl::UniquePtr<X509> valid1 = make_root(11, key.get(), true, 1);
+  bssl::UniquePtr<X509> valid2 = make_root(12, key.get(), true, 2);
+  // A root that may sign certificates, but did not sign |leaf|.
+  bssl::UniquePtr<X509> wrong_key = make_root(13, other_key.get(), true, 1);
+  ASSERT_TRUE(expired);
+  ASSERT_TRUE(valid1);
+  ASSERT_TRUE(valid2);
+  ASSERT_TRUE(wrong_key);
+  // Unrelated roots around "Root" in the sort order.
+  std::vector<bssl::UniquePtr<X509>> others =
+      MakeStoreCerts({"Roo", "Root CA", "Rook", "Rpot", "R"}, key.get());
+  ASSERT_FALSE(others.empty());
+
+  bssl::UniquePtr<X509> leaf =
+      MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+  ASSERT_TRUE(leaf);
+  ASSERT_TRUE(X509_sign(leaf.get(), key.get(), EVP_sha256()));
+  leaf = ReencodeCertificate(leaf.get());
+  ASSERT_TRUE(leaf);
+
+  // verify returns the verification result and, on success, the trust anchor.
+  auto verify = [&](const std::vector<X509 *> &order, X509 **out_root) {
+    bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+    bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+    if (!store || !ctx) {
+      return X509_V_ERR_UNSPECIFIED;
+    }
+    for (X509 *x : order) {
+      if (!X509_STORE_add_cert(store.get(), x)) {
+        return X509_V_ERR_UNSPECIFIED;
+      }
+    }
+    if (!X509_STORE_CTX_init(ctx.get(), store.get(), leaf.get(), nullptr)) {
+      return X509_V_ERR_UNSPECIFIED;
+    }
+    X509_STORE_CTX_set_time_posix(ctx.get(), /*flags=*/0, kReferenceTime);
+    if (X509_verify_cert(ctx.get()) != 1) {
+      return X509_STORE_CTX_get_error(ctx.get());
+    }
+    STACK_OF(X509) *chain = X509_STORE_CTX_get0_chain(ctx.get());
+    *out_root = sk_X509_value(chain, sk_X509_num(chain) - 1);
+    return X509_V_OK;
+  };
+
+  std::mt19937 rng(0x5eed);
+  for (int trial = 0; trial < 16; trial++) {
+    SCOPED_TRACE(trial);
+    std::vector<X509 *> order;
+    for (const auto &root : roots) {
+      order.push_back(root.get());
+    }
+    for (const auto &other : others) {
+      order.push_back(other.get());
+    }
+    order.push_back(expired.get());
+    std::shuffle(order.begin(), order.end(), rng);
+
+    // Only the expired root may issue the leaf.
+    X509 *found = nullptr;
+    EXPECT_EQ(X509_V_ERR_CERT_HAS_EXPIRED, verify(order, &found));
+
+    // Add both valid roots, at random positions. The one added first is used.
+    size_t pos1 = rng() % (order.size() + 1);
+    order.insert(order.begin() + pos1, valid1.get());
+    size_t pos2 = rng() % (order.size() + 1);
+    order.insert(order.begin() + pos2, valid2.get());
+    X509 *first = pos2 <= pos1 ? valid2.get() : valid1.get();
+    found = nullptr;
+    ASSERT_EQ(X509_V_OK, verify(order, &found));
+    EXPECT_EQ(first, found);
+  }
+
+  // The root with the wrong key passes |X509_check_issued|. If it was added
+  // first, it is chosen and the signature check fails.
+  X509 *found = nullptr;
+  EXPECT_EQ(X509_V_ERR_CERT_SIGNATURE_FAILURE,
+            verify({wrong_key.get(), valid1.get()}, &found));
+  EXPECT_EQ(X509_V_OK, verify({valid1.get(), wrong_key.get()}, &found));
+  EXPECT_EQ(valid1.get(), found);
+}
+
+// Callers must not modify |X509_STORE_get0_objects|, but if one appends to it,
+// lookups still sort it first.
+TEST(X509Test, StoreModifiedObjects) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  std::vector<bssl::UniquePtr<X509>> certs =
+      MakeStoreCerts({"A", "B", "C"}, key.get());
+  ASSERT_FALSE(certs.empty());
+  X509 *a = certs[0].get(), *b = certs[1].get(), *c = certs[2].get();
+
+  bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+  ASSERT_TRUE(store);
+  ASSERT_TRUE(X509_STORE_add_cert(store.get(), c));
+  ASSERT_TRUE(X509_STORE_add_cert(store.get(), b));
+
+  STACK_OF(X509_OBJECT) *objs = X509_STORE_get0_objects(store.get());
+  bssl::UniquePtr<X509_OBJECT> obj(X509_OBJECT_new());
+  ASSERT_TRUE(obj);
+  ASSERT_TRUE(X509_OBJECT_set1_X509(obj.get(), a));
+  ASSERT_TRUE(X509_STORE_lock(store.get()));
+  ASSERT_TRUE(sk_X509_OBJECT_push(objs, obj.release()));
+  ASSERT_TRUE(X509_STORE_unlock(store.get()));
+  EXPECT_FALSE(sk_X509_OBJECT_is_sorted(objs));
+
+  bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(X509_STORE_CTX_init(ctx.get(), store.get(), nullptr, nullptr));
+  bssl::UniquePtr<STACK_OF(X509)> found(
+      X509_STORE_CTX_get1_certs(ctx.get(), X509_get_subject_name(a)));
+  ASSERT_EQ(1u, sk_X509_num(found.get()));
+  EXPECT_EQ(a, sk_X509_value(found.get(), 0));
+  EXPECT_TRUE(sk_X509_OBJECT_is_sorted(objs));
+
+  ExpectStoreMatches(
+      store.get(),
+      ExpectedStoreOrder({StoreObject(c), StoreObject(b), StoreObject(a)}),
+      {X509_get_subject_name(a), X509_get_subject_name(b),
+       X509_get_subject_name(c)});
+}
+
+// |X509_STORE_load_locations| adds every certificate and CRL in a file, which
+// may repeat objects and names.
+TEST(X509Test, StoreLoadFile) {
+#if defined(OPENSSL_ANDROID)
+  // Android app processes cannot create files under /tmp, which
+  // |createTempFILEpath| uses. See |BIOTest.CloseFlags|.
+  GTEST_SKIP();
+#endif
+
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  std::vector<bssl::UniquePtr<X509>> certs = MakeStoreCerts(
+      {"Root", "B", "A", "B", "Root", "A A", "a  a"}, key.get());
+  ASSERT_FALSE(certs.empty());
+  std::vector<bssl::UniquePtr<X509_CRL>> crls = MakeStoreCRLs(
+      {certs[1].get(), certs[0].get(), certs[3].get()}, key.get());
+  ASSERT_FALSE(crls.empty());
+
+  char path[PATH_MAX];
+  ASSERT_GT(createTempFILEpath(path), 0u);
+  std::vector<StoreObject> added;
+  {
+    bssl::UniquePtr<BIO> bio(BIO_new_file(path, "w"));
+    ASSERT_TRUE(bio);
+    for (size_t i = 0; i < certs.size(); i++) {
+      ASSERT_TRUE(PEM_write_bio_X509(bio.get(), certs[i].get()));
+      added.emplace_back(certs[i].get());
+      if (i < crls.size()) {
+        ASSERT_TRUE(PEM_write_bio_X509_CRL(bio.get(), crls[i].get()));
+        added.emplace_back(crls[i].get());
+      }
+    }
+    // Repeat the first certificate.
+    ASSERT_TRUE(PEM_write_bio_X509(bio.get(), certs[0].get()));
+  }
+
+  bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+  ASSERT_TRUE(store);
+  ASSERT_TRUE(X509_STORE_load_locations(store.get(), path, nullptr));
+  remove(path);
+
+  // The store holds the parsed copies, so compare them by contents.
+  std::vector<StoreObject> expected = ExpectedStoreOrder(added);
+  std::vector<StoreObject> stored = StoreObjects(store.get());
+  ASSERT_EQ(expected.size(), stored.size());
+  for (size_t i = 0; i < expected.size(); i++) {
+    EXPECT_TRUE(stored[i].IsDuplicate(expected[i])) << i;
+  }
+  std::vector<const X509_NAME *> names;
+  for (const auto &cert : certs) {
+    names.push_back(X509_get_subject_name(cert.get()));
+  }
+  ExpectStoreMatches(store.get(), stored, names);
+}
+
+// Lookups compare names, so a certificate whose name cannot be encoded, here
+// because it holds invalid UTF-8 in a UTF8String, cannot be added to a store.
+TEST(X509Test, StoreRejectsUnencodableName) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> good = MakeStoreCert("Good", 1, key.get());
+  ASSERT_TRUE(good);
+  bssl::UniquePtr<X509> bad =
+      MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(bad);
+  static const uint8_t kInvalidUTF8[] = {'a', 0xff};
+  ASSERT_TRUE(X509_NAME_add_entry_by_txt(X509_get_subject_name(bad.get()), "O",
+                                         V_ASN1_UTF8STRING, kInvalidUTF8,
+                                         sizeof(kInvalidUTF8), -1, 0));
+
+  bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+  ASSERT_TRUE(store);
+  EXPECT_FALSE(X509_STORE_add_cert(store.get(), bad.get()));
+  EXPECT_NE(0u, ERR_get_error());
+  ERR_clear_error();
+  EXPECT_EQ(0u, sk_X509_OBJECT_num(X509_STORE_get0_objects(store.get())));
+
+  // The store is still usable.
+  ASSERT_TRUE(X509_STORE_add_cert(store.get(), good.get()));
+  ExpectStoreMatches(store.get(), {StoreObject(good.get())},
+                     {X509_get_subject_name(good.get())});
+}
+
+#if defined(OPENSSL_THREADS)
+// Lookups run concurrently with each other and with additions.
+TEST(X509Test, StoreLookupWhileAdding) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> root(CertFromPEM(kRootCAPEM));
+  bssl::UniquePtr<X509> intermediate(CertFromPEM(kIntermediatePEM));
+  bssl::UniquePtr<X509> leaf(CertFromPEM(kLeafPEM));
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(intermediate);
+  ASSERT_TRUE(leaf);
+  bssl::UniquePtr<STACK_OF(X509)> intermediates =
+      CertsToStack({intermediate.get()});
+  ASSERT_TRUE(intermediates);
+
+  // Certificates to add, some sharing a name with each other, and CRLs.
+  static const size_t kNumAdders = 2, kPerAdder = 40;
+  std::vector<std::string> subjects;
+  for (size_t i = 0; i < kNumAdders * kPerAdder; i++) {
+    subjects.push_back("Extra " + std::to_string(i % 13));
+  }
+  std::vector<bssl::UniquePtr<X509>> extra =
+      MakeStoreCerts(subjects, key.get());
+  ASSERT_FALSE(extra.empty());
+  std::vector<X509 *> crl_issuers;
+  for (size_t i = 0; i < 20; i++) {
+    crl_issuers.push_back(extra[i].get());
+  }
+  std::vector<bssl::UniquePtr<X509_CRL>> extra_crls =
+      MakeStoreCRLs(crl_issuers, key.get());
+  ASSERT_FALSE(extra_crls.empty());
+
+  bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+  ASSERT_TRUE(store);
+  ASSERT_TRUE(X509_STORE_add_cert(store.get(), root.get()));
+  ASSERT_TRUE(X509_STORE_add_cert(store.get(), extra[0].get()));
+
+  std::vector<std::thread> threads;
+  for (size_t t = 0; t < kNumAdders; t++) {
+    threads.emplace_back([&, t] {
+      for (size_t i = 0; i < kPerAdder; i++) {
+        EXPECT_TRUE(
+            X509_STORE_add_cert(store.get(), extra[t * kPerAdder + i].get()));
+      }
+    });
+  }
+  threads.emplace_back([&] {
+    for (const auto &crl : extra_crls) {
+      EXPECT_TRUE(X509_STORE_add_crl(store.get(), crl.get()));
+    }
+  });
+  for (size_t t = 0; t < 6; t++) {
+    threads.emplace_back([&] {
+      bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+      ASSERT_TRUE(ctx);
+      X509_NAME *name = X509_get_subject_name(extra[0].get());
+      for (int i = 0; i < 20; i++) {
+        ASSERT_TRUE(X509_STORE_CTX_init(ctx.get(), store.get(), leaf.get(),
+                                        intermediates.get()));
+        X509_STORE_CTX_set_time_posix(ctx.get(), /*flags=*/0, kReferenceTime);
+        EXPECT_TRUE(X509_verify_cert(ctx.get()));
+        EXPECT_EQ(X509_V_OK, X509_STORE_CTX_get_error(ctx.get()));
+
+        bssl::UniquePtr<STACK_OF(X509)> certs(
+            X509_STORE_CTX_get1_certs(ctx.get(), name));
+        ASSERT_TRUE(certs);
+        EXPECT_GE(sk_X509_num(certs.get()), 1u);
+        for (X509 *x : certs.get()) {
+          EXPECT_EQ(0, X509_NAME_cmp(name, X509_get_subject_name(x)));
+        }
+        bssl::UniquePtr<STACK_OF(X509_CRL)> crls(
+            X509_STORE_CTX_get1_crls(ctx.get(), name));
+        for (X509_CRL *crl : crls.get()) {
+          EXPECT_EQ(0, X509_NAME_cmp(name, X509_CRL_get_issuer(crl)));
+        }
+        X509_STORE_CTX_cleanup(ctx.get());
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  // Threads added in an unspecified order, so only check that every object is
+  // present once and the store is sorted by type and name.
+  EXPECT_TRUE(StoreIsSorted(store.get()));
+  std::vector<StoreObject> stored = StoreObjects(store.get());
+  ASSERT_EQ(1 + extra.size() + extra_crls.size(), stored.size());
+  for (size_t i = 1; i < stored.size(); i++) {
+    const StoreObject &a = stored[i - 1], &b = stored[i];
+    EXPECT_TRUE(a.type() < b.type() ||
+                (a.type() == b.type() &&
+                 X509_NAME_cmp(a.name(), b.name()) <= 0))
+        << i;
+  }
+}
+
+// Objects built in memory, whose names were never encoded, are encoded when
+// added. Lookups of one added to an empty store (which compares no names) and
+// concurrent additions of another must not encode either at the same time.
+TEST(X509Test, StoreUnencodedNameThreads) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  // Certificates from |MakeTestCert| are never signed, and CRL issuers are
+  // built in place, so neither has an encoded name.
+  std::vector<bssl::UniquePtr<X509>> certs;
+  std::vector<bssl::UniquePtr<X509_CRL>> crls;
+  auto unencoded = [&](const char *cn, bool use_crl) {
+    if (!use_crl) {
+      certs.push_back(MakeTestCert(cn, cn, key.get(), /*is_ca=*/true));
+      return StoreObject(certs.back().get());
+    }
+    crls.emplace_back(X509_CRL_new());
+    if (crls.back() != nullptr &&
+        !X509_NAME_add_entry_by_txt(X509_CRL_get_issuer(crls.back().get()),
+                                    "CN", MBSTRING_UTF8,
+                                    reinterpret_cast<const uint8_t *>(cn), -1,
+                                    -1, 0)) {
+      crls.back().reset();
+    }
+    return StoreObject(crls.back().get());
+  };
+  for (bool use_crl : {false, true}) {
+    SCOPED_TRACE(use_crl);
+    StoreObject first = unencoded("First", use_crl);
+    StoreObject second = unencoded("Second", use_crl);
+    ASSERT_TRUE(first.cert != nullptr || first.crl != nullptr);
+    ASSERT_TRUE(second.cert != nullptr || second.crl != nullptr);
+
+    bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+    ASSERT_TRUE(store);
+    ASSERT_TRUE(first.Add(store.get()));
+
+    static const int kThreads = 8;
+    std::atomic<int> looked_up{0};
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; t++) {
+      threads.emplace_back([&] {
+        bssl::UniquePtr<X509_NAME> name = MakeCNName("First");
+        bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+        ASSERT_TRUE(name);
+        ASSERT_TRUE(ctx);
+        ASSERT_TRUE(
+            X509_STORE_CTX_init(ctx.get(), store.get(), nullptr, nullptr));
+        if (use_crl) {
+          bssl::UniquePtr<STACK_OF(X509_CRL)> crls(
+              X509_STORE_CTX_get1_crls(ctx.get(), name.get()));
+          ASSERT_EQ(1u, sk_X509_CRL_num(crls.get()));
+          EXPECT_EQ(first.crl, sk_X509_CRL_value(crls.get(), 0));
+        } else {
+          bssl::UniquePtr<STACK_OF(X509)> certs(
+              X509_STORE_CTX_get1_certs(ctx.get(), name.get()));
+          ASSERT_EQ(1u, sk_X509_num(certs.get()));
+          EXPECT_EQ(first.cert, sk_X509_value(certs.get(), 0));
+        }
+        // Then all threads add the same object.
+        looked_up++;
+        while (looked_up.load() < kThreads) {
+        }
+        EXPECT_TRUE(second.Add(store.get()));
+      });
+    }
+    for (auto &thread : threads) {
+      thread.join();
+    }
+    EXPECT_EQ(2u, StoreObjects(store.get()).size());
+  }
+}
+#endif  // OPENSSL_THREADS
