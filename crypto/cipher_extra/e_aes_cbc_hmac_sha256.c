@@ -48,9 +48,55 @@ typedef struct {
   uint8_t hmac_key[HMAC_KEY_SIZE];
 } EVP_AES_HMAC_SHA256;
 
-void aesni_cbc_sha256_enc(const void *inp, void *out, size_t blocks,
-                         const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
-                         SHA256_CTX *ctx, const void *in0);
+void aesni_cbc_sha256_enc_shaext(const void *inp, void *out, size_t blocks,
+                                 const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                                 SHA256_CTX *ctx, const void *in0);
+void aesni_cbc_sha256_enc_xop(const void *inp, void *out, size_t blocks,
+                              const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                              SHA256_CTX *ctx, const void *in0);
+void aesni_cbc_sha256_enc_avx2(const void *inp, void *out, size_t blocks,
+                               const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                               SHA256_CTX *ctx, const void *in0);
+void aesni_cbc_sha256_enc_avx(const void *inp, void *out, size_t blocks,
+                              const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                              SHA256_CTX *ctx, const void *in0);
+
+static int aesni_cbc_sha256_enc_capable(void) {
+  // |hwaes_capable| gates this cipher on AES-NI alone, and the |_shaext| arm
+  // uses SSE-encoded pshufb and palignr, so SSSE3 is checked here.
+  if (!CRYPTO_is_SSSE3_capable()) {
+    return 0;
+  }
+  if (CRYPTO_is_SHAEXT_capable()) {
+    return 1;
+  }
+  // Assembly stitch handles AVX-capable processors, but its
+  // performance is not optimal on AMD Jaguar, ~40% worse, for
+  // unknown reasons. Incidentally processor in question supports
+  // AVX, but not AMD-specific XOP extension, which can be used
+  // to identify it and avoid stitch invocation. So that after we
+  // establish that current CPU supports AVX, we even see if it's
+  // either even XOP-capable Bulldozer-based or GenuineIntel one.
+  // But SHAEXT-capable go ahead...
+  return CRYPTO_is_AVX_capable() &&
+         (CRYPTO_is_AMD_XOP_support() | CRYPTO_is_intel_cpu());
+}
+
+static void aesni_cbc_sha256_enc(const void *inp, void *out, size_t blocks,
+                                 const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                                 SHA256_CTX *ctx, const void *in0) {
+  if (CRYPTO_is_SHAEXT_capable()) {
+    aesni_cbc_sha256_enc_shaext(inp, out, blocks, key, iv, ctx, in0);
+  } else if (CRYPTO_is_AMD_XOP_support()) {
+    aesni_cbc_sha256_enc_xop(inp, out, blocks, key, iv, ctx, in0);
+  } else if (CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI1_capable() &&
+             CRYPTO_is_BMI2_capable()) {
+    aesni_cbc_sha256_enc_avx2(inp, out, blocks, key, iv, ctx, in0);
+  } else {
+    // |aesni_cbc_sha256_enc_capable| guarantees AVX here.
+    aesni_cbc_sha256_enc_avx(inp, out, blocks, key, iv, ctx, in0);
+  }
+}
 
 
 static int aesni_cbc_hmac_sha256_init_key(EVP_CIPHER_CTX *ctx,
@@ -136,19 +182,8 @@ static int aesni_cbc_hmac_sha256_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out,
     }
 
     // Use stitch code |aesni_cbc_sha256_enc| when there are multiple of SHA_CBLOCK
-    // so |aesni_cbc_sha1_enc| can use AES and SHA on the same data block.
-    //
-    // Assembly stitch handles AVX-capable processors, but its
-    // performance is not optimal on AMD Jaguar, ~40% worse, for
-    // unknown reasons. Incidentally processor in question supports
-    // AVX, but not AMD-specific XOP extension, which can be used
-    // to identify it and avoid stitch invocation. So that after we
-    // establish that current CPU supports AVX, we even see if it's
-    // either even XOP-capable Bulldozer-based or GenuineIntel one.
-    // But SHAEXT-capable go ahead...
-    if ((CRYPTO_is_SHAEXT_capable() ||
-         (CRYPTO_is_AVX2_capable() &&
-          (CRYPTO_is_AMD_XOP_support() | CRYPTO_is_intel_cpu()))) &&
+    // so |aesni_cbc_sha256_enc| can use AES and SHA on the same data block.
+    if (aesni_cbc_sha256_enc_capable() &&
         plen > (sha_off + iv_len) &&
         (blocks = (plen - (sha_off + iv_len)) / SHA256_CBLOCK)) {
       // Before calling |aesni_cbc_sha256_enc|, |key->md| should not

@@ -48,9 +48,46 @@ typedef struct {
   uint8_t hmac_key[HMAC_KEY_SIZE];
 } EVP_AES_HMAC_SHA1;
 
-void aesni_cbc_sha1_enc(const void *inp, void *out, size_t blocks,
-                        const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE], SHA_CTX *ctx,
-                        const void *in0);
+void aesni_cbc_sha1_enc_ssse3(const void *inp, void *out, size_t blocks,
+                              const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                              SHA_CTX *ctx, const void *in0);
+void aesni_cbc_sha1_enc_shaext(const void *inp, void *out, size_t blocks,
+                               const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                               SHA_CTX *ctx, const void *in0);
+void aesni_cbc_sha1_enc_avx(const void *inp, void *out, size_t blocks,
+                            const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                            SHA_CTX *ctx, const void *in0);
+
+static int aesni_cbc_sha1_enc_capable(void) {
+  // |hwaes_capable| gates this cipher on AES-NI alone, and both the |_shaext|
+  // and |_ssse3| arms use SSE-encoded pshufb, so SSSE3 is checked here.
+  if (!CRYPTO_is_SSSE3_capable()) {
+    return 0;
+  }
+
+  // Assembly stitch handles AVX-capable processors, but its
+  // performance is not optimal on AMD Jaguar, ~40% worse, for
+  // unknown reasons. Incidentally processor in question supports
+  // AVX, but not AMD-specific XOP extension, which can be used
+  // to identify it and avoid stitch invocation. So that after we
+  // establish that current CPU supports AVX, we even see if it's
+  // either even XOP-capable Bulldozer-based or GenuineIntel one.
+  // But SHAEXT-capable go ahead...
+  return CRYPTO_is_SHAEXT_capable() ||
+         (CRYPTO_is_AMD_XOP_support() | CRYPTO_is_intel_cpu());
+}
+
+static void aesni_cbc_sha1_enc(const void *inp, void *out, size_t blocks,
+                               const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                               SHA_CTX *ctx, const void *in0) {
+  if (CRYPTO_is_SHAEXT_capable()) {
+    aesni_cbc_sha1_enc_shaext(inp, out, blocks, key, iv, ctx, in0);
+  } else if (CRYPTO_is_AVX_capable() && CRYPTO_is_intel_cpu()) {
+    aesni_cbc_sha1_enc_avx(inp, out, blocks, key, iv, ctx, in0);
+  } else {
+    aesni_cbc_sha1_enc_ssse3(inp, out, blocks, key, iv, ctx, in0);
+  }
+}
 
 static int aesni_cbc_hmac_sha1_init_key(EVP_CIPHER_CTX *ctx,
                                         const uint8_t *inkey,
@@ -139,18 +176,7 @@ static int aesni_cbc_hmac_sha1_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out,
 
     // Use stitch code |aesni_cbc_sha1_enc| when there are multiple of SHA_CBLOCK
     // so |aesni_cbc_sha1_enc| can use AES and SHA on the same data block.
-    //
-    // Assembly stitch handles AVX-capable processors, but its
-    // performance is not optimal on AMD Jaguar, ~40% worse, for
-    // unknown reasons. Incidentally processor in question supports
-    // AVX, but not AMD-specific XOP extension, which can be used
-    // to identify it and avoid stitch invocation. So that after we
-    // establish that current CPU supports AVX, we even see if it's
-    // either even XOP-capable Bulldozer-based or GenuineIntel one.
-    // But SHAEXT-capable go ahead...
-    if ((CRYPTO_is_SHAEXT_capable() ||
-        (CRYPTO_is_AVX_capable() &&
-        (CRYPTO_is_AMD_XOP_support() | CRYPTO_is_intel_cpu()))) &&
+    if (aesni_cbc_sha1_enc_capable() &&
         plen > (sha_off + iv_len) &&
         (blocks = (plen - (sha_off + iv_len)) / SHA_CBLOCK)) {
       // Before calling |aesni_cbc_sha1_enc|, |key->md| should not

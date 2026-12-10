@@ -6,42 +6,6 @@
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__ELF__)
 .text	
 
-.extern	OPENSSL_ia32cap_P
-.hidden OPENSSL_ia32cap_P
-.globl	aesni_cbc_sha256_enc
-.hidden aesni_cbc_sha256_enc
-.type	aesni_cbc_sha256_enc,@function
-.align	16
-aesni_cbc_sha256_enc:
-.cfi_startproc	
-	leaq	OPENSSL_ia32cap_P(%rip),%r11
-	movl	$1,%eax
-	cmpq	$0,%rdi
-	je	.Lprobe
-	movl	0(%r11),%eax
-	movq	4(%r11),%r10
-	btq	$61,%r10
-	jc	aesni_cbc_sha256_enc_shaext
-	movq	%r10,%r11
-	shrq	$32,%r11
-
-	testl	$2048,%r10d
-	jnz	aesni_cbc_sha256_enc_xop
-	andl	$296,%r11d
-	cmpl	$296,%r11d
-	je	aesni_cbc_sha256_enc_avx2
-	andl	$268435456,%r10d
-	jnz	aesni_cbc_sha256_enc_avx
-	ud2
-	xorl	%eax,%eax
-	cmpq	$0,%rdi
-	je	.Lprobe
-	ud2
-.Lprobe:
-	.byte	0xf3,0xc3
-.cfi_endproc	
-.size	aesni_cbc_sha256_enc,.-aesni_cbc_sha256_enc
-
 .section	.rodata
 .align	64
 .type	K256,@object
@@ -86,6 +50,8 @@ K256:
 .byte	65,69,83,78,73,45,67,66,67,43,83,72,65,50,53,54,32,115,116,105,116,99,104,32,102,111,114,32,120,56,54,95,54,52,44,32,67,82,89,80,84,79,71,65,77,83,32,98,121,32,60,97,112,112,114,111,64,111,112,101,110,115,115,108,46,111,114,103,62,0
 .text	
 .align	64
+.globl	aesni_cbc_sha256_enc_xop
+.hidden aesni_cbc_sha256_enc_xop
 .type	aesni_cbc_sha256_enc_xop,@function
 .align	64
 aesni_cbc_sha256_enc_xop:
@@ -1250,6 +1216,8 @@ aesni_cbc_sha256_enc_xop:
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	aesni_cbc_sha256_enc_xop,.-aesni_cbc_sha256_enc_xop
+.globl	aesni_cbc_sha256_enc_avx
+.hidden aesni_cbc_sha256_enc_avx
 .type	aesni_cbc_sha256_enc_avx,@function
 .align	64
 aesni_cbc_sha256_enc_avx:
@@ -2445,6 +2413,8 @@ aesni_cbc_sha256_enc_avx:
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	aesni_cbc_sha256_enc_avx,.-aesni_cbc_sha256_enc_avx
+.globl	aesni_cbc_sha256_enc_avx2
+.hidden aesni_cbc_sha256_enc_avx2
 .type	aesni_cbc_sha256_enc_avx2,@function
 .align	64
 aesni_cbc_sha256_enc_avx2:
@@ -4088,6 +4058,8 @@ aesni_cbc_sha256_enc_avx2:
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	aesni_cbc_sha256_enc_avx2,.-aesni_cbc_sha256_enc_avx2
+.globl	aesni_cbc_sha256_enc_shaext
+.hidden aesni_cbc_sha256_enc_shaext
 .type	aesni_cbc_sha256_enc_shaext,@function
 .align	32
 aesni_cbc_sha256_enc_shaext:

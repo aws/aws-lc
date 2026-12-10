@@ -6,41 +6,6 @@
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__APPLE__)
 .text	
 
-
-.globl	_aesni_cbc_sha256_enc
-.private_extern _aesni_cbc_sha256_enc
-
-.p2align	4
-_aesni_cbc_sha256_enc:
-
-	leaq	_OPENSSL_ia32cap_P(%rip),%r11
-	movl	$1,%eax
-	cmpq	$0,%rdi
-	je	L$probe
-	movl	0(%r11),%eax
-	movq	4(%r11),%r10
-	btq	$61,%r10
-	jc	aesni_cbc_sha256_enc_shaext
-	movq	%r10,%r11
-	shrq	$32,%r11
-
-	testl	$2048,%r10d
-	jnz	aesni_cbc_sha256_enc_xop
-	andl	$296,%r11d
-	cmpl	$296,%r11d
-	je	aesni_cbc_sha256_enc_avx2
-	andl	$268435456,%r10d
-	jnz	aesni_cbc_sha256_enc_avx
-	ud2
-	xorl	%eax,%eax
-	cmpq	$0,%rdi
-	je	L$probe
-	ud2
-L$probe:
-	.byte	0xf3,0xc3
-
-
-
 .section	__DATA,__const
 .p2align	6
 
@@ -85,9 +50,11 @@ K256:
 .byte	65,69,83,78,73,45,67,66,67,43,83,72,65,50,53,54,32,115,116,105,116,99,104,32,102,111,114,32,120,56,54,95,54,52,44,32,67,82,89,80,84,79,71,65,77,83,32,98,121,32,60,97,112,112,114,111,64,111,112,101,110,115,115,108,46,111,114,103,62,0
 .text	
 .p2align	6
+.globl	_aesni_cbc_sha256_enc_xop
+.private_extern _aesni_cbc_sha256_enc_xop
 
 .p2align	6
-aesni_cbc_sha256_enc_xop:
+_aesni_cbc_sha256_enc_xop:
 
 L$xop_shortcut:
 	movq	8(%rsp),%r10
@@ -1249,9 +1216,11 @@ L$epilogue_xop:
 	.byte	0xf3,0xc3
 
 
+.globl	_aesni_cbc_sha256_enc_avx
+.private_extern _aesni_cbc_sha256_enc_avx
 
 .p2align	6
-aesni_cbc_sha256_enc_avx:
+_aesni_cbc_sha256_enc_avx:
 
 L$avx_shortcut:
 	movq	8(%rsp),%r10
@@ -2444,9 +2413,11 @@ L$epilogue_avx:
 	.byte	0xf3,0xc3
 
 
+.globl	_aesni_cbc_sha256_enc_avx2
+.private_extern _aesni_cbc_sha256_enc_avx2
 
 .p2align	6
-aesni_cbc_sha256_enc_avx2:
+_aesni_cbc_sha256_enc_avx2:
 
 L$avx2_shortcut:
 	movq	8(%rsp),%r10
@@ -4087,9 +4058,11 @@ L$epilogue_avx2:
 	.byte	0xf3,0xc3
 
 
+.globl	_aesni_cbc_sha256_enc_shaext
+.private_extern _aesni_cbc_sha256_enc_shaext
 
 .p2align	5
-aesni_cbc_sha256_enc_shaext:
+_aesni_cbc_sha256_enc_shaext:
 
 	movq	8(%rsp),%r10
 	leaq	K256+128(%rip),%rax

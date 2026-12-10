@@ -5,31 +5,11 @@
 
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__APPLE__)
 .text	
-
-
-.globl	_aesni_cbc_sha1_enc
-.private_extern _aesni_cbc_sha1_enc
+.globl	_aesni_cbc_sha1_enc_ssse3
+.private_extern _aesni_cbc_sha1_enc_ssse3
 
 .p2align	5
-_aesni_cbc_sha1_enc:
-
-
-	movl	_OPENSSL_ia32cap_P+0(%rip),%r10d
-	movq	_OPENSSL_ia32cap_P+4(%rip),%r11
-	btq	$61,%r11
-	jc	aesni_cbc_sha1_enc_shaext
-	andl	$268435456,%r11d
-	andl	$1073741824,%r10d
-	orl	%r11d,%r10d
-	cmpl	$1342177280,%r10d
-	je	aesni_cbc_sha1_enc_avx
-	jmp	aesni_cbc_sha1_enc_ssse3
-	.byte	0xf3,0xc3
-
-
-
-.p2align	5
-aesni_cbc_sha1_enc_ssse3:
+_aesni_cbc_sha1_enc_ssse3:
 
 	movq	8(%rsp),%r10
 
@@ -1398,9 +1378,11 @@ L$epilogue_ssse3:
 	.byte	0xf3,0xc3
 
 
+.globl	_aesni_cbc_sha1_enc_avx
+.private_extern _aesni_cbc_sha1_enc_avx
 
 .p2align	5
-aesni_cbc_sha1_enc_avx:
+_aesni_cbc_sha1_enc_avx:
 
 	movq	8(%rsp),%r10
 
@@ -2726,9 +2708,11 @@ K_XX_XX:
 .byte	65,69,83,78,73,45,67,66,67,43,83,72,65,49,32,115,116,105,116,99,104,32,102,111,114,32,120,56,54,95,54,52,44,32,67,82,89,80,84,79,71,65,77,83,32,98,121,32,60,97,112,112,114,111,64,111,112,101,110,115,115,108,46,111,114,103,62,0
 .text	
 .p2align	6
+.globl	_aesni_cbc_sha1_enc_shaext
+.private_extern _aesni_cbc_sha1_enc_shaext
 
 .p2align	5
-aesni_cbc_sha1_enc_shaext:
+_aesni_cbc_sha1_enc_shaext:
 
 	movq	8(%rsp),%r10
 	movdqu	(%r9),%xmm8
