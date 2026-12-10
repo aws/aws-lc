@@ -47,12 +47,12 @@ typedef struct {
   const void *bn;
 } AWSLC_PROV_PARAM_BN;
 
-// Encode |bns| into |params[0..count)| over one new buffer the caller wipes
-// with awslc_prov_clear_free(*buffer, *size).
-int awslc_prov_param_encode_bns(const AWSLC_PROV_CTX *ctx,
-                                const AWSLC_PROV_PARAM_BN *bns, size_t count,
-                                OSSL_PARAM *params, unsigned char **buffer,
-                                size_t *size);
+// Encode |bn| as |*param| over a new buffer of exactly its length, for an
+// export callback. The caller passes the param on, then wipes the buffer with
+// awslc_prov_clear_free(*buffer, *size).
+int awslc_prov_param_encode_bn(const AWSLC_PROV_CTX *ctx,
+                               const AWSLC_PROV_PARAM_BN *bn, OSSL_PARAM *param,
+                               unsigned char **buffer, size_t *size);
 
 #if defined(__cplusplus)
 }  // extern "C"

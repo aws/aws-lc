@@ -350,8 +350,11 @@ static const OSSL_PARAM *awslc_prov_rsa_import_types(int selection) {
 static int awslc_prov_rsa_export(void *keydata, int selection,
                                  OSSL_CALLBACK *callback, void *cbarg) {
   const AWSLC_PROV_RSA_KEY *key = (const AWSLC_PROV_RSA_KEY *)keydata;
-  AWSLC_PROV_PARAM_BN bns[AWSLC_PROV_RSA_COMPONENT_COUNT];
+  OSSL_PARAM params[AWSLC_PROV_RSA_COMPONENT_COUNT + 1];
+  unsigned char *buffers[AWSLC_PROV_RSA_COMPONENT_COUNT] = {NULL};
+  size_t sizes[AWSLC_PROV_RSA_COMPONENT_COUNT] = {0};
   size_t count = 0;
+  int ok = 1;
 
   if (key == NULL) {
     return 0;
@@ -367,26 +370,23 @@ static int awslc_prov_rsa_export(void *keydata, int selection,
                          ? AWSLC_PROV_RSA_COMPONENT_COUNT
                          : AWSLC_PROV_RSA_D;
 
-    for (int c = AWSLC_PROV_RSA_N; c < last; c++) {
-      const void *bn = awslc_prov_rsa_component(key, c);
+    for (int c = AWSLC_PROV_RSA_N; ok && c < last; c++) {
+      const AWSLC_PROV_PARAM_BN bn = {awslc_prov_rsa_component_keys[c],
+                                      awslc_prov_rsa_component(key, c)};
 
-      if (bn != NULL) {
-        bns[count].key = awslc_prov_rsa_component_keys[c];
-        bns[count].bn = bn;
+      if (bn.bn != NULL) {
+        ok = awslc_prov_param_encode_bn(key->provctx, &bn, &params[count],
+                                        &buffers[count], &sizes[count]);
         count++;
       }
     }
   }
-
-  OSSL_PARAM params[AWSLC_PROV_RSA_COMPONENT_COUNT + 1];
-  unsigned char *buffer = NULL;
-  size_t size = 0;
-  int ok = awslc_prov_param_encode_bns(key->provctx, bns, count, params,
-                                       &buffer, &size);
-
   params[count] = OSSL_PARAM_construct_end();
+
   ok = ok && callback(params, cbarg);
-  awslc_prov_clear_free(buffer, size);
+  for (size_t i = 0; i < count; i++) {
+    awslc_prov_clear_free(buffers[i], sizes[i]);
+  }
   return ok;
 }
 
