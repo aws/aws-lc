@@ -46,6 +46,14 @@ int awslc_prov_param_get_bn(const AWSLC_PROV_CTX *provctx,
                             const OSSL_PARAM params[], const char *key,
                             AWSLC_PROV_BN_BYTES *out);
 
+// Read the octet-string param |key| from |params| as a pointer into it. An
+// absent key and an empty value both succeed with |*data| NULL and |*len|
+// zero, so a caller cannot mistake an empty value for one it was given. A
+// param of another type raises AWSLC_PROV_R_INVALID_PARAMETER naming |key|.
+int awslc_prov_param_get_octets(const AWSLC_PROV_CTX *provctx,
+                                const OSSL_PARAM params[], const char *key,
+                                const unsigned char **data, size_t *len);
+
 // Answer a request for |key| in |params| with |bn| under OSSL_PARAM_set_BN's
 // contract, including a NULL |data| size probe. Succeeds when |key| is not
 // requested; fails when it is and |bn| is NULL. A buffer short of the value
@@ -66,6 +74,34 @@ typedef struct {
 int awslc_prov_param_encode_bn(const AWSLC_PROV_CTX *ctx,
                                const AWSLC_PROV_PARAM_BN *bn, OSSL_PARAM *param,
                                unsigned char **buffer, size_t *size);
+
+// Write the value |source| holds into |out_size| bytes at |out|, setting
+// |*out_len| to its length. A NULL |out| only sets |*out_len|.
+typedef int (*AWSLC_PROV_OCTETS_WRITE)(const void *source, unsigned char *out,
+                                       size_t out_size, size_t *out_len);
+
+// One octet-string param: its |key|, and the backend getter |write| that
+// produces its value from |source|, an opaque backend object.
+typedef struct {
+  const char *key;
+  AWSLC_PROV_OCTETS_WRITE write;
+  const void *source;
+} AWSLC_PROV_PARAM_OCTETS;
+
+// Answer a request for |octets->key| in |params| under
+// OSSL_PARAM_set_octet_string's contract, including a NULL |data| size probe.
+// Succeeds when the key is not requested. A buffer short of the value raises
+// AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL and reports the size to retry with.
+int awslc_prov_param_set_octets(const AWSLC_PROV_CTX *ctx, OSSL_PARAM params[],
+                                const AWSLC_PROV_PARAM_OCTETS *octets);
+
+// Encode |octets| as |*param| over a new buffer of exactly its length, for an
+// export callback. The caller passes the param on, then wipes the buffer with
+// awslc_prov_clear_free(*buffer, *size).
+int awslc_prov_param_encode_octets(const AWSLC_PROV_CTX *ctx,
+                                   const AWSLC_PROV_PARAM_OCTETS *octets,
+                                   OSSL_PARAM *param, unsigned char **buffer,
+                                   size_t *size);
 
 #if defined(__cplusplus)
 }  // extern "C"
