@@ -1638,17 +1638,15 @@ TEST(X509Test, TestVerify) {
       override_depth = true;
       depth = d;
       // A chain with a leaf, two intermediates, and a root is depth two.
-      EXPECT_EQ(
-          depth >= 2 ? X509_V_OK : X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY,
-          Verify(leaf.get(), {cross_signing_root.get()},
-                 {intermediate.get(), root_cross_signed.get()},
-                 /*crls=*/{}, /*flags=*/0, configure_callback));
+      EXPECT_EQ(depth >= 2 ? X509_V_OK : X509_V_ERR_CERT_CHAIN_TOO_LONG,
+                Verify(leaf.get(), {cross_signing_root.get()},
+                       {intermediate.get(), root_cross_signed.get()},
+                       /*crls=*/{}, /*flags=*/0, configure_callback));
 
       // A chain with a leaf, a root, and no intermediates is depth zero.
-      EXPECT_EQ(
-          depth >= 0 ? X509_V_OK : X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY,
-          Verify(root_cross_signed.get(), {cross_signing_root.get()}, {},
-                 /*crls=*/{}, /*flags=*/0, configure_callback));
+      EXPECT_EQ(depth >= 0 ? X509_V_OK : X509_V_ERR_CERT_CHAIN_TOO_LONG,
+                Verify(root_cross_signed.get(), {cross_signing_root.get()}, {},
+                       /*crls=*/{}, /*flags=*/0, configure_callback));
 
       // An explicitly trusted self-signed certificate is unaffected by depth
       // checks.
@@ -1657,6 +1655,32 @@ TEST(X509Test, TestVerify) {
                        /*crls=*/{}, /*flags=*/0, configure_callback));
     }
   }
+}
+
+TEST(X509Test, DepthLimitReportsChainTooLong) {
+  bssl::UniquePtr<X509> root(CertFromPEM(kRootCAPEM));
+  bssl::UniquePtr<X509> intermediate(CertFromPEM(kIntermediatePEM));
+  bssl::UniquePtr<X509> leaf(CertFromPEM(kLeafPEM));
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(intermediate);
+  ASSERT_TRUE(leaf);
+
+  auto depth_zero = [](X509_STORE_CTX *ctx) {
+    X509_STORE_CTX_set_depth(ctx, 0);
+  };
+
+  int error_depth = -1;
+  EXPECT_EQ(X509_V_ERR_CERT_CHAIN_TOO_LONG,
+            Verify(leaf.get(), {root.get()}, {intermediate.get()}, /*crls=*/{},
+                   /*flags=*/0, depth_zero, &error_depth));
+  EXPECT_EQ(1, error_depth);
+
+  error_depth = -1;
+  EXPECT_EQ(X509_V_ERR_CERT_CHAIN_TOO_LONG,
+            Verify(leaf.get(), {root.get(), intermediate.get()},
+                   /*intermediates=*/{}, /*crls=*/{}, /*flags=*/0, depth_zero,
+                   &error_depth));
+  EXPECT_EQ(1, error_depth);
 }
 
 TEST(X509Test, PartialChain) {

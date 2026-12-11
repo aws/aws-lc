@@ -218,8 +218,6 @@ int X509_verify_cert(X509_STORE_CTX *ctx) {
 
   for (;;) {
     if (num >= max_chain) {
-      // FIXME: If this happens, we should take note of it and, if appropriate,
-      // use the X509_V_ERR_CERT_CHAIN_TOO_LONG error code later.
       break;
     }
 
@@ -325,8 +323,6 @@ int X509_verify_cert(X509_STORE_CTX *ctx) {
     // We now lookup certs from the certificate store
     for (;;) {
       if (num >= max_chain) {
-        // FIXME: If this happens, we should take note of it and, if
-        // appropriate, use the X509_V_ERR_CERT_CHAIN_TOO_LONG error code later.
         break;
       }
       if (!cert_self_signed(x, &is_self_signed)) {
@@ -418,7 +414,9 @@ int X509_verify_cert(X509_STORE_CTX *ctx) {
   if (trust != X509_TRUST_TRUSTED && !bad_chain) {
     if (chain_ss == NULL ||
         !x509_check_issued_with_callback(ctx, x, chain_ss)) {
-      if (ctx->last_untrusted >= num) {
+      if (num >= max_chain) {
+        ctx->error = X509_V_ERR_CERT_CHAIN_TOO_LONG;
+      } else if (ctx->last_untrusted >= num) {
         ctx->error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
       } else {
         ctx->error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
