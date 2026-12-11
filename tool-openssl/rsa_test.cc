@@ -8,10 +8,6 @@
 #include "internal.h"
 #include "test_util.h"
 
-bool CheckBoundaries(const std::string &content, const std::string &begin1,
-                     const std::string &end1, const std::string &begin2,
-                     const std::string &end2);
-
 RSA *CreateRSAKey();
 
 RSA *CreateRSAKey() {
@@ -181,21 +177,24 @@ TEST_F(RSAPassinTest, ModulusMatchesCertificate) {
   }
 }
 
-// -passin also applies when writing the key out, which writes it unencrypted.
+// OpenSSL 1.1.1 rsa writes the same unencrypted PKCS#1 key for either input.
 TEST_F(RSAPassinTest, DecryptsKey) {
+  bssl::UniquePtr<BIO> expected(BIO_new(BIO_s_mem()));
+  ASSERT_TRUE(expected);
+  ASSERT_TRUE(
+      PEM_write_bio_RSAPrivateKey(expected.get(), EVP_PKEY_get0_RSA(pkey.get()),
+                                  nullptr, nullptr, 0, nullptr, nullptr));
+  const uint8_t *pem = nullptr;
+  size_t pem_len = 0;
+  ASSERT_TRUE(BIO_mem_contents(expected.get(), &pem, &pem_len));
+
   for (const char *key_path : {traditional_path, pkcs8_path}) {
     SCOPED_TRACE(key_path);
     args_list_t args = {"-in",  key_path, "-passin", "pass:testpassword",
                         "-out", out_path};
     ASSERT_EQ(kToolExitSuccess, rsaTool(args));
 
-    bssl::UniquePtr<BIO> bio(BIO_new_file(out_path, "rb"));
-    ASSERT_TRUE(bio);
-    // The output is unencrypted; the empty pass phrase only rules out a prompt.
-    bssl::UniquePtr<EVP_PKEY> decrypted(PEM_read_bio_PrivateKey(
-        bio.get(), nullptr, nullptr, const_cast<char *>("")));
-    ASSERT_TRUE(decrypted);
-    EXPECT_EQ(1, EVP_PKEY_cmp(pkey.get(), decrypted.get()));
+    EXPECT_EQ(Bytes(pem, pem_len), Bytes(ReadFileToString(out_path)));
   }
 }
 
@@ -342,10 +341,10 @@ TEST_F(RSAFunctionalTest, PEMtoDERConversion) {
 
   ScopedFILE out_file(fopen(out_path, "rb"));
   ASSERT_TRUE(out_file);
-  bssl::UniquePtr<EVP_PKEY> pkey(d2i_PrivateKey_fp(out_file.get(), nullptr));
-  ASSERT_TRUE(pkey);
-  bssl::UniquePtr<RSA> parsed_rsa(EVP_PKEY_get1_RSA(pkey.get()));
+  bssl::UniquePtr<RSA> parsed_rsa(
+      d2i_RSAPrivateKey_fp(out_file.get(), nullptr));
   ASSERT_TRUE(parsed_rsa);
+  EXPECT_TRUE(RSA_check_key(parsed_rsa.get()));
 
   // Verify modulus matches
   EXPECT_EQ(BN_cmp(RSA_get0_n(rsa.get()), RSA_get0_n(parsed_rsa.get())), 0);
@@ -499,9 +498,7 @@ TEST_F(RSAFunctionalTest, NooutPreventsKeyOutput) {
   args_list_t args = {"-in", in_path, "-noout", "-out", out_path};
   ASSERT_EQ(kToolExitSuccess, rsaTool(args));
 
-  // Output file should be empty or not contain a key
-  std::string output = ReadFileToString(out_path);
-  EXPECT_TRUE(output.empty() || output.find("-----BEGIN") == std::string::npos);
+  EXPECT_TRUE(ReadFileToString(out_path).empty());
 }
 
 // Test combined modulus and key output
@@ -511,10 +508,10 @@ TEST_F(RSAFunctionalTest, ModulusAndKeyOutput) {
 
   std::string output = ReadFileToString(out_path);
 
-  // Should contain both modulus and key
-  EXPECT_TRUE(output.find("Modulus=") != std::string::npos);
-  EXPECT_TRUE(output.find("-----BEGIN") != std::string::npos);
-  EXPECT_TRUE(output.find("-----END") != std::string::npos);
+  ASSERT_EQ(0u, output.find("Modulus="));
+  const size_t newline = output.find('\n');
+  ASSERT_NE(std::string::npos, newline);
+  EXPECT_EQ(ReadFileToString(in_path), output.substr(newline + 1));
 }
 
 // Test DER output with public key
@@ -534,6 +531,19 @@ TEST_F(RSAFunctionalTest, PublicKeyDEROutput) {
   EXPECT_EQ(BN_cmp(RSA_get0_n(rsa.get()), RSA_get0_n(parsed_rsa.get())), 0);
 }
 
+TEST_F(RSAFunctionalTest, RepeatedFormatAndFileOptions) {
+  ASSERT_EQ(kToolExitSuccess,
+            rsaTool({"-in", pub_path, "-in", in_path, "-inform", "DER",
+                     "-inform", "PEM", "-out", pub_path, "-out", out_path,
+                     "-outform", "PEM", "-outform", "DER"}));
+  EXPECT_TRUE(ReadFileToString(pub_path).empty());
+  ScopedFILE out_file(fopen(out_path, "rb"));
+  ASSERT_TRUE(out_file);
+  bssl::UniquePtr<RSA> key(d2i_RSAPrivateKey_fp(out_file.get(), nullptr));
+  ASSERT_TRUE(key);
+  EXPECT_EQ(0, BN_cmp(RSA_get0_n(rsa.get()), RSA_get0_n(key.get())));
+}
+
 // Test invalid inform value
 TEST_F(RSAFunctionalTest, InvalidInformValue) {
   args_list_t args = {"-in", in_path, "-inform", "INVALID", "-out", out_path};
@@ -542,7 +552,8 @@ TEST_F(RSAFunctionalTest, InvalidInformValue) {
 
 // Test invalid outform value
 TEST_F(RSAFunctionalTest, InvalidOutformValue) {
-  args_list_t args = {"-in", in_path, "-outform", "INVALID", "-out", out_path};
+  args_list_t args = {"-in",      in_path, "-outform", "INVALID",
+                      "-outform", "PEM",   "-out",     out_path};
   ASSERT_EQ(kToolExitFailure, rsaTool(args));
 }
 
@@ -615,22 +626,7 @@ class RSAComparisonTest : public ::testing::Test {
 // RSA boundaries
 const std::string RSA_BEGIN = "-----BEGIN RSA PRIVATE KEY-----";
 const std::string RSA_END = "-----END RSA PRIVATE KEY-----";
-const std::string BEGIN = "-----BEGIN PRIVATE KEY-----";
-const std::string END = "-----END PRIVATE KEY-----";
 const std::string MODULUS = "Modulus=";
-
-// OpenSSL versions 3.1.0 and later change PEM outputs from "BEGIN RSA PRIVATE
-// KEY" to "BEGIN PRIVATE KEY"
-bool CheckBoundaries(const std::string &content, const std::string &begin1,
-                     const std::string &end1, const std::string &begin2,
-                     const std::string &end2) {
-  return (content.compare(0, begin1.size(), begin1) == 0 &&
-          content.compare(content.size() - end1.size(), end1.size(), end1) ==
-              0) ||
-         (content.compare(0, begin2.size(), begin2) == 0 &&
-          content.compare(content.size() - end2.size(), end2.size(), end2) ==
-              0);
-}
 
 // Test against OpenSSL output "openssl rsa -in file -modulus"
 // Rsa private key is printed to stdin
@@ -647,11 +643,11 @@ TEST_F(RSAComparisonTest, RSAToolCompareModulusOpenSSL) {
                               openssl_output_str);
 
   trim(tool_output_str);
-  ASSERT_TRUE(CheckBoundaries(tool_output_str, RSA_BEGIN, RSA_END, BEGIN, END));
+  ASSERT_TRUE(CheckKeyBoundaries(tool_output_str, RSA_BEGIN, RSA_END, {}, {}));
 
   trim(openssl_output_str);
-  ASSERT_TRUE(
-      CheckBoundaries(openssl_output_str, RSA_BEGIN, RSA_END, BEGIN, END));
+  ASSERT_TRUE(CheckKeyBoundaries(openssl_output_str, RSA_BEGIN, RSA_END,
+                                 PRIVATE_KEY_BEGIN, PRIVATE_KEY_END));
 }
 
 // Test against OpenSSL output "openssl rsa -in file -modulus -noout"
@@ -744,11 +740,11 @@ TEST_F(RSAComparisonTest, RSAToolCompareModulusOutOpenSSL) {
   tool_output_str = ReadFileToString(out_path_tool);
   openssl_output_str = ReadFileToString(out_path_openssl);
   trim(tool_output_str);
-  ASSERT_TRUE(CheckBoundaries(tool_output_str, MODULUS, RSA_END, MODULUS, END));
+  ASSERT_TRUE(CheckKeyBoundaries(tool_output_str, MODULUS, RSA_END, {}, {}));
 
   trim(openssl_output_str);
-  ASSERT_TRUE(
-      CheckBoundaries(openssl_output_str, MODULUS, RSA_END, MODULUS, END));
+  ASSERT_TRUE(CheckKeyBoundaries(openssl_output_str, MODULUS, RSA_END, MODULUS,
+                                 PRIVATE_KEY_END));
 }
 
 // Test against OpenSSL output reading from stdin "openssl rsa -in"
@@ -890,8 +886,6 @@ class RSAFormatComparisonTest : public ::testing::Test {
   std::string openssl_output_str;
 };
 
-const std::string RSA_PUBLIC_BEGIN = "-----BEGIN RSA PUBLIC KEY-----";
-const std::string RSA_PUBLIC_END = "-----END RSA PUBLIC KEY-----";
 const std::string PUBLIC_BEGIN = "-----BEGIN PUBLIC KEY-----";
 const std::string PUBLIC_END = "-----END PUBLIC KEY-----";
 
@@ -1034,10 +1028,7 @@ TEST_F(RSAFormatComparisonTest, PrivateKeyDEROutput) {
   // Read DER output and verify it's valid
   ScopedFILE tool_out(fopen(out_path_tool, "rb"));
   ASSERT_TRUE(tool_out);
-  bssl::UniquePtr<EVP_PKEY> tool_pkey(
-      d2i_PrivateKey_fp(tool_out.get(), nullptr));
-  ASSERT_TRUE(tool_pkey);
-  bssl::UniquePtr<RSA> tool_rsa(EVP_PKEY_get1_RSA(tool_pkey.get()));
+  bssl::UniquePtr<RSA> tool_rsa(d2i_RSAPrivateKey_fp(tool_out.get(), nullptr));
   ASSERT_TRUE(tool_rsa);
 
   ScopedFILE openssl_out(fopen(out_path_openssl, "rb"));
@@ -1048,8 +1039,7 @@ TEST_F(RSAFormatComparisonTest, PrivateKeyDEROutput) {
   bssl::UniquePtr<RSA> openssl_rsa(EVP_PKEY_get1_RSA(openssl_pkey.get()));
   ASSERT_TRUE(openssl_rsa);
 
-  // Compare moduli to ensure keys are equivalent (DER encoding may differ
-  // slightly)
+  // OpenSSL 3.x writes PKCS#8 here; compare keys, not containers.
   const BIGNUM *tool_n = RSA_get0_n(tool_rsa.get());
   const BIGNUM *openssl_n = RSA_get0_n(openssl_rsa.get());
   ASSERT_EQ(BN_cmp(tool_n, openssl_n), 0);
@@ -1073,10 +1063,7 @@ TEST_F(RSAFormatComparisonTest, PrivateKeyDERtoDER) {
   // Parse and verify both outputs are valid private keys with same modulus
   ScopedFILE tool_out(fopen(out_path_tool, "rb"));
   ASSERT_TRUE(tool_out);
-  bssl::UniquePtr<EVP_PKEY> tool_pkey(
-      d2i_PrivateKey_fp(tool_out.get(), nullptr));
-  ASSERT_TRUE(tool_pkey);
-  bssl::UniquePtr<RSA> tool_rsa(EVP_PKEY_get1_RSA(tool_pkey.get()));
+  bssl::UniquePtr<RSA> tool_rsa(d2i_RSAPrivateKey_fp(tool_out.get(), nullptr));
   ASSERT_TRUE(tool_rsa);
 
   ScopedFILE openssl_out(fopen(out_path_openssl, "rb"));
@@ -1111,10 +1098,10 @@ TEST_F(RSAFormatComparisonTest, PrivateKeyDERtoPEM) {
   tool_output_str = ReadFileToString(out_path_tool);
   openssl_output_str = ReadFileToString(out_path_openssl);
   trim(tool_output_str);
-  ASSERT_TRUE(CheckBoundaries(tool_output_str, RSA_BEGIN, RSA_END, BEGIN, END));
+  ASSERT_TRUE(CheckKeyBoundaries(tool_output_str, RSA_BEGIN, RSA_END, {}, {}));
   trim(openssl_output_str);
-  ASSERT_TRUE(
-      CheckBoundaries(openssl_output_str, RSA_BEGIN, RSA_END, BEGIN, END));
+  ASSERT_TRUE(CheckKeyBoundaries(openssl_output_str, RSA_BEGIN, RSA_END,
+                                 PRIVATE_KEY_BEGIN, PRIVATE_KEY_END));
 }
 
 // Test PEM to DER conversion (private key)
@@ -1134,10 +1121,7 @@ TEST_F(RSAFormatComparisonTest, PrivateKeyPEMtoDER) {
   // Parse and verify both outputs are valid private keys with same modulus
   ScopedFILE tool_out(fopen(out_path_tool, "rb"));
   ASSERT_TRUE(tool_out);
-  bssl::UniquePtr<EVP_PKEY> tool_pkey(
-      d2i_PrivateKey_fp(tool_out.get(), nullptr));
-  ASSERT_TRUE(tool_pkey);
-  bssl::UniquePtr<RSA> tool_rsa(EVP_PKEY_get1_RSA(tool_pkey.get()));
+  bssl::UniquePtr<RSA> tool_rsa(d2i_RSAPrivateKey_fp(tool_out.get(), nullptr));
   ASSERT_TRUE(tool_rsa);
 
   ScopedFILE openssl_out(fopen(out_path_openssl, "rb"));
@@ -1424,11 +1408,10 @@ TEST_F(RSAFormatComparisonTest, PuboutWithModulus) {
   ASSERT_TRUE(openssl_output_str.find("Modulus=") != std::string::npos);
 
   trim(tool_output_str);
-  ASSERT_TRUE(CheckBoundaries(tool_output_str, MODULUS, PUBLIC_END, MODULUS,
-                              PUBLIC_END));
+  ASSERT_TRUE(CheckKeyBoundaries(tool_output_str, MODULUS, PUBLIC_END, {}, {}));
   trim(openssl_output_str);
-  ASSERT_TRUE(CheckBoundaries(openssl_output_str, MODULUS, PUBLIC_END, MODULUS,
-                              PUBLIC_END));
+  ASSERT_TRUE(
+      CheckKeyBoundaries(openssl_output_str, MODULUS, PUBLIC_END, {}, {}));
 }
 
 // Test -pubout with -modulus and -noout (only modulus from private key)
@@ -1468,11 +1451,11 @@ TEST_F(RSAFormatComparisonTest, PuboutDERtoPEM) {
   tool_output_str = ReadFileToString(out_path_tool);
   openssl_output_str = ReadFileToString(out_path_openssl);
   trim(tool_output_str);
-  ASSERT_TRUE(tool_output_str.find(PUBLIC_BEGIN) != std::string::npos ||
-              tool_output_str.find(RSA_PUBLIC_BEGIN) != std::string::npos);
+  ASSERT_TRUE(
+      CheckKeyBoundaries(tool_output_str, PUBLIC_BEGIN, PUBLIC_END, {}, {}));
   trim(openssl_output_str);
-  ASSERT_TRUE(openssl_output_str.find(PUBLIC_BEGIN) != std::string::npos ||
-              openssl_output_str.find(RSA_PUBLIC_BEGIN) != std::string::npos);
+  ASSERT_TRUE(
+      CheckKeyBoundaries(openssl_output_str, PUBLIC_BEGIN, PUBLIC_END, {}, {}));
 }
 
 // Test -pubout with PEM to DER conversion
@@ -1668,7 +1651,7 @@ TEST_F(RSAFormatComparisonTest, OutformCaseInsensitive) {
     tool_output_str = ReadFileToString(out_path_tool);
     trim(tool_output_str);
     ASSERT_TRUE(
-        CheckBoundaries(tool_output_str, RSA_BEGIN, RSA_END, BEGIN, END));
+        CheckKeyBoundaries(tool_output_str, RSA_BEGIN, RSA_END, {}, {}));
   }
 }
 
@@ -1693,9 +1676,9 @@ TEST_F(RSAFormatComparisonTest, OutformDERCaseInsensitive) {
     // Verify output is valid DER
     ScopedFILE tool_out(fopen(out_path_tool, "rb"));
     ASSERT_TRUE(tool_out);
-    bssl::UniquePtr<EVP_PKEY> tool_pkey(
-        d2i_PrivateKey_fp(tool_out.get(), nullptr));
-    ASSERT_TRUE(tool_pkey);
+    bssl::UniquePtr<RSA> tool_rsa(
+        d2i_RSAPrivateKey_fp(tool_out.get(), nullptr));
+    ASSERT_TRUE(tool_rsa);
   }
 }
 
@@ -1790,9 +1773,8 @@ TEST_F(RSAFormatComparisonTest, ParameterOrdering3) {
   // Verify DER output
   ScopedFILE tool_out(fopen(out_path_tool, "rb"));
   ASSERT_TRUE(tool_out);
-  bssl::UniquePtr<EVP_PKEY> tool_pkey(
-      d2i_PrivateKey_fp(tool_out.get(), nullptr));
-  ASSERT_TRUE(tool_pkey);
+  bssl::UniquePtr<RSA> tool_rsa(d2i_RSAPrivateKey_fp(tool_out.get(), nullptr));
+  ASSERT_TRUE(tool_rsa);
 }
 
 // Test stdout output with modulus (no -out flag)
@@ -1812,7 +1794,7 @@ TEST_F(RSAFormatComparisonTest, StdoutWithModulus) {
   tool_output_str = ReadFileToString(out_path_tool);
   ASSERT_TRUE(tool_output_str.find("Modulus=") != std::string::npos);
   trim(tool_output_str);
-  ASSERT_TRUE(CheckBoundaries(tool_output_str, MODULUS, RSA_END, MODULUS, END));
+  ASSERT_TRUE(CheckKeyBoundaries(tool_output_str, MODULUS, RSA_END, {}, {}));
 }
 
 // Test complex parameter ordering with all flags
@@ -1836,8 +1818,7 @@ TEST_F(RSAFormatComparisonTest, ComplexParameterOrdering) {
   tool_output_str = ReadFileToString(out_path_tool);
   ASSERT_TRUE(tool_output_str.find("Modulus=") != std::string::npos);
   trim(tool_output_str);
-  ASSERT_TRUE(CheckBoundaries(tool_output_str, MODULUS, PUBLIC_END, MODULUS,
-                              PUBLIC_END));
+  ASSERT_TRUE(CheckKeyBoundaries(tool_output_str, MODULUS, PUBLIC_END, {}, {}));
 }
 
 // Test -in flag at different positions

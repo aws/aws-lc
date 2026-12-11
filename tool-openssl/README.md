@@ -68,6 +68,10 @@ Password-based encryption (`-k`, `-pass`, `-kfile`, `-S`, `-salt`, `-pbkdf2`, an
 
 Keys default to private-key PEM input, including for verification, which uses the public component of that key. Encryption or verification with a public-key PEM requires `-pubin -inkey <public-key>`. Signing and decryption reject `-pubin`. Private-key loading supports the existing `-passin` password sources for encrypted keys. Output write and flush failures return a nonzero exit status.
 
+### rsa
+
+Like OpenSSL 1.1.1, `rsa` writes unencrypted PKCS#1 private keys in both PEM (`RSA PRIVATE KEY`) and DER, even when reading a PKCS#8 key or using `-passin`. `-pubout` and `-pubin` write SubjectPublicKeyInfo (`PUBLIC KEY` in PEM) instead. To write unencrypted PKCS#8, use `openssl pkcs8 -topk8 -nocrypt`.
+
 ### genrsa
 
 Like OpenSSL 1.1.1, `genrsa` writes the traditional `RSA PRIVATE KEY` PEM form; with a cipher option such as `-des3` or `-aes256`, the key is encrypted with the PEM `Proc-Type`/`DEK-Info` headers of RFC 1423. OpenSSL 3.0 and later write PKCS#8 instead unless given `-traditional`.

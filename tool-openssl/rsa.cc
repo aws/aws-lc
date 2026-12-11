@@ -77,17 +77,15 @@ int rsaTool(const args_list_t &args) {
     return kToolExitFailure;
   }
 
-  std::string in_path, out_path, inform, outform;
+  std::string in_path, out_path;
   Password passin;
   bool noout = false, help = false, pubin = false, pubout = false;
   int input_format = FORMAT_UNKNOWN;
   int output_format = FORMAT_PEM;
 
   GetBoolArgument(&help, "-help", parsed_args);
-  GetString(&in_path, "-in", "", parsed_args);
-  GetString(&inform, "-inform", "", parsed_args);
-  GetString(&out_path, "-out", "", parsed_args);
-  GetString(&outform, "-outform", "", parsed_args);
+  GetLastString(&in_path, "-in", "", parsed_args);
+  GetLastString(&out_path, "-out", "", parsed_args);
   GetLastString(&passin.get(), "-passin", "", parsed_args);
   GetBoolArgument(&pubin, "-pubin", parsed_args);
   GetBoolArgument(&pubout, "-pubout", parsed_args);
@@ -97,6 +95,24 @@ int rsaTool(const args_list_t &args) {
   if (help) {
     PrintUsage(kArguments);
     return kToolExitSuccess;
+  }
+
+  // Validate each format in order, even if a later flag overrides it.
+  for (const auto &arg : parsed_args) {
+    if (arg.first != "-inform" && arg.first != "-outform") {
+      continue;
+    }
+    int &format = arg.first == "-inform" ? input_format : output_format;
+    if (isStringUpperCaseEqual(arg.second, "DER")) {
+      format = FORMAT_DER;
+    } else if (isStringUpperCaseEqual(arg.second, "PEM")) {
+      format = FORMAT_PEM;
+    } else {
+      fprintf(stderr,
+              "Error: '%s' option must specify a valid encoding DER|PEM\n",
+              arg.first.c_str());
+      return kToolExitFailure;
+    }
   }
 
   if (pubin) {
@@ -132,34 +148,10 @@ int rsaTool(const args_list_t &args) {
     return kToolExitFailure;
   }
 
-  // Check input format
-  if (!inform.empty()) {
-    if (isStringUpperCaseEqual(inform, "DER")) {
-      input_format = FORMAT_DER;
-    } else if (isStringUpperCaseEqual(inform, "PEM")) {
-      input_format = FORMAT_PEM;
-    } else {
-      fprintf(stderr, "Error: '-inform' option must specify a valid encoding DER|PEM\n");
-      return kToolExitFailure;
-    }
-  }
-
-  // Check output format
-  if (!outform.empty()) {
-    if (isStringUpperCaseEqual(outform, "DER")) {
-      output_format = FORMAT_DER;
-    } else if (isStringUpperCaseEqual(outform, "PEM")) {
-      output_format = FORMAT_PEM;
-    } else {
-      fprintf(stderr, "Error: '-outform' option must specify a valid encoding DER|PEM\n");
-      return kToolExitFailure;
-    }
-  }
-
   if (input_format == FORMAT_UNKNOWN) {
     // All supported DER keys start with an ASN.1 SEQUENCE. Don't try a DER
     // decoder on PEM: it consumes the header, and a pipe cannot rewind.
-    FILE *fp;
+    FILE *fp = nullptr;
     if (!BIO_get_fp(in_file.get(), &fp)) {
       return kToolExitFailure;
     }
@@ -213,16 +205,11 @@ int rsaTool(const args_list_t &args) {
     }
   } else {
     if (input_format == FORMAT_DER || input_format == FORMAT_UNKNOWN) {
-      // OpenSSL prioritizes PKCS#8 PrivateKeyInfo format first.
+      // |d2i_PrivateKey_bio| tries PKCS#8, then falls back to PKCS#1, from one
+      // ASN.1 object. No rewind is needed, so this also works on a pipe.
       bssl::UniquePtr<EVP_PKEY> pkey(d2i_PrivateKey_bio(in_file.get(), nullptr));
       if (pkey) {
         rsa.reset(EVP_PKEY_get1_RSA(pkey.get()));
-      }
-      if (!rsa && BIO_seek(in_file.get(), 0) == 0) {
-        // Try RSAPrivateKey format. OpenSSL's |d2i_PrivateKey_bio| automatically
-        // falls back to PKCS1, if PKCS8 is unsuccessful. We have to do things
-        // manually here.
-        rsa.reset(d2i_RSAPrivateKey_bio(in_file.get(), nullptr));
       }
     }
     if (input_format == FORMAT_PEM || (!rsa && input_format == FORMAT_UNKNOWN &&
@@ -266,36 +253,25 @@ int rsaTool(const args_list_t &args) {
   }
 
   if (!noout) {
-    bool write_success = false;
-    bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
-    if (pkey && EVP_PKEY_set1_RSA(pkey.get(), rsa.get())) {
-      fprintf(stderr, "writing RSA key\n");
-      if (pubout) {
-        // Output public key
-        if (output_format == FORMAT_DER) {
-          write_success = i2d_PUBKEY_bio(out_file.get(), pkey.get());
-        } else {
-          write_success = PEM_write_bio_PUBKEY(out_file.get(), pkey.get());
-        }
-        if (!write_success) {
-          fprintf(stderr, "Error: unable to write RSA public key\n");
-          ERR_print_errors_fp(stderr);
-          return kToolExitFailure;
-        }
-      } else {
-        // Output private key
-        if (output_format == FORMAT_DER) {
-          // For DER output, use PKCS#8 PrivateKeyInfo format to match OpenSSL
-          write_success = i2d_PKCS8PrivateKeyInfo_bio(out_file.get(), pkey.get());
-        } else {
-          write_success = PEM_write_bio_PrivateKey(out_file.get(), pkey.get(), nullptr, nullptr, 0, nullptr, nullptr);
-        }
-        if (!write_success) {
-          fprintf(stderr, "Error: unable to write RSA private key\n");
-          ERR_print_errors_fp(stderr);
-          return kToolExitFailure;
-        }
-      }
+    fprintf(stderr, "writing RSA key\n");
+    // OpenSSL 1.1.1 rsa writes private keys as PKCS#1, but -pubout and
+    // -pubin use SubjectPublicKeyInfo, not a bare PKCS#1 RSAPublicKey.
+    int ok = 0;
+    if (pubout) {
+      ok = output_format == FORMAT_DER
+               ? i2d_RSA_PUBKEY_bio(out_file.get(), rsa.get())
+               : PEM_write_bio_RSA_PUBKEY(out_file.get(), rsa.get());
+    } else {
+      ok = output_format == FORMAT_DER
+               ? i2d_RSAPrivateKey_bio(out_file.get(), rsa.get())
+               : PEM_write_bio_RSAPrivateKey(out_file.get(), rsa.get(), nullptr,
+                                             nullptr, 0, nullptr, nullptr);
+    }
+    if (ok != 1) {
+      fprintf(stderr, "Error: unable to write RSA %s key\n",
+              pubout ? "public" : "private");
+      ERR_print_errors_fp(stderr);
+      return kToolExitFailure;
     }
   }
 
