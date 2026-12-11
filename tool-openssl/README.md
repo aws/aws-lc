@@ -70,13 +70,15 @@ Keys default to private-key PEM input, including for verification, which uses th
 
 ### rsa
 
-Like OpenSSL 1.1.1, `rsa` writes unencrypted PKCS#1 private keys in both PEM (`RSA PRIVATE KEY`) and DER, even when reading a PKCS#8 key or using `-passin`. `-pubout` and `-pubin` write SubjectPublicKeyInfo (`PUBLIC KEY` in PEM) instead. To write unencrypted PKCS#8, use `openssl pkcs8 -topk8 -nocrypt`.
+Like OpenSSL 1.1.1, `rsa` writes PKCS#1 private keys in both PEM (`RSA PRIVATE KEY`) and DER, even when reading a PKCS#8 key. Without a cipher option the output is unencrypted, even when the input was encrypted and read with `-passin`. `-pubout` and `-pubin` write SubjectPublicKeyInfo (`PUBLIC KEY` in PEM) instead. To write unencrypted PKCS#8, use `openssl pkcs8 -topk8 -nocrypt`.
+
+`-des3`, `-aes128`, `-aes192`, and `-aes256` encrypt PEM private key output with the pass phrase from `-passout`, in the traditional form described under `genrsa` below; the last cipher option wins. Together with `-passin`, this re-encrypts an existing key. Without `-passout`, `rsa` prompts for the pass phrase and then again to verify it. An empty pass phrase is rejected. As in OpenSSL 1.1.1, a cipher has no effect on `-outform DER`, `-pubout`, or `-noout` output, and `-passout` alone does not encrypt. With `-outform DER` the private key is still written unencrypted; unlike OpenSSL, `rsa` prints a warning.
 
 ### genrsa
 
 Like OpenSSL 1.1.1, `genrsa` writes the traditional `RSA PRIVATE KEY` PEM form; with a cipher option such as `-des3` or `-aes256`, the key is encrypted with the PEM `Proc-Type`/`DEK-Info` headers of RFC 1423. OpenSSL 3.0 and later write PKCS#8 instead unless given `-traditional`.
 
-Traditional PEM encryption derives the key from the passphrase using MD5 with an iteration count of one, even with `-aes256`. This makes offline password guessing cheaper than with encrypted PKCS#8. Unless a consumer requires the traditional format, use `openssl pkcs8 -topk8` to write encrypted PKCS#8 with PBKDF2 instead.
+Traditional PEM encryption derives the key from the passphrase using MD5 with an iteration count of one, even with `-aes256`. This makes offline password guessing cheaper than with encrypted PKCS#8. This applies to the cipher options of both `genrsa` and `rsa`. Unless a consumer requires the traditional format, use `openssl pkcs8 -topk8` to write encrypted PKCS#8 with PBKDF2 instead.
 
 ## rehash
 

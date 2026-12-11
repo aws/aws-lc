@@ -3,6 +3,7 @@
 
 #include "openssl/rsa.h"
 #include <gtest/gtest.h>
+#include <openssl/err.h>
 #include <openssl/pem.h>
 #include "../crypto/test/test_util.h"
 #include "internal.h"
@@ -110,6 +111,21 @@ TEST_F(RSATest, ModulusFilePermissionsUnchanged) {
 
 static const char kPassinPassword[] = "testpassword";
 
+// Returns |rsa| as unencrypted PKCS#1 PEM, the form OpenSSL 1.1.1 rsa writes
+// when no cipher is given, or an empty string on error.
+static std::string PrivateKeyPEM(RSA *rsa) {
+  bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
+  const uint8_t *pem = nullptr;
+  size_t pem_len = 0;
+  if (!bio ||
+      !PEM_write_bio_RSAPrivateKey(bio.get(), rsa, nullptr, nullptr, 0, nullptr,
+                                   nullptr) ||
+      !BIO_mem_contents(bio.get(), &pem, &pem_len)) {
+    return "";
+  }
+  return std::string(reinterpret_cast<const char *>(pem), pem_len);
+}
+
 // Writes the same RSA key encrypted in the traditional (RFC 1423) PEM form and
 // as encrypted PKCS#8, plus a certificate for that key.
 class RSAPassinTest : public ::testing::Test {
@@ -179,14 +195,8 @@ TEST_F(RSAPassinTest, ModulusMatchesCertificate) {
 
 // OpenSSL 1.1.1 rsa writes the same unencrypted PKCS#1 key for either input.
 TEST_F(RSAPassinTest, DecryptsKey) {
-  bssl::UniquePtr<BIO> expected(BIO_new(BIO_s_mem()));
-  ASSERT_TRUE(expected);
-  ASSERT_TRUE(
-      PEM_write_bio_RSAPrivateKey(expected.get(), EVP_PKEY_get0_RSA(pkey.get()),
-                                  nullptr, nullptr, 0, nullptr, nullptr));
-  const uint8_t *pem = nullptr;
-  size_t pem_len = 0;
-  ASSERT_TRUE(BIO_mem_contents(expected.get(), &pem, &pem_len));
+  const std::string expected = PrivateKeyPEM(EVP_PKEY_get0_RSA(pkey.get()));
+  ASSERT_FALSE(expected.empty());
 
   for (const char *key_path : {traditional_path, pkcs8_path}) {
     SCOPED_TRACE(key_path);
@@ -194,7 +204,7 @@ TEST_F(RSAPassinTest, DecryptsKey) {
                         "-out", out_path};
     ASSERT_EQ(kToolExitSuccess, rsaTool(args));
 
-    EXPECT_EQ(Bytes(pem, pem_len), Bytes(ReadFileToString(out_path)));
+    EXPECT_EQ(Bytes(expected), Bytes(ReadFileToString(out_path)));
   }
 }
 
@@ -265,6 +275,208 @@ TEST_F(RSAPassinTest, InvalidPassinSource) {
                       "testpassword", "-modulus",       "-noout"};
   EXPECT_EQ(kToolExitFailure, rsaTool(args));
 }
+
+// -------------------- RSA Cipher and -passout Tests -------------------------
+
+struct RSACipherOption {
+  const char *option;
+  const char *dek_info;  // Cipher name in the PEM DEK-Info header.
+};
+
+static const RSACipherOption kRSACipherOptions[] = {
+    {"-des3", "DES-EDE3-CBC"},
+    {"-aes128", "AES-128-CBC"},
+    {"-aes192", "AES-192-CBC"},
+    {"-aes256", "AES-256-CBC"},
+};
+
+// Returns the start of a traditional PEM RSA key encrypted with |dek_info|.
+static std::string EncryptedPEMPrefix(const char *dek_info) {
+  return std::string(
+             "-----BEGIN RSA PRIVATE KEY-----\n"
+             "Proc-Type: 4,ENCRYPTED\n"
+             "DEK-Info: ") +
+         dek_info + ",";
+}
+
+class RSAPassoutTest : public RSAPassinTest {
+ protected:
+  // Returns whether |out_path| holds the fixture's key, readable with
+  // |password|.
+  bool OutputDecryptsWith(const char *password) {
+    bssl::UniquePtr<EVP_PKEY> decrypted(DecryptPrivateKey(out_path, password));
+    ERR_clear_error();
+    return decrypted && CompareKeyEquality(pkey.get(), decrypted.get());
+  }
+};
+
+// A cipher option re-encrypts a key from either input container as traditional
+// PEM under the -passout pass phrase, without changing the key.
+TEST_F(RSAPassoutTest, EncryptsTraditionalPEM) {
+  for (const char *key_path : {traditional_path, pkcs8_path}) {
+    SCOPED_TRACE(key_path);
+    for (const RSACipherOption &cipher : kRSACipherOptions) {
+      SCOPED_TRACE(cipher.option);
+      ASSERT_EQ(kToolExitSuccess,
+                rsaTool({"-in", key_path, "-passin", "pass:testpassword",
+                         cipher.option, "-passout", "pass:newpassword", "-out",
+                         out_path}));
+
+      const std::string content = ReadFileToString(out_path);
+      EXPECT_EQ(0u, content.rfind(EncryptedPEMPrefix(cipher.dek_info), 0))
+          << content;
+      EXPECT_TRUE(OutputDecryptsWith("newpassword"));
+      EXPECT_FALSE(OutputDecryptsWith(kPassinPassword));
+    }
+  }
+}
+
+// Like OpenSSL 1.1.1, the last cipher option wins.
+TEST_F(RSAPassoutTest, LastCipherWins) {
+  ASSERT_EQ(
+      kToolExitSuccess,
+      rsaTool({"-in", pkcs8_path, "-passin", "pass:testpassword", "-des3",
+               "-aes256", "-passout", "pass:newpassword", "-out", out_path}));
+  EXPECT_EQ(0u, ReadFileToString(out_path).rfind(
+                    EncryptedPEMPrefix("AES-256-CBC"), 0));
+
+  ASSERT_EQ(
+      kToolExitSuccess,
+      rsaTool({"-in", pkcs8_path, "-passin", "pass:testpassword", "-aes256",
+               "-des3", "-passout", "pass:newpassword", "-out", out_path}));
+  EXPECT_EQ(0u, ReadFileToString(out_path).rfind(
+                    EncryptedPEMPrefix("DES-EDE3-CBC"), 0));
+}
+
+// Like OpenSSL 1.1.1, -passout alone does not encrypt, and a cipher applies
+// only to PEM private key output.
+TEST_F(RSAPassoutTest, CipherAppliesOnlyToPEMPrivateKey) {
+  RSA *rsa = EVP_PKEY_get0_RSA(pkey.get());
+  const args_list_t base = {
+      "-in",      pkcs8_path,         "-passin", "pass:testpassword",
+      "-passout", "pass:newpassword", "-out",    out_path};
+
+  ASSERT_EQ(kToolExitSuccess, rsaTool(base));
+  EXPECT_EQ(Bytes(PrivateKeyPEM(rsa)), Bytes(ReadFileToString(out_path)));
+
+  args_list_t args = base;
+  args.insert(args.end(), {"-aes256", "-outform", "DER"});
+  ASSERT_EQ(kToolExitSuccess, rsaTool(args));
+  uint8_t *der = nullptr;
+  const int der_len = i2d_RSAPrivateKey(rsa, &der);
+  ASSERT_GT(der_len, 0);
+  bssl::UniquePtr<uint8_t> free_der(der);
+  EXPECT_EQ(Bytes(der, static_cast<size_t>(der_len)),
+            Bytes(ReadFileToString(out_path)));
+
+  args = base;
+  args.insert(args.end(), {"-aes256", "-pubout"});
+  ASSERT_EQ(kToolExitSuccess, rsaTool(args));
+  std::string content = ReadFileToString(out_path);
+  EXPECT_EQ(0u, content.rfind("-----BEGIN PUBLIC KEY-----\n", 0)) << content;
+  EXPECT_EQ(std::string::npos, content.find("ENCRYPTED")) << content;
+
+  args = base;
+  args.insert(args.end(), {"-aes256", "-noout", "-modulus"});
+  ASSERT_EQ(kToolExitSuccess, rsaTool(args));
+  content = ReadFileToString(out_path);
+  EXPECT_EQ(0u, content.rfind("Modulus=", 0)) << content;
+  EXPECT_EQ(std::string::npos, content.find("-----BEGIN")) << content;
+}
+
+// Like OpenSSL 1.1.1, an empty pass phrase cannot encrypt a key. Nothing is
+// written.
+TEST_F(RSAPassoutTest, EmptyPassphraseRejected) {
+  RemoveFile(out_path);
+  EXPECT_EQ(kToolExitFailure,
+            rsaTool({"-in", pkcs8_path, "-passin", "pass:testpassword",
+                     "-aes256", "-passout", "pass:", "-out", out_path}));
+  EXPECT_EQ("", ReadFileToString(out_path));
+
+  // -noout writes no key, so the unused pass phrase is not checked.
+  EXPECT_EQ(kToolExitSuccess,
+            rsaTool({"-in", pkcs8_path, "-passin", "pass:testpassword",
+                     "-aes256", "-passout", "pass:", "-noout"}));
+}
+
+// Like -passin, only the last -passout is used. It must be a valid source even
+// when nothing is encrypted.
+TEST_F(RSAPassoutTest, LastPassoutWins) {
+  EXPECT_EQ(kToolExitFailure,
+            rsaTool({"-in", pkcs8_path, "-passin", "pass:testpassword",
+                     "-noout", "-passout", "invalid-source"}));
+  EXPECT_EQ(kToolExitFailure,
+            rsaTool({"-in", pkcs8_path, "-passin", "pass:testpassword",
+                     "-aes256", "-passout", "pass:newpassword", "-passout",
+                     "invalid-source", "-out", out_path}));
+
+  ASSERT_EQ(kToolExitSuccess,
+            rsaTool({"-in", pkcs8_path, "-passin", "pass:testpassword",
+                     "-aes256", "-passout", "invalid-source", "-passout",
+                     "pass:newpassword", "-out", out_path}));
+  EXPECT_TRUE(OutputDecryptsWith("newpassword"));
+}
+
+// When -passin and -passout name the same file, its first line is the input
+// pass phrase and its second line is the output pass phrase.
+TEST_F(RSAPassoutTest, SharedPassphraseFile) {
+  char pass_path[PATH_MAX];
+  ASSERT_GT(createTempFILEpath(pass_path), 0u);
+  {
+    ScopedFILE file(fopen(pass_path, "wb"));
+    ASSERT_TRUE(file);
+    ASSERT_GT(fputs("testpassword\nnewpassword\n", file.get()), -1);
+  }
+  const std::string source = std::string("file:") + pass_path;
+  const int result = rsaTool({"-in", traditional_path, "-passin", source,
+                              "-aes256", "-passout", source, "-out", out_path});
+  RemoveFile(pass_path);
+
+  ASSERT_EQ(kToolExitSuccess, result);
+  EXPECT_TRUE(OutputDecryptsWith("newpassword"));
+}
+
+#if !defined(OPENSSL_NO_TTY)
+// Like OpenSSL 1.1.1, a cipher without -passout prompts for the pass phrase,
+// then again to verify it.
+TEST_F(RSAPassoutTest, PromptsForPassphrase) {
+  const char *tool = getenv("AWSLC_TOOL_PATH");
+  if (!tool) {
+    GTEST_SKIP() << "AWSLC_TOOL_PATH not set";
+  }
+  char response_path[PATH_MAX];
+  ASSERT_GT(createTempFILEpath(response_path), 0u);
+  // Force the child to read the prompt responses from redirected stdin, never
+  // from the developer's terminal.
+#if defined(OPENSSL_WINDOWS)
+  const std::string env = "set \"AWSLC_CONSOLE_NO_TTY_DETECT=1\" && ";
+#else
+  const std::string env = "AWSLC_CONSOLE_NO_TTY_DETECT=1 ";
+#endif
+  auto run = [&](const char *responses) {
+    {
+      ScopedFILE file(fopen(response_path, "wb"));
+      if (!file || fputs(responses, file.get()) < 0) {
+        return -1;
+      }
+    }
+    return ExecuteCommandExitCode(
+        env + ShellEscape(tool) + " rsa -in " + ShellEscape(traditional_path) +
+        " -passin pass:testpassword -aes256 -out " + ShellEscape(out_path) +
+        " < " + ShellEscape(response_path));
+  };
+  const int matching = run("newpassword\nnewpassword\n");
+  const bool decrypts = OutputDecryptsWith("newpassword");
+  const int mismatched = run("newpassword\notherpassword\n");
+  const int end_of_input = run("");
+  RemoveFile(response_path);
+
+  EXPECT_EQ(0, matching);
+  EXPECT_TRUE(decrypts);
+  EXPECT_NE(0, mismatched);
+  EXPECT_NE(0, end_of_input);
+}
+#endif
 
 
 // -------------------- RSA Option Usage Error Tests --------------------------
@@ -745,6 +957,43 @@ TEST_F(RSAComparisonTest, RSAToolCompareModulusOutOpenSSL) {
   trim(openssl_output_str);
   ASSERT_TRUE(CheckKeyBoundaries(openssl_output_str, MODULUS, RSA_END, MODULUS,
                                  PRIVATE_KEY_END));
+}
+
+// Each tool reads the key that the other encrypts. OpenSSL 3.x encrypts as
+// PKCS#8 here, so only AWS-LC's output container is checked.
+TEST_F(RSAComparisonTest, EncryptedKeyInterop) {
+  ASSERT_EQ(kToolExitSuccess, rsaTool({"-in", in_path, "-modulus", "-noout",
+                                       "-out", out_path_tool}));
+  std::string expected = ReadFileToString(out_path_tool);
+  trim(expected);
+  ASSERT_EQ(0u, expected.rfind(MODULUS, 0)) << expected;
+
+  const std::string encrypt = " rsa -in " + ShellEscape(in_path) +
+                              " -aes256 -passout pass:newpassword -out ";
+  const std::string read_modulus =
+      " -passin pass:newpassword -modulus -noout -out ";
+
+  ASSERT_EQ(0, ExecuteCommandExitCode(ShellEscape(tool_executable_path) +
+                                      encrypt + ShellEscape(out_path_tool)));
+  EXPECT_EQ(0u, ReadFileToString(out_path_tool)
+                    .rfind(EncryptedPEMPrefix("AES-256-CBC"), 0));
+  ASSERT_EQ(
+      0, ExecuteCommandExitCode(ShellEscape(openssl_executable_path) +
+                                " rsa -in " + ShellEscape(out_path_tool) +
+                                read_modulus + ShellEscape(out_path_openssl)));
+  openssl_output_str = ReadFileToString(out_path_openssl);
+  trim(openssl_output_str);
+  EXPECT_EQ(expected, openssl_output_str);
+
+  ASSERT_EQ(0, ExecuteCommandExitCode(ShellEscape(openssl_executable_path) +
+                                      encrypt + ShellEscape(out_path_openssl)));
+  ASSERT_EQ(0,
+            ExecuteCommandExitCode(ShellEscape(tool_executable_path) +
+                                   " rsa -in " + ShellEscape(out_path_openssl) +
+                                   read_modulus + ShellEscape(out_path_tool)));
+  tool_output_str = ReadFileToString(out_path_tool);
+  trim(tool_output_str);
+  EXPECT_EQ(expected, tool_output_str);
 }
 
 // Test against OpenSSL output reading from stdin "openssl rsa -in"
