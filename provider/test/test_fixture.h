@@ -10,8 +10,8 @@
 // There are two, because a provider sees a different library context in each and
 // only one of them is what a deployed consumer has:
 //
-//   ProviderTest       a private OSSL_LIB_CTX per test, so cells are isolated and
-//                      a test can assert precisely which providers are present.
+//   ProviderTest       one OSSL_LIB_CTX shared by the whole binary, holding the
+//                      provider and default.
 //   DefaultLibCtxTest  OpenSSL's default library context, which it names with a
 //                      NULL pointer. Almost every real consumer is here.
 
@@ -156,44 +156,26 @@ inline std::vector<ErrorRecord> ProviderErrors(
   return ours;
 }
 
-// Loads the provider into a private libctx alongside the default provider, which
-// is the fallback leg that makes '?provider=awslc' safe.
+// Owned by the environment in test_main.cc, for the life of the binary.
+OSSL_LIB_CTX *SharedLibCtx();
+OSSL_PROVIDER *SharedAwslc();
+
+// Borrows the shared libctx, where the provider sits alongside the default
+// provider, the fallback leg that makes '?provider=awslc' safe. A test that
+// changes libctx-wide state, such as an indicator callback, undoes it on exit.
 class ProviderTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    libctx_.reset(OSSL_LIB_CTX_new());
-    ASSERT_TRUE(libctx_) << "could not create a library context";
-
-    ASSERT_TRUE(OSSL_PROVIDER_set_default_search_path(
-        libctx_.get(), AWSLC_PROVIDER_MODULE_DIR))
-        << "could not point OpenSSL at " << AWSLC_PROVIDER_MODULE_DIR;
-
-    awslc_.reset(OSSL_PROVIDER_load(libctx_.get(), kProviderName));
-    ASSERT_TRUE(awslc_) << "could not load the provider from "
-                        << AWSLC_PROVIDER_MODULE_DIR
-                        << "; OSSL_provider_init may have failed";
-
-    default_.reset(OSSL_PROVIDER_load(libctx_.get(), "default"));
-    ASSERT_TRUE(default_) << "could not load the default provider";
-
+    ASSERT_NE(nullptr, SharedAwslc())
+        << "the shared library context was not set up";
     // The queue is per-thread and process-wide, so each test starts from empty.
     ERR_clear_error();
   }
 
-  void TearDown() override {
-    ERR_clear_error();
-    default_.reset();
-    awslc_.reset();
-    libctx_.reset();
-  }
+  void TearDown() override { ERR_clear_error(); }
 
-  OSSL_LIB_CTX *libctx() { return libctx_.get(); }
-  OSSL_PROVIDER *awslc() { return awslc_.get(); }
-
- private:
-  LibCtxPtr libctx_;
-  ProviderPtr awslc_;
-  ProviderPtr default_;
+  OSSL_LIB_CTX *libctx() { return SharedLibCtx(); }
+  OSSL_PROVIDER *awslc() { return SharedAwslc(); }
 };
 
 // Loads the provider into OpenSSL's default library context. This is process
