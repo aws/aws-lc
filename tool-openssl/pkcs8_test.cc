@@ -62,6 +62,25 @@ TEST_F(PKCS8Test, Basic) {
   }
 }
 
+// Both unencrypted encodings must work without rewinding stdin. The fixture
+// input and the final output are the same unencrypted PKCS#8 PEM.
+TEST_F(PKCS8Test, UnencryptedDERFromPipe) {
+  const char *tool = getenv("AWSLC_TOOL_PATH");
+  if (!tool) {
+    GTEST_SKIP() << "AWSLC_TOOL_PATH not set";
+  }
+  const std::string exe = ShellEscape(tool);
+  for (const char *producer : {"rsa", "pkcs8 -topk8 -nocrypt"}) {
+    SCOPED_TRACE(producer);
+    const std::string command =
+        exe + " " + producer + " -in " + ShellEscape(in_path) +
+        " -outform DER | " + exe + " pkcs8 -inform DER -topk8 -nocrypt -out " +
+        ShellEscape(out_path);
+    ASSERT_EQ(0, ExecuteCommandExitCode(command));
+    EXPECT_EQ(ReadFileToString(in_path), ReadFileToString(out_path));
+  }
+}
+
 // Test -inform and -outform
 TEST_F(PKCS8Test, Format) {
   args_list_t args = {"-in",      in_path,   "-out", out_path,   "-topk8",
