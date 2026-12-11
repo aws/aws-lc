@@ -246,9 +246,17 @@ TEST_F(RSAPassinTest, ExplicitEmptyPassinPrompts) {
                                   ShellEscape(key) + " -noout " + options +
                                   " < " + ShellEscape(response));
   };
-  EXPECT_EQ(0, run(pkcs8_path, "-passin pass:", eof));
+  EXPECT_NE(0, run(pkcs8_path, "-passin pass:", eof));
   EXPECT_NE(0, run(traditional_path, "-passin pass:", eof));
-  EXPECT_NE(0, run(pkcs8_path, "", eof));  // No empty fallback without -passin.
+  EXPECT_NE(0, run(pkcs8_path, "", eof));
+
+  // An empty line supplies an empty password; EOF supplies no password.
+  {
+    ScopedFILE file(fopen(out_path, "wb"));
+    ASSERT_TRUE(file);
+    ASSERT_NE(EOF, fputc('\n', file.get()));
+  }
+  EXPECT_EQ(0, run(pkcs8_path, "-passin pass:", out_path));
 
   {
     ScopedFILE file(fopen(out_path, "wb"));

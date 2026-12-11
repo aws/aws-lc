@@ -55,17 +55,6 @@ static bool handleModulus(RSA *rsa, BIO* out_file) {
   return ret_val;
 }
 
-// OpenSSL 1.1.1 prompts even for -passin pass:. If stdin ends at the
-// prompt, the explicitly supplied empty password is still a valid input.
-static int PromptForEmptyPassin(char *buf, int size, int rwflag, void *) {
-  int len = PEM_def_callback(buf, size, rwflag, nullptr);
-  if (len < 0 && feof(stdin) && !ferror(stdin)) {
-    ERR_clear_error();
-    return 0;
-  }
-  return len;
-}
-
 // Map arguments using tool/args.cc
 int rsaTool(const args_list_t &args) {
   using namespace ordered_args;
@@ -120,18 +109,10 @@ int rsaTool(const args_list_t &args) {
     pubout = true;
   }
 
-  pem_password_cb *password_cb = nullptr;
-  const char *password = nullptr;
-  if (HasArgument(parsed_args, "-passin")) {
-    if (!pass_util::ExtractPassword(passin)) {
-      fprintf(stderr, "Error: Failed to extract password\n");
-      return kToolExitFailure;
-    }
-    if (passin.empty()) {
-      password_cb = PromptForEmptyPassin;
-    } else {
-      password = passin.get().c_str();
-    }
+  if (HasArgument(parsed_args, "-passin") &&
+      !pass_util::ExtractPassword(passin)) {
+    fprintf(stderr, "Error: Failed to extract password\n");
+    return kToolExitFailure;
   }
 
   // A read-only memory BIO borrows its input, so keep the buffer alive longer.
@@ -214,9 +195,11 @@ int rsaTool(const args_list_t &args) {
     }
     if (input_format == FORMAT_PEM || (!rsa && input_format == FORMAT_UNKNOWN &&
                                        BIO_seek(in_file.get(), 0) == 0)) {
+      // Like OpenSSL 1.1.1, prompt if -passin is omitted or resolves to empty.
+      char *password = passin.empty() ? nullptr : &passin.get()[0];
       // This reader handles both traditional RSA and PKCS#8 PEM in one pass.
-      rsa.reset(PEM_read_bio_RSAPrivateKey(in_file.get(), nullptr, password_cb,
-                                           const_cast<char *>(password)));
+      rsa.reset(PEM_read_bio_RSAPrivateKey(in_file.get(), nullptr, nullptr,
+                                           password));
     }
   }
 
