@@ -46,13 +46,19 @@ var (
 	noUnwindTests   = flag.Bool("no-unwind-tests", false, "If true, pass --no_unwind_tests to test binaries to disable unwind testing")
 )
 
-// CI job-level sharding support. When AWS_LC_VALGRIND_TOTAL_SHARDS > 1 and
-// AWS_LC_VALGRIND_SHARD_INDEX is set, the expanded test list is partitioned
+// CI job-level sharding support. When AWS_LC_TEST_TOTAL_SHARDS > 1 and
+// AWS_LC_TEST_SHARD_INDEX is set, the expanded test list is partitioned
 // across multiple CI jobs so that each job completes in a fraction of the
-// original wall-clock time. For GTest-sharded tests (shard: true in
-// all_tests.json), the total number of GTest shards is multiplied by
+// original wall-clock time. AWS_LC_VALGRIND_TOTAL_SHARDS and
+// AWS_LC_VALGRIND_SHARD_INDEX are accepted as aliases.
+//
+// Natively and under Valgrind, the total number of GTest shards for
+// GTest-sharded tests (shard: true in all_tests.json) is multiplied by
 // ciJobCount, and each job runs a contiguous block of numWorkers shards.
-// Non-sharded tests are distributed round-robin across jobs.
+// Under SDE, every (test, CPU) pair is a separate task and each GTest-sharded
+// test is split into ciJobCount GTest shards per CPU, because a single
+// crypto_test run under SDE can take most of an hour. Remaining tasks are
+// distributed round-robin across jobs.
 //
 // This is distinct from numWorkers, which controls per-machine parallelism
 // (goroutines within a single job). ciJobCount controls how many separate
@@ -82,12 +88,12 @@ func getEnvInt(name string, defaultVal int) int {
 }
 
 func initJobSharding() {
-	ciJobIndex = getEnvInt("AWS_LC_VALGRIND_SHARD_INDEX", 0)
-	ciJobCount = getEnvInt("AWS_LC_VALGRIND_TOTAL_SHARDS", 0)
+	ciJobIndex = getEnvInt("AWS_LC_TEST_SHARD_INDEX", getEnvInt("AWS_LC_VALGRIND_SHARD_INDEX", 0))
+	ciJobCount = getEnvInt("AWS_LC_TEST_TOTAL_SHARDS", getEnvInt("AWS_LC_VALGRIND_TOTAL_SHARDS", 0))
 
 	if ciJobCount > 1 {
 		if ciJobIndex < 0 || ciJobIndex >= ciJobCount {
-			fmt.Printf("Invalid job shard config: AWS_LC_VALGRIND_SHARD_INDEX=%d, AWS_LC_VALGRIND_TOTAL_SHARDS=%d\n",
+			fmt.Printf("Invalid job shard config: AWS_LC_TEST_SHARD_INDEX=%d, AWS_LC_TEST_TOTAL_SHARDS=%d\n",
 				ciJobIndex, ciJobCount)
 			os.Exit(1)
 		}
@@ -284,8 +290,9 @@ func runTestOnce(test test, mallocNumToFail int64) (passed bool, err error) {
 		cmd = exec.CommandContext(ctx, prog, args...)
 	}
 	if test.Env != nil || test.numShards != 0 {
-		cmd.Env = make([]string, len(os.Environ()))
-		copy(cmd.Env, os.Environ())
+		// Keep variables already set above, such as RUNTIME_EMULATION_SDE, which
+		// tests use to skip cases that cannot run under SDE.
+		cmd.Env = append(os.Environ(), cmd.Env...)
 	}
 	if test.Env != nil {
 		cmd.Env = append(cmd.Env, test.Env...)
@@ -492,6 +499,28 @@ func needsLibSSL(prog string) bool {
 	return false
 }
 
+// sdeTasks expands |t| into one task per SDE CPU, further split into GTest
+// shards when job-level sharding is enabled and |t| is GTest-sharded.
+func sdeTasks(t test) []test {
+	numShards := 1
+	if ciJobCount > 1 && t.Shard {
+		numShards = ciJobCount
+	}
+	var tasks []test
+	for _, cpu := range sdeCPUs {
+		for shard := 0; shard < numShards; shard++ {
+			task := t
+			task.cpu = cpu
+			if numShards > 1 {
+				task.shard = shard
+				task.numShards = numShards
+			}
+			tasks = append(tasks, task)
+		}
+	}
+	return tasks
+}
+
 // shouldRunInThisJob determines whether a test should be executed by the
 // current CI job. For GTest-sharded tests, each job gets a contiguous block
 // of numWorkers shards. For non-sharded tests, they are distributed
@@ -537,6 +566,7 @@ func main() {
 
 	go func() {
 		nonShardedTestIdx := 0
+		sdeTaskIdx := 0
 		for _, baseTest := range testCases {
 			test := test{Test: baseTest}
 
@@ -558,12 +588,16 @@ func main() {
 				if test.SkipSDE {
 					continue
 				}
-				// SDE generates plenty of tasks and gets slower
-				// with additional sharding.
-				for _, cpu := range sdeCPUs {
-					testForCPU := test
-					testForCPU.cpu = cpu
-					tests <- testForCPU
+				// Within one job, SDE already generates plenty of tasks
+				// and gets slower with additional sharding, so GTest
+				// sharding is only used to spread work across jobs.
+				for _, task := range sdeTasks(test) {
+					idx := sdeTaskIdx
+					sdeTaskIdx++
+					if ciJobCount > 1 && idx%ciJobCount != ciJobIndex {
+						continue
+					}
+					tests <- task
 				}
 			} else {
 				shards, err := test.getGTestShards()
@@ -645,11 +679,17 @@ func main() {
 		fmt.Printf("\nTo reproduce this failure locally, run with:\n")
 		fmt.Printf("  AWS_LC_NUM_TEST_WORKERS=%d", *numWorkers)
 		if ciJobCount > 1 {
-			fmt.Printf(" AWS_LC_VALGRIND_SHARD_INDEX=%d AWS_LC_VALGRIND_TOTAL_SHARDS=%d", ciJobIndex, ciJobCount)
+			fmt.Printf(" AWS_LC_TEST_SHARD_INDEX=%d AWS_LC_TEST_TOTAL_SHARDS=%d", ciJobIndex, ciJobCount)
 		}
 		fmt.Printf(" go run util/all_tests.go -build-dir <build-dir>")
 		if *useValgrind {
 			fmt.Printf(" -valgrind")
+		}
+		if *useSDE {
+			fmt.Printf(" -sde -sde-path=%s", *sdePath)
+			if *sdeCPUList != "" {
+				fmt.Printf(" -sde-cpus=%s", *sdeCPUList)
+			}
 		}
 		fmt.Printf("\n")
 		for _, test := range failed {
@@ -658,6 +698,9 @@ func main() {
 				fmt.Printf("  GTEST_TOTAL_SHARDS=%d GTEST_SHARD_INDEX=%d", test.numShards, test.shard)
 				if *useValgrind {
 					fmt.Printf(" valgrind")
+				}
+				if test.cpu != "" {
+					fmt.Printf(" RUNTIME_EMULATION_SDE=1 %s -%s --", *sdePath, test.cpu)
 				}
 				fmt.Printf(" ./<build-dir>/%s\n", test.Cmd[0])
 				break
