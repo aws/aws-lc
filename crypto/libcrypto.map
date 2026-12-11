@@ -2807,8 +2807,11 @@ AWS_LC_1.0 {
     ec_hash_to_scalar_p384_xmd_sha512_draft07;
     ec_jacobian_to_affine;
     ec_point_mul_scalar_public;
+    ec_random_nonzero_scalar;
     ec_scalar_from_bytes;
+    ec_scalar_inv0_montgomery;
     ec_scalar_to_bytes;
+    ec_simple_scalar_inv0_montgomery;
     get_entropy_source_method_id_FOR_TESTING;
     get_private_thread_generate_calls_since_seed;
     get_private_thread_reseed_calls_since_initialization;
