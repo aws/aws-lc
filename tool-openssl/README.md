@@ -5,7 +5,7 @@ Current status:
 * Contains initial implementation for OpenSSL x509, rsa, and md5 tools
   * x509 options: -in -out, -req, -signkey, -modulus, -days, -dates,
     -checkend, -noout (x509.cc)
-  * rsa options: -in, -out, -noout, -modulus (rsa.cc)
+  * rsa options include `-in`, `-out`, `-noout`, `-modulus`, and `-passin` (rsa.cc)
   * md5 options: N/A (md5.cc)
 * Unit, integration, and OpenSSL comparison tests (x509_test.cc, rsa_test.cc, md5_test.cc)
   * OpenSSL comparison tests require environment variables for both AWS-LC ("AWSLC_TOOL_PATH") and OpenSSL ("OPENSSL_TOOL_PATH") tools
@@ -67,6 +67,18 @@ Password-based encryption (`-k`, `-pass`, `-kfile`, `-S`, `-salt`, `-pbkdf2`, an
 `pkeyutl` supports `-encrypt`, `-decrypt`, `-sign`, and `-verify`. Like OpenSSL 1.1.1, it defaults to `-sign`, and the last operation flag wins. Repeated filename and `-passin` options also use their last values; all `-pkeyopt` options are applied in order. RSA encryption uses PKCS#1 v1.5 padding by default; OAEP and its digest settings can be selected with `-pkeyopt rsa_padding_mode:oaep`, `-pkeyopt rsa_oaep_md:<digest>`, and `-pkeyopt rsa_mgf1_md:<digest>`.
 
 Keys default to private-key PEM input, including for verification, which uses the public component of that key. Encryption or verification with a public-key PEM requires `-pubin -inkey <public-key>`. Signing and decryption reject `-pubin`. Private-key loading supports the existing `-passin` password sources for encrypted keys. Output write and flush failures return a nonzero exit status.
+
+### rsa
+
+Like OpenSSL 1.1.1, `rsa` writes unencrypted PKCS#1 private keys in both PEM (`RSA PRIVATE KEY`) and DER, even when reading a PKCS#8 key or using `-passin`. `-pubout` and `-pubin` write SubjectPublicKeyInfo (`PUBLIC KEY` in PEM) instead. To write unencrypted PKCS#8, use `openssl pkcs8 -topk8 -nocrypt`.
+
+Like OpenSSL 1.1.1, `rsa` prompts for encrypted PEM keys when `-passin` is omitted or supplies an empty password (`-passin pass:`). A blank line at the prompt supplies an empty password. Unlike OpenSSL 1.1.1, AWS-LC treats EOF at the prompt as a failure.
+
+### genrsa
+
+Like OpenSSL 1.1.1, `genrsa` writes the traditional `RSA PRIVATE KEY` PEM form; with a cipher option such as `-des3` or `-aes256`, the key is encrypted with the PEM `Proc-Type`/`DEK-Info` headers of RFC 1423. OpenSSL 3.0 and later write PKCS#8 instead unless given `-traditional`.
+
+Traditional PEM encryption derives the key from the passphrase using MD5 with an iteration count of one, even with `-aes256`. This makes offline password guessing cheaper than with encrypted PKCS#8. Unless a consumer requires the traditional format, use `openssl pkcs8 -topk8` to write encrypted PKCS#8 with PBKDF2 instead.
 
 ## rehash
 
