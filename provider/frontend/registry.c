@@ -5,6 +5,7 @@
 #include <openssl/core_dispatch.h>
 
 #include "boundary/names.h"
+#include "frontend/operations/ciphers/ciphers.h"
 #include "frontend/operations/digests/digests.h"
 #include "frontend/operations/rsa.h"
 #include "frontend/provider.h"
@@ -45,6 +46,33 @@ static const OSSL_ALGORITHM awslc_prov_digests[] = {
     AWSLC_PROV_DIGESTS(AWSLC_PROV_PROPERTIES)
     {NULL, NULL, NULL, NULL}};
 
+#define AWSLC_PROV_CIPHERS(fips_property_definition)                           \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_256_ECB, fips_property_definition,       \
+                 aes_256_ecb, "AWS-LC AES-256-ECB implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_192_ECB, fips_property_definition,       \
+                 aes_192_ecb, "AWS-LC AES-192-ECB implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_128_ECB, fips_property_definition,       \
+                 aes_128_ecb, "AWS-LC AES-128-ECB implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_256_CBC, fips_property_definition,       \
+                 aes_256_cbc, "AWS-LC AES-256-CBC implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_192_CBC, fips_property_definition,       \
+                 aes_192_cbc, "AWS-LC AES-192-CBC implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_128_CBC, fips_property_definition,       \
+                 aes_128_cbc, "AWS-LC AES-128-CBC implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_256_CTR, fips_property_definition,       \
+                 aes_256_ctr, "AWS-LC AES-256-CTR implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_192_CTR, fips_property_definition,       \
+                 aes_192_ctr, "AWS-LC AES-192-CTR implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_128_CTR, fips_property_definition,       \
+                 aes_128_ctr, "AWS-LC AES-128-CTR implementation")
+
+static const OSSL_ALGORITHM awslc_prov_ciphers_fips[] = {
+    AWSLC_PROV_CIPHERS(AWSLC_PROV_FIPS_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+static const OSSL_ALGORITHM awslc_prov_ciphers[] = {
+    AWSLC_PROV_CIPHERS(AWSLC_PROV_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+
 #define AWSLC_PROV_KEYMGMT(fips_property_definition)                           \
   AWSLC_PROV_ALG(AWSLC_PROV_NAMES_RSA, fips_property_definition,               \
                  rsa_keymgmt, "AWS-LC RSA implementation")                     \
@@ -82,6 +110,9 @@ const OSSL_ALGORITHM *awslc_prov_query_operation(void *provctx,
     case OSSL_OP_DIGEST:
       return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_digests_fips
                                              : awslc_prov_digests;
+    case OSSL_OP_CIPHER:
+      return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_ciphers_fips
+                                             : awslc_prov_ciphers;
     case OSSL_OP_KEYMGMT:
       return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_keymgmt_fips
                                              : awslc_prov_keymgmt;
