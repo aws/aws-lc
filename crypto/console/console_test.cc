@@ -7,6 +7,8 @@
 #include <vector>
 
 #include <openssl/base.h>
+#include <openssl/err.h>
+#include <openssl/pem.h>
 
 #include "internal.h"
 #include "../test/test_util.h"
@@ -119,6 +121,26 @@ class PemPasswdTest : public testing::Test {
   int original_stderr = -1;
   const char* default_prompt = "Enter password:";
 };
+
+TEST_F(PemPasswdTest, DefaultCallbackReportsReadError) {
+  ASSERT_TRUE(openssl_console_close());
+  openssl_console_release_mutex();
+
+  char buf[32];
+  memset(buf, 0x5a, sizeof(buf));
+  clearerr(stdin);
+  const int ret = PEM_def_callback(buf, sizeof(buf), 1, nullptr);
+  clearerr(stdin);
+
+  openssl_console_acquire_mutex();
+  ASSERT_TRUE(openssl_console_open());
+
+  EXPECT_EQ(-1, ret);
+  for (const char value : buf) {
+    EXPECT_EQ(0, value);
+  }
+  ERR_clear_error();
+}
 
 // Test basic password functionality with various inputs
 TEST_F(PemPasswdTest, PasswordInputVariations) {
@@ -359,6 +381,49 @@ static void ReadFromConsoleAndExit(const wchar_t *line, int expected_ret,
     exit(7);
   }
   exit(0);
+}
+
+static void EchoDisableFailureAndExit() {
+  FreeConsole();
+  if (!AllocConsole()) {
+    exit(3);
+  }
+  HANDLE in = CreateFileW(L"CONIN$", GENERIC_READ | GENERIC_WRITE,
+                          FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                          OPEN_EXISTING, 0, NULL);
+  if (in == INVALID_HANDLE_VALUE || !SetStdHandle(STD_INPUT_HANDLE, in)) {
+    exit(3);
+  }
+
+  openssl_console_acquire_mutex();
+  if (!openssl_console_open() ||
+      !SetStdHandle(STD_INPUT_HANDLE, INVALID_HANDLE_VALUE)) {
+    exit(4);
+  }
+
+  ERR_clear_error();
+  char buf[8] = {0};
+  const int ret = openssl_console_read(buf, 0, sizeof(buf), 0);
+  const uint32_t error = ERR_get_error();
+
+  SetStdHandle(STD_INPUT_HANDLE, in);
+  openssl_console_close();
+  openssl_console_release_mutex();
+
+  if (ret != -1) {
+    exit(5);
+  }
+  if (ERR_GET_LIB(error) != ERR_LIB_SYS) {
+    exit(6);
+  }
+  exit(0);
+}
+
+TEST(ConsoleWindowsTest, EchoDisableFailureStopsRead) {
+  if (RunningUnderWine() || runtimeEmulationIsIntelSde()) {
+    GTEST_SKIP() << "Not supported under Wine or Intel SDE";
+  }
+  EXPECT_EXIT(EchoDisableFailureAndExit(), ::testing::ExitedWithCode(0), "");
 }
 
 // U+00E9 is one UTF-16 unit and two UTF-8 bytes. With |kMaxSize| = 8, the

@@ -8,8 +8,6 @@
 #include <openssl/digest.h>
 #include <openssl/err.h>
 
-#include "../fipsmodule/evp/internal.h"
-
 
 int EVP_SignInit_ex(EVP_MD_CTX *ctx, const EVP_MD *type, ENGINE *impl) {
   return EVP_DigestInit_ex(ctx, type, impl);

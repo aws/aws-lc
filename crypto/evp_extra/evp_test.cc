@@ -1826,6 +1826,19 @@ TEST(EVPTest, PKEY_asn1_find_str) {
   ameth = EVP_PKEY_asn1_find_str(NULL, "Nonsense", 8);
   ASSERT_FALSE(ameth);
   ASSERT_FALSE(EVP_PKEY_asn1_get0_info(&pkey_id, &pkey_base_id, &pkey_flags, &pinfo, &pem_str, ameth));
+
+  /* Test case 4: A name with trailing garbage behind a NUL does not match the
+   * part in front of the NUL */
+  ameth = EVP_PKEY_asn1_find_str(NULL, "ED25519\0junk", 12);
+  ASSERT_FALSE(ameth);
+
+  /* Test case 5: |len| bounds the comparison, so a prefix of a longer name
+   * still matches */
+  ameth = EVP_PKEY_asn1_find_str(NULL, "ED25519junk", 7);
+  ASSERT_TRUE(ameth);
+  ASSERT_TRUE(EVP_PKEY_asn1_get0_info(&pkey_id, &pkey_base_id, &pkey_flags, &pinfo, &pem_str, ameth));
+  ASSERT_EQ(pkey_id, EVP_PKEY_ED25519);
+  ASSERT_STREQ("ED25519", pem_str);
 }
 
 TEST(EVPTest, ED25519PH) {

@@ -21,7 +21,6 @@
 #include "internal.h"
 #include "../internal.h"
 #include "../console/internal.h"
-#include "../fipsmodule/evp/internal.h"
 
 
 static int load_iv(char **fromp, unsigned char *to, size_t num);
@@ -756,7 +755,7 @@ err:
 
 int PEM_def_callback(char *buf, int size, int rwflag, void *userdata) {
   if (!buf || size <= 0) {
-    return 0;
+    return -1;
   }
 
   // Proactively zeroize |buf|
@@ -765,7 +764,7 @@ int PEM_def_callback(char *buf, int size, int rwflag, void *userdata) {
   if (userdata) {
     size_t len =  strlen((char *)userdata);
     if (len >= (size_t)size) {
-      return 0;
+      return -1;
     }
     OPENSSL_strlcpy(buf, userdata, (size_t)size);
     return (int)len;
@@ -787,7 +786,7 @@ int PEM_def_callback(char *buf, int size, int rwflag, void *userdata) {
 
   int ret = EVP_read_pw_string_min(buf, min_len, size, prompt, rwflag);
   if (ret != 0) {
-    return 0;
+    return -1;
   }
 
   return (int)OPENSSL_strnlen(buf, size);

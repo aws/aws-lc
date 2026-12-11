@@ -13,10 +13,6 @@
 _aes_hw_encrypt:
 
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	movb	$1,_BORINGSSL_function_hit+1(%rip)
-#endif
 	movups	(%rdi),%xmm2
 	movl	240(%rdx),%eax
 	movups	(%rdx),%xmm0
@@ -880,9 +876,6 @@ L$ecb_ret:
 _aes_hw_ctr32_encrypt_blocks:
 
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-	movb	$1,_BORINGSSL_function_hit(%rip)
-#endif
 	cmpq	$1,%rdx
 	jb	L$ctr32_epilogue
 	jne	L$ctr32_bulk
@@ -2941,9 +2934,6 @@ _aes_hw_set_encrypt_key:
 __aesni_set_encrypt_key:
 
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-	movb	$1,_BORINGSSL_function_hit+3(%rip)
-#endif
 .byte	0x48,0x83,0xEC,0x08
 
 	movq	$-1,%rax

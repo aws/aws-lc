@@ -7,7 +7,6 @@
 
 #include "../aes/internal.h"
 #include "../modes/internal.h"
-#include "../cipher/internal.h"
 
 // The following wrappers ensure that the delocator can handle the
 // function pointer calculation in AES_ctr128_encrypt. Without it,

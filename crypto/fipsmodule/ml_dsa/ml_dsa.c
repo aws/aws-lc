@@ -25,8 +25,6 @@
 // End of mldsa-native source code
 
 #include "./ml_dsa.h"
-#include "../../evp_extra/internal.h"
-#include "../evp/internal.h"
 #include "../service_indicator/internal.h"
 
 // Note: These methods provide AWS-LC-specific wrappers around mldsa-native.
