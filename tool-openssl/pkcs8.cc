@@ -43,27 +43,14 @@ static bssl::UniquePtr<EVP_PKEY> read_private_der(BIO *in_bio,
     return nullptr;
   }
 
-  BIO_reset(in_bio);
-
   if (passin) {
     // Try encrypted PKCS8 DER
     return bssl::UniquePtr<EVP_PKEY>(d2i_PKCS8PrivateKey_bio(
         in_bio, nullptr, nullptr, const_cast<char *>(passin)));
   }
 
-  // Try unencrypted DER formats in order of preference
-  // 1. Try unencrypted PKCS8 DER
-  bssl::UniquePtr<PKCS8_PRIV_KEY_INFO> p8inf(
-      d2i_PKCS8_PRIV_KEY_INFO_bio(in_bio, nullptr));
-  if (p8inf) {
-    bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKCS82PKEY(p8inf.get()));
-    if (pkey) {
-      return pkey;
-    }
-  }
-
-  // 2. Fall back to traditional DER (auto-detect RSA/DSA/EC)
-  BIO_reset(in_bio);
+  // d2i_PrivateKey_bio handles both PKCS#8 and traditional unencrypted DER
+  // from one ASN.1 object, without seeking (stdin may be a pipe).
   return bssl::UniquePtr<EVP_PKEY>(d2i_PrivateKey_bio(in_bio, nullptr));
 }
 
