@@ -31,6 +31,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace awslc_provider_test {
@@ -161,6 +162,41 @@ inline std::string ToHex(const uint8_t *bytes, size_t len) {
 
 inline const unsigned char *DataOrNull(const Bytes &bytes) {
   return bytes.empty() ? nullptr : bytes.data();
+}
+
+// Octet-string params, built the way an application would.
+inline ParamsPtr OctetParams(
+    const std::vector<std::pair<const char *, Bytes>> &octets) {
+  ParamBldPtr bld(OSSL_PARAM_BLD_new());
+  if (!bld) {
+    return nullptr;
+  }
+  for (const auto &o : octets) {
+    if (!OSSL_PARAM_BLD_push_octet_string(bld.get(), o.first, o.second.data(),
+                                          o.second.size())) {
+      return nullptr;
+    }
+  }
+  return ParamsPtr(OSSL_PARAM_BLD_to_param(bld.get()));
+}
+
+// |pkey|'s octet-string param |name| into |out|, or false when it is not
+// answered.
+inline bool GetOctets(const EVP_PKEY *pkey, const char *name, Bytes *out) {
+  size_t len = 0;
+  if (!EVP_PKEY_get_octet_string_param(pkey, name, nullptr, 0, &len)) {
+    return false;
+  }
+  out->assign(len, 0);
+  return EVP_PKEY_get_octet_string_param(pkey, name, out->data(), out->size(),
+                                         &len) &&
+         len == out->size();
+}
+
+// |pkey|'s octet-string param |name|, or empty when it is not answered.
+inline Bytes Octets(const EVP_PKEY *pkey, const char *name) {
+  Bytes out;
+  return GetOctets(pkey, name, &out) ? out : Bytes{};
 }
 
 // The context's "fips-indicator", or -1 when get_params fails.
