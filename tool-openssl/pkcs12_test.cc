@@ -1945,6 +1945,9 @@ TEST_F(PKCS12ExportTest, ExplicitMacDigest) {
        {"-macalg", "SHA256"},
        NID_sha256},
       {"last -macalg wins", {"-macalg", "sha256", "-macalg", "sha1"}, NID_sha1},
+      {"an earlier invalid -macalg is ignored, like OpenSSL",
+       {"-macalg", "not-a-digest", "-macalg", "sha1"},
+       NID_sha1},
   };
   for (const auto &c : cases) {
     SCOPED_TRACE(c.trace);
@@ -2081,6 +2084,13 @@ TEST_F(PKCS12ExportTest, InvalidFlagValuesFail) {
                           c.flag, c.value, "-out", out_path}));
     ExpectOutputKept();
   }
+
+  // Only the last -macalg is resolved, so an earlier valid one does not help.
+  EXPECT_EQ(kToolExitFailure,
+            pkcs12Tool({"-export", "-in", in_path, "-passout", "pass:outpw",
+                        "-macalg", "sha1", "-macalg", "not-a-digest", "-out",
+                        out_path}));
+  ExpectOutputKept();
 }
 
 // -iter/-noiter/-maciter/-nomaciter follow OpenSSL 3's CLI semantics.

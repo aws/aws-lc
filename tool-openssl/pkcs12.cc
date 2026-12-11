@@ -229,7 +229,6 @@ static int ExportPKCS12(const ordered_args::ordered_args_map_t &args,
 
   int key_nid = NID_pbe_WithSHA1And3_Key_TripleDES_CBC;
   int cert_nid = NID_pbe_WithSHA1And40BitRC2_CBC;
-  const EVP_MD *mac_md = nullptr;
   // Unlike the library's MAC default of 1, both reference CLIs use 2048.
   int iterations = PKCS12_DEFAULT_ITER, mac_iterations = PKCS12_DEFAULT_ITER;
   for (const auto &arg : args) {
@@ -240,10 +239,6 @@ static int ExportPKCS12(const ordered_args::ordered_args_map_t &args,
       }
     } else if (arg.first == "-descert") {
       cert_nid = NID_pbe_WithSHA1And3_Key_TripleDES_CBC;
-    } else if (arg.first == "-macalg") {
-      if (!ParseMacDigest(&mac_md, arg.second)) {
-        return kToolExitFailure;
-      }
     } else if (arg.first == "-iter") {
       char *end = nullptr;
       errno = 0;
@@ -261,6 +256,17 @@ static int ExportPKCS12(const ordered_args::ordered_args_map_t &args,
     }
     // -maciter is a no-op in OpenSSL 3 (which introduced -iter). Process the
     // other iteration flags in order; -nomaciter does not disable the MAC.
+  }
+
+  // OpenSSL validates the PBE options above at each occurrence, but resolves
+  // only the last -macalg, so an earlier invalid one is ignored.
+  const EVP_MD *mac_md = nullptr;
+  if (HasArgument(args, "-macalg")) {
+    std::string macalg;
+    GetExportString(&macalg, "-macalg", args);
+    if (!ParseMacDigest(&mac_md, macalg)) {
+      return kToolExitFailure;
+    }
   }
 
   std::string key_path, cert_path, name;
