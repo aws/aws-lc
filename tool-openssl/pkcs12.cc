@@ -6,6 +6,7 @@
 #include <openssl/bytestring.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/mem.h>
 #include <openssl/obj.h>
 #include <openssl/pem.h>
 #include <openssl/pkcs8.h>
@@ -38,6 +39,8 @@ static const argument_t kArguments[] = {
      "Export: PBE-SHA1-RC2-40 (default), PBE-SHA1-3DES, PBE-SHA1-RC4-128, "
      "or NONE"},
     {"-descert", kBooleanArgument, "Export: encrypt certificates with 3DES"},
+    {"-macalg", kOptionalArgument,
+     "Export: MAC digest: sha1 (default), sha224, sha256, sha384, or sha512"},
     {"-iter", kOptionalArgument,
      "Export: positive encryption and MAC iteration count (default 2048)"},
     {"-noiter", kBooleanArgument, "Export: set encryption iterations to 1"},
@@ -79,7 +82,7 @@ static void print_usage() {
           "Export prompts for the export password (and an encrypted key's\n"
           "pass phrase) when -passout/-passin are omitted; import does not.\n"
           "Export ignores -nodes; -noout leaves nothing to export and fails.\n"
-          "Unsupported: -chain, -caname, -macalg, -nomac, -twopass, -info,\n"
+          "Unsupported: -chain, -caname, -nomac, -twopass, -info,\n"
           "-nomacver, -clcerts, -cacerts.\n\n"
           "Valid options are:\n");
   PrintUsage(kArguments);
@@ -168,6 +171,32 @@ static bool ParsePBE(int *nid, const std::string &name) {
   return true;
 }
 
+// An explicit list rather than EVP_get_digestbyname, which resolves digests
+// this tool should not offer: PKCS12_set_mac would accept legacy ones such as
+// MD5, and fails on those with no PKCS#12 encoding, such as SHA-3.
+static bool ParseMacDigest(const EVP_MD **md, const std::string &name) {
+  static const struct {
+    const char *name;
+    const EVP_MD *(*func)();
+  } kMacDigests[] = {{"sha1", EVP_sha1},
+                     {"sha224", EVP_sha224},
+                     {"sha256", EVP_sha256},
+                     {"sha384", EVP_sha384},
+                     {"sha512", EVP_sha512}};
+  for (const auto &digest : kMacDigests) {
+    // Like OpenSSL, match digest names case-insensitively.
+    if (OPENSSL_strcasecmp(name.c_str(), digest.name) == 0) {
+      *md = digest.func();
+      return true;
+    }
+  }
+  fprintf(stderr,
+          "Error: unsupported -macalg '%s' (use sha1, sha224, sha256, sha384, "
+          "or sha512)\n",
+          name.c_str());
+  return false;
+}
+
 // Import keeps its existing first-value behavior. OpenSSL export options use
 // the last value, while alias resolution (-password) happens after parsing.
 static void GetExportString(std::string *out, const char *name,
@@ -227,6 +256,17 @@ static int ExportPKCS12(const ordered_args::ordered_args_map_t &args,
     }
     // -maciter is a no-op in OpenSSL 3 (which introduced -iter). Process the
     // other iteration flags in order; -nomaciter does not disable the MAC.
+  }
+
+  // OpenSSL validates the PBE options above at each occurrence, but resolves
+  // only the last -macalg, so an earlier invalid one is ignored.
+  const EVP_MD *mac_md = nullptr;
+  if (HasArgument(args, "-macalg")) {
+    std::string macalg;
+    GetExportString(&macalg, "-macalg", args);
+    if (!ParseMacDigest(&mac_md, macalg)) {
+      return kToolExitFailure;
+    }
   }
 
   std::string key_path, cert_path, name;
@@ -357,6 +397,13 @@ static int ExportPKCS12(const ordered_args::ordered_args_map_t &args,
     ERR_print_errors_fp(stderr);
     return kToolExitFailure;
   }
+  if (mac_md != nullptr &&
+      !PKCS12_set_mac(p12.get(), passout.get().c_str(), -1, nullptr, 0,
+                      mac_iterations, mac_md)) {
+    fprintf(stderr, "Error setting PKCS#12 MAC\n");
+    ERR_print_errors_fp(stderr);
+    return kToolExitFailure;
+  }
   // Do not open/truncate output until every input and the complete bundle
   // have been validated. This also allows -in/-inkey/-certfile to equal -out.
   auto out = OpenOutput(out_path);
@@ -418,8 +465,9 @@ int pkcs12Tool(const args_list_t &args) {
     if (arg.first == "-inkey" || arg.first == "-certfile" ||
         arg.first == "-name" || arg.first == "-keypbe" ||
         arg.first == "-certpbe" || arg.first == "-descert" ||
-        arg.first == "-iter" || arg.first == "-noiter" ||
-        arg.first == "-maciter" || arg.first == "-nomaciter") {
+        arg.first == "-macalg" || arg.first == "-iter" ||
+        arg.first == "-noiter" || arg.first == "-maciter" ||
+        arg.first == "-nomaciter") {
       fprintf(stderr, "Error: %s requires -export\n", arg.first.c_str());
       return kToolExitFailure;
     }
