@@ -74,19 +74,6 @@ constexpr DigestSpec kDigests[] = {
      "53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23"},
 };
 
-// Renders |len| bytes as lowercase hex so a failure names the actual digest rather
-// than reporting that two byte arrays differ.
-std::string ToHex(const uint8_t *bytes, size_t len) {
-  static const char kHex[] = "0123456789abcdef";
-  std::string out;
-  out.reserve(len * 2);
-  for (size_t i = 0; i < len; i++) {
-    out.push_back(kHex[bytes[i] >> 4]);
-    out.push_back(kHex[bytes[i] & 0x0f]);
-  }
-  return out;
-}
-
 // Fetches require the provider rather than preferring it, so a silent fallthrough
 // to the default provider cannot pass as success.
 class Sha2Test : public ProviderTest,
