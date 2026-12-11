@@ -1929,6 +1929,40 @@ TEST_F(PKCS12ExportTest, DefaultUsesLegacyAlgorithmsAndIteration2048) {
   EXPECT_EQ(2048u, algs.mac_iterations);
 }
 
+TEST_F(PKCS12ExportTest, ExplicitMacDigest) {
+  ASSERT_TRUE(WriteBaselineRsaBundle());
+  const struct {
+    const char *trace;
+    args_list_t flags;
+    int nid;
+  } cases[] = {
+      {"sha1", {"-macalg", "sha1"}, NID_sha1},
+      {"sha224", {"-macalg", "sha224"}, NID_sha224},
+      {"sha256", {"-macalg", "sha256"}, NID_sha256},
+      {"sha384", {"-macalg", "sha384"}, NID_sha384},
+      {"sha512", {"-macalg", "sha512"}, NID_sha512},
+      {"names are case-insensitive, like OpenSSL",
+       {"-macalg", "SHA256"},
+       NID_sha256},
+      {"last -macalg wins", {"-macalg", "sha256", "-macalg", "sha1"}, NID_sha1},
+  };
+  for (const auto &c : cases) {
+    SCOPED_TRACE(c.trace);
+    args_list_t args = {"-export", "-in", in_path, "-passout", "pass:outpw",
+                        "-iter",   "37",  "-out",  out_path};
+    args.insert(args.end(), c.flags.begin(), c.flags.end());
+    ASSERT_EQ(kToolExitSuccess, pkcs12Tool(args));
+    std::vector<uint8_t> der;
+    ASSERT_TRUE(ReadBytesFromFile(out_path, &der));
+    Pkcs12AlgorithmInfo algs;
+    ASSERT_TRUE(ParseExportedAlgorithms(der, &algs));
+    EXPECT_EQ(c.nid, algs.mac_digest_nid);
+    EXPECT_EQ(37u, algs.mac_iterations);
+    ExpectImportedContentsMatch(out_path, "outpw", rsa_key.get(),
+                                {rsa_cert.get()});
+  }
+}
+
 // -descert and -certpbe/-keypbe select the cert/key PBE; when -descert and
 // -certpbe conflict, whichever is last on the command line wins.
 TEST_F(PKCS12ExportTest, PbeSelectionAndOrderingMatchesFlags) {
@@ -2020,6 +2054,13 @@ TEST_F(PKCS12ExportTest, InvalidFlagValuesFail) {
       {"-keypbe", "aes-128-cbc"},
       {"-keypbe", "pbe-sha1-3des"},
       {"-keypbe", "PBE-SHA1-2DES"},
+      {"-macalg", "not-a-digest"},
+      // Digests the library knows by name but this tool does not offer: MD5
+      // would be accepted by PKCS12_set_mac, the others cannot be encoded.
+      {"-macalg", "md5"},
+      {"-macalg", "sha512-256"},
+      {"-macalg", "sha3-256"},
+      {"-macalg", ""},
       {"-iter", "0"},
       {"-iter", "-5"},
       {"-iter", "not-a-number"},
@@ -2172,6 +2213,7 @@ TEST_F(PKCS12Test, NewExportOnlyFlagsFailWithoutExport) {
       {"-name", "somename"},
       {"-certpbe", "PBE-SHA1-3DES"},
       {"-keypbe", "PBE-SHA1-3DES"},
+      {"-macalg", "sha1"},
       {"-iter", "1000"},
       {"-noiter"},
       {"-maciter"},
@@ -2200,27 +2242,34 @@ TEST_F(PKCS12ComparisonTest, OpenSSLImportsOurExport) {
     ASSERT_TRUE(PEM_write_bio_X509(bio.get(), chain_cert.get()));
   }
 
-  for (bool with_chain : {false, true}) {
-    SCOPED_TRACE(with_chain);
-    std::string tool_export_command =
-        ShellEscape(tool_executable_path) +
-        " pkcs12 -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -export -inkey " +
-        ShellEscape(key_path) + " -in " + ShellEscape(cert_path) +
-        (with_chain ? " -certfile " + ShellEscape(chain_path) : "") +
-        " -passout pass:exportpw -out " + ShellEscape(p12_path);
-    ASSERT_EQ(0, ExecuteCommand(tool_export_command)) << tool_export_command;
+  // The reference tool, not only this tool's own parser, must verify every MAC
+  // digest this tool can write. An empty name omits -macalg.
+  for (const char *macalg :
+       {"", "sha1", "sha224", "sha256", "sha384", "sha512"}) {
+    SCOPED_TRACE(std::string("macalg: ") + macalg);
+    for (bool with_chain : {false, true}) {
+      SCOPED_TRACE(with_chain);
+      std::string tool_export_command =
+          ShellEscape(tool_executable_path) +
+          " pkcs12 -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -export " +
+          "-inkey " + ShellEscape(key_path) + " -in " + ShellEscape(cert_path) +
+          (with_chain ? " -certfile " + ShellEscape(chain_path) : "") +
+          (*macalg ? std::string(" -macalg ") + macalg : "") +
+          " -passout pass:exportpw -out " + ShellEscape(p12_path);
+      ASSERT_EQ(0, ExecuteCommand(tool_export_command)) << tool_export_command;
 
-    std::string openssl_command =
-        ShellEscape(openssl_executable_path) + " pkcs12 -nokeys -in " +
-        ShellEscape(p12_path) + " -passin pass:exportpw -out " +
-        ShellEscape(out_path_openssl);
-    ASSERT_EQ(0, ExecuteCommand(openssl_command)) << openssl_command;
+      std::string openssl_command =
+          ShellEscape(openssl_executable_path) + " pkcs12 -nokeys -in " +
+          ShellEscape(p12_path) + " -passin pass:exportpw -out " +
+          ShellEscape(out_path_openssl);
+      ASSERT_EQ(0, ExecuteCommand(openssl_command)) << openssl_command;
 
-    auto openssl_certs = ParseAllCertsFromPEMFile(out_path_openssl);
-    ASSERT_EQ(with_chain ? 2u : 1u, openssl_certs.size());
-    EXPECT_EQ(0, X509_cmp(openssl_certs[0].get(), cert.get()));
-    if (with_chain) {
-      EXPECT_EQ(0, X509_cmp(openssl_certs[1].get(), chain_cert.get()));
+      auto openssl_certs = ParseAllCertsFromPEMFile(out_path_openssl);
+      ASSERT_EQ(with_chain ? 2u : 1u, openssl_certs.size());
+      EXPECT_EQ(0, X509_cmp(openssl_certs[0].get(), cert.get()));
+      if (with_chain) {
+        EXPECT_EQ(0, X509_cmp(openssl_certs[1].get(), chain_cert.get()));
+      }
     }
   }
   RemoveFile(chain_path);
