@@ -179,7 +179,7 @@ static int chacha20_poly1305_seal_scatter(
 
   // |CRYPTO_chacha_20| uses a 32-bit block counter. Therefore we disallow
   // individual operations that work on more than 256GB at a time.
-  if (!chacha20_poly1305_input_len_valid(0, in_len)) {
+  if (!chacha20_poly1305_input_len_valid(in_len, extra_in_len)) {
     OPENSSL_PUT_ERROR(CIPHER, CIPHER_R_TOO_LARGE);
     return 0;
   }
