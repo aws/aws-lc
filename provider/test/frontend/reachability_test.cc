@@ -29,6 +29,15 @@ struct ReachabilityCell {
 // verbatim. Duplicates stay duplicated so the comparison below detects both
 // missing coverage and accidental registrations.
 constexpr ReachabilityCell kReachabilityCells[] = {
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_128_ECB},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_192_ECB},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_256_ECB},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_128_CBC},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_192_CBC},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_256_CBC},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_128_CTR},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_192_CTR},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_256_CTR},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_224},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_256},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_384},
@@ -142,6 +151,14 @@ TEST_P(ReachabilityTest, ResolvesUnderEveryAdvertisedName) {
         ASSERT_TRUE(md) << "advertised name '" << name << "' did not resolve";
         EXPECT_STREQ(kProviderName,
                      OSSL_PROVIDER_get0_name(EVP_MD_get0_provider(md.get())));
+        break;
+      }
+      case OSSL_OP_CIPHER: {
+        CipherPtr cipher(
+            EVP_CIPHER_fetch(libctx(), name.c_str(), kRequireAwslc));
+        ASSERT_TRUE(cipher) << "advertised name '" << name
+                            << "' did not resolve";
+        EXPECT_EQ(kProviderName, ProviderOf(cipher.get()));
         break;
       }
       case OSSL_OP_KEYMGMT: {

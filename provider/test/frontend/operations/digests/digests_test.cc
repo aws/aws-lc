@@ -97,13 +97,7 @@ TEST_F(ProviderTest, ReportsRuntimeFipsIndicator) {
   EXPECT_NE(nullptr, OSSL_PARAM_locate_const(
                          gettable, OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR));
 
-  int approved = -1;
-  OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR,
-                               &approved),
-      OSSL_PARAM_construct_end()};
-  ASSERT_TRUE(EVP_MD_CTX_get_params(ctx.get(), params));
-  EXPECT_EQ(kExpectedFipsIndicator, approved);
+  EXPECT_EQ(kExpectedFipsIndicator, FipsIndicator(ctx.get()));
 }
 
 }  // namespace
