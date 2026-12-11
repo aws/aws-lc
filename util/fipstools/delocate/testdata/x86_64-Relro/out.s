@@ -114,6 +114,43 @@ foofoo:
 	popq %rax
 	leaq 128(%rsp), %rsp
 
+	# Partial vector loads must only replace half of the target register. GCC 16
+	# builds a pair of function pointers with movq followed by movhps.
+# WAS movq .LC02(%rip), %xmm0
+	leaq -128(%rsp), %rsp
+	pushq %rax
+	leaq	.Lfoofoo_local_target(%rip), %rax
+	movq	%rax, %xmm0
+	popq %rax
+	leaq 128(%rsp), %rsp
+# WAS movhps .LC03(%rip), %xmm0
+	leaq -128(%rsp), %rsp
+	pushq %rax
+	leaq	.Lfoo_local_target(%rip), %rax
+	pushq %rax
+	movhps (%rsp), %xmm0
+	leaq 8(%rsp), %rsp
+	popq %rax
+	leaq 128(%rsp), %rsp
+# WAS movlps .LC04(%rip), %xmm1
+	leaq -128(%rsp), %rsp
+	pushq %rax
+	leaq	.Lfoofoo_local_target(%rip), %rax
+	pushq %rax
+	movlps (%rsp), %xmm1
+	leaq 8(%rsp), %rsp
+	popq %rax
+	leaq 128(%rsp), %rsp
+# WAS movhps .LC09(%rip), %xmm10
+	leaq -128(%rsp), %rsp
+	pushq %rax
+	leaq	.Lfoo_local_target(%rip), %rax
+	pushq %rax
+	movhps (%rsp), %xmm10
+	leaq 8(%rsp), %rsp
+	popq %rax
+	leaq 128(%rsp), %rsp
+
 	# GCC 16 may emit relro and .rodata aliases in the same relro section.
 # SKIPPED 	.section .data.rel.ro.local,"aw"
 
