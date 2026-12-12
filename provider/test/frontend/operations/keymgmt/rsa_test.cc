@@ -1,7 +1,7 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
-#include "test/test_fixture.h"
+#include "test/frontend/operations/rsa_test.h"
 
 #include <openssl/bio.h>
 #include <openssl/bn.h>
@@ -34,12 +34,6 @@ namespace {
 #error "AWSLC_PROVIDER_CONFIG_FILE must be defined by the build"
 #endif
 
-#if defined(AWSLC_FIPS)
-constexpr int kFipsBuild = 1;
-#else
-constexpr int kFipsBuild = 0;
-#endif
-
 constexpr char kMessage[] = "RSA key management";
 
 // How the provider tags AWS-LC's reasons. The backend suite pins the RSA
@@ -49,8 +43,6 @@ constexpr int kAwslcRsaBadRsaParameters = 104;
 constexpr int kAwslcRsaNNotEqualPQ = 132;
 constexpr int kAwslcLibDigest = 29;
 constexpr int kAwslcDigestUnknownHash = 102;
-
-constexpr const char *kRequireDefault = "provider=default";
 
 // Every component name OpenSSL uses for a two-prime key, in export order.
 constexpr const char *kComponents[] = {
@@ -64,35 +56,15 @@ constexpr const char *kPssRestrictions[] = {OSSL_PKEY_PARAM_RSA_DIGEST,
                                             OSSL_PKEY_PARAM_RSA_MGF1_DIGEST,
                                             OSSL_PKEY_PARAM_RSA_PSS_SALTLEN};
 
-struct PkeyDeleter {
-  void operator()(EVP_PKEY *pkey) const { EVP_PKEY_free(pkey); }
-};
-struct PkeyCtxDeleter {
-  void operator()(EVP_PKEY_CTX *ctx) const { EVP_PKEY_CTX_free(ctx); }
-};
 struct KeymgmtDeleter {
   void operator()(EVP_KEYMGMT *keymgmt) const { EVP_KEYMGMT_free(keymgmt); }
-};
-struct ParamsDeleter {
-  void operator()(OSSL_PARAM *params) const { OSSL_PARAM_free(params); }
-};
-struct ParamBldDeleter {
-  void operator()(OSSL_PARAM_BLD *bld) const { OSSL_PARAM_BLD_free(bld); }
 };
 struct BnDeleter {
   void operator()(BIGNUM *bn) const { BN_free(bn); }
 };
-struct BioDeleter {
-  void operator()(BIO *bio) const { BIO_free(bio); }
-};
 
-using PkeyPtr = std::unique_ptr<EVP_PKEY, PkeyDeleter>;
-using PkeyCtxPtr = std::unique_ptr<EVP_PKEY_CTX, PkeyCtxDeleter>;
 using KeymgmtPtr = std::unique_ptr<EVP_KEYMGMT, KeymgmtDeleter>;
-using ParamsPtr = std::unique_ptr<OSSL_PARAM, ParamsDeleter>;
-using ParamBldPtr = std::unique_ptr<OSSL_PARAM_BLD, ParamBldDeleter>;
 using BnPtr = std::unique_ptr<BIGNUM, BnDeleter>;
-using BioPtr = std::unique_ptr<BIO, BioDeleter>;
 
 // Exported components by name, as hex.
 using Components = std::map<std::string, std::string>;
@@ -124,19 +96,6 @@ Components Exported(const EVP_PKEY *pkey, int selection = EVP_PKEY_KEYPAIR) {
   return out;
 }
 
-std::set<std::string> Names(const OSSL_PARAM *params) {
-  std::set<std::string> names;
-  for (const OSSL_PARAM *p = params; p != nullptr && p->key != nullptr; p++) {
-    names.insert(p->key);
-  }
-  return names;
-}
-
-std::string ProviderOf(const EVP_PKEY *pkey) {
-  const OSSL_PROVIDER *provider = EVP_PKEY_get0_provider(pkey);
-  return provider == nullptr ? "<none>" : OSSL_PROVIDER_get0_name(provider);
-}
-
 BnPtr GetBn(const EVP_PKEY *pkey, const char *name) {
   BIGNUM *bn = nullptr;
   return BnPtr(EVP_PKEY_get_bn_param(pkey, name, &bn) ? bn : nullptr);
@@ -157,7 +116,7 @@ ParamsPtr BuildParams(
   return ParamsPtr(OSSL_PARAM_BLD_to_param(bld.get()));
 }
 
-class RsaKeymgmtTest : public ProviderTest {
+class RsaKeymgmtTest : public RsaTest {
  protected:
   // Decode using the default decoder
   PkeyPtr Decode(const char *propq = kRequireDefault) {
@@ -167,17 +126,6 @@ class RsaKeymgmtTest : public ProviderTest {
     }
     return PkeyPtr(PEM_read_bio_PrivateKey_ex(bio.get(), nullptr, nullptr,
                                               nullptr, libctx(), propq));
-  }
-
-  PkeyPtr FromData(const char *propq, int selection, const OSSL_PARAM *params) {
-    PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), "RSA", propq));
-    EVP_PKEY *pkey = nullptr;
-    if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) <= 0 ||
-        EVP_PKEY_fromdata(ctx.get(), &pkey, selection,
-                          const_cast<OSSL_PARAM *>(params)) <= 0) {
-      return nullptr;
-    }
-    return PkeyPtr(pkey);
   }
 
   // |src|'s components less |omit|, plus rsa-derive-from-pq when
@@ -206,54 +154,6 @@ class RsaKeymgmtTest : public ProviderTest {
       return nullptr;
     }
     return ParamsPtr(OSSL_PARAM_BLD_to_param(bld.get()));
-  }
-
-  // |src|'s components, imported into the key manager |propq| selects.
-  PkeyPtr CopyInto(const EVP_PKEY *src, const char *propq,
-                   int selection = EVP_PKEY_KEYPAIR) {
-    OSSL_PARAM *params = nullptr;
-    if (!EVP_PKEY_todata(src, selection, &params)) {
-      return nullptr;
-    }
-    PkeyPtr out = FromData(propq, selection, params);
-    OSSL_PARAM_free(params);
-    return out;
-  }
-
-  // |src|'s key pair plus |digests| and a non-negative |saltlen|, imported
-  // into |type|'s key manager under |propq|.
-  PkeyPtr CopyIntoType(const EVP_PKEY *src, const char *type,
-                       const char *propq,
-                       const std::map<std::string, std::string> &digests = {},
-                       int saltlen = -1) {
-    OSSL_PARAM *exported = nullptr;
-    if (!EVP_PKEY_todata(src, EVP_PKEY_KEYPAIR, &exported)) {
-      return nullptr;
-    }
-    ParamsPtr keypair(exported);
-    ParamBldPtr bld(OSSL_PARAM_BLD_new());
-    if (!bld) {
-      return nullptr;
-    }
-    for (const auto &d : digests) {
-      OSSL_PARAM_BLD_push_utf8_string(bld.get(), d.first.c_str(),
-                                      d.second.c_str(), 0);
-    }
-    if (saltlen >= 0) {
-      OSSL_PARAM_BLD_push_int(bld.get(), OSSL_PKEY_PARAM_RSA_PSS_SALTLEN,
-                              saltlen);
-    }
-    ParamsPtr extra(OSSL_PARAM_BLD_to_param(bld.get()));
-    ParamsPtr params(OSSL_PARAM_merge(keypair.get(), extra.get()));
-
-    PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), type, propq));
-    EVP_PKEY *out = nullptr;
-    if (!params || !ctx || EVP_PKEY_fromdata_init(ctx.get()) <= 0 ||
-        EVP_PKEY_fromdata(ctx.get(), &out, EVP_PKEY_KEYPAIR, params.get()) <=
-            0) {
-      return nullptr;
-    }
-    return PkeyPtr(out);
   }
 
   PkeyCtxPtr KeygenCtx(const char *propq, int bits, BN_ULONG e = RSA_F4,
@@ -383,7 +283,7 @@ TEST_F(RsaKeymgmtTest, ImportsDecodedKeyAndRoundTrips) {
   EXPECT_EQ("default", ProviderOf(decoded.get()));
 
   // Import into LC
-  PkeyPtr imported = CopyInto(decoded.get(), kRequireAwslc);
+  PkeyPtr imported = CopyInto(decoded.get(), "RSA", kRequireAwslc);
   ASSERT_TRUE(imported);
   EXPECT_EQ(kProviderName, ProviderOf(imported.get()));
 
@@ -394,7 +294,7 @@ TEST_F(RsaKeymgmtTest, ImportsDecodedKeyAndRoundTrips) {
   EXPECT_EQ(expected, Sign(imported.get(), kRequireDefault));
 
   // Import into default and compare
-  PkeyPtr returned = CopyInto(imported.get(), kRequireDefault);
+  PkeyPtr returned = CopyInto(imported.get(), "RSA", kRequireDefault);
   ASSERT_TRUE(returned);
   EXPECT_EQ("default", ProviderOf(returned.get()));
   EXPECT_EQ(Exported(decoded.get()), Exported(returned.get()));
@@ -407,7 +307,7 @@ TEST_F(RsaKeymgmtTest, ImportsDecodedKeyAndRoundTrips) {
 TEST_F(RsaKeymgmtTest, ImplicitBridgeImportsAndMatches) {
   PkeyPtr decoded = Decode();
   ASSERT_TRUE(decoded);
-  PkeyPtr imported = CopyInto(decoded.get(), kRequireAwslc);
+  PkeyPtr imported = CopyInto(decoded.get(), "RSA", kRequireAwslc);
   ASSERT_TRUE(imported);
 
   ERR_clear_error();
@@ -422,7 +322,8 @@ TEST_F(RsaKeymgmtTest, ImplicitBridgeImportsAndMatches) {
   ParamsPtr params = BuildParams(
       {{OSSL_PKEY_PARAM_RSA_N, n.get()}, {OSSL_PKEY_PARAM_RSA_E, e.get()}});
   ASSERT_TRUE(params);
-  PkeyPtr other = FromData(kRequireDefault, EVP_PKEY_PUBLIC_KEY, params.get());
+  PkeyPtr other =
+      FromData("RSA", kRequireDefault, EVP_PKEY_PUBLIC_KEY, params.get());
   ASSERT_TRUE(other);
 
   EXPECT_EQ(0, EVP_PKEY_eq(other.get(), imported.get()));
@@ -435,7 +336,7 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
 
   {
     SCOPED_TRACE("full key");
-    PkeyPtr ours = CopyInto(decoded.get(), kRequireAwslc);
+    PkeyPtr ours = CopyInto(decoded.get(), "RSA", kRequireAwslc);
     ASSERT_TRUE(ours);
     EXPECT_EQ(Exported(decoded.get()), Exported(ours.get()));
   }
@@ -447,8 +348,10 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
          OSSL_PKEY_PARAM_RSA_EXPONENT1, OSSL_PKEY_PARAM_RSA_EXPONENT2,
          OSSL_PKEY_PARAM_RSA_COEFFICIENT1});
     ASSERT_TRUE(params);
-    PkeyPtr ours = FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
-    PkeyPtr theirs = FromData(kRequireDefault, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr ours =
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr theirs =
+        FromData("RSA", kRequireDefault, EVP_PKEY_KEYPAIR, params.get());
     ASSERT_TRUE(ours);
     ASSERT_TRUE(theirs);
     EXPECT_EQ(kProviderName, ProviderOf(ours.get()));
@@ -470,13 +373,15 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
     ASSERT_TRUE(OSSL_PARAM_BLD_push_int(bld.get(), "not-an-rsa-key", 1));
     ParamsPtr params(OSSL_PARAM_BLD_to_param(bld.get()));
     ASSERT_TRUE(params);
-    PkeyPtr ours = FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr ours =
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
     ASSERT_TRUE(ours);
     EXPECT_EQ(Exported(decoded.get()), Exported(ours.get()));
   }
   {
     SCOPED_TRACE("public only");
-    PkeyPtr ours = CopyInto(decoded.get(), kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
+    PkeyPtr ours =
+        CopyInto(decoded.get(), "RSA", kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
     ASSERT_TRUE(ours);
     const Components components = Exported(ours.get());
     EXPECT_EQ(
@@ -495,7 +400,7 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
     PkeyPtr large =
         Generate(kRequireDefault, 2048, (static_cast<BN_ULONG>(1) << 34) + 1);
     ASSERT_TRUE(large);
-    PkeyPtr ours = CopyInto(large.get(), kRequireAwslc);
+    PkeyPtr ours = CopyInto(large.get(), "RSA", kRequireAwslc);
     ASSERT_TRUE(ours);
     EXPECT_EQ(Exported(large.get()), Exported(ours.get()));
     EXPECT_EQ(Sign(large.get(), kRequireDefault),
@@ -535,7 +440,8 @@ TEST_F(RsaKeymgmtTest, RefusesShapesAwslcCannotRepresent) {
     ASSERT_TRUE(params);
 
     ERR_clear_error();
-    EXPECT_FALSE(FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get()));
+    EXPECT_FALSE(
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get()));
     const std::vector<ErrorRecord> ours = ProviderErrors(DrainErrors());
     ASSERT_EQ(1u, ours.size());
     EXPECT_EQ((unsigned long)AWSLC_PROV_R_INVALID_PARAMETER, ours[0].reason());
@@ -549,7 +455,7 @@ TEST_F(RsaKeymgmtTest, RefusesShapesAwslcCannotRepresent) {
     ASSERT_EQ(1u, Exported(multi.get()).count(OSSL_PKEY_PARAM_RSA_FACTOR3));
 
     ERR_clear_error();
-    EXPECT_FALSE(CopyInto(multi.get(), kRequireAwslc));
+    EXPECT_FALSE(CopyInto(multi.get(), "RSA", kRequireAwslc));
     const std::vector<ErrorRecord> ours = ProviderErrors(DrainErrors());
     ASSERT_EQ(1u, ours.size());
     EXPECT_EQ((unsigned long)AWSLC_PROV_R_INVALID_PARAMETER, ours[0].reason());
@@ -574,7 +480,7 @@ TEST_F(RsaKeymgmtTest, ReportsAwslcOriginImportFailure) {
   ASSERT_TRUE(OSSL_PARAM_set_BN(q, wrong_q.get()));
 
   ERR_clear_error();
-  EXPECT_FALSE(FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get()));
+  EXPECT_FALSE(FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get()));
   const std::vector<ErrorRecord> all = DrainErrors();
   const std::vector<ErrorRecord> ours = ProviderErrors(all);
   ASSERT_EQ(1u, ours.size());
@@ -757,28 +663,6 @@ TEST_F(RsaKeymgmtTest, RefusesRestrictionsOnPlainRsaKey) {
   EXPECT_EQ((unsigned long)AWSLC_PROV_R_INVALID_PARAMETER, ours[0].reason());
 }
 
-// With no awslc RSA signature, a preference for awslc falls through to
-// default's, which signs an awslc RSA-PSS key exported to its RSA-PSS keymgmt.
-TEST_F(RsaKeymgmtTest, DefaultSignsAwslcRsaPssKey) {
-  PkeyPtr rsa = Decode();
-  ASSERT_TRUE(rsa);
-  PkeyPtr theirs = CopyIntoType(rsa.get(), "RSA-PSS", kRequireDefault,
-                                {{OSSL_PKEY_PARAM_RSA_DIGEST, "SHA2-256"},
-                                 {OSSL_PKEY_PARAM_RSA_MGF1_DIGEST, "SHA2-256"}},
-                                32);
-  ASSERT_TRUE(theirs);
-  PkeyPtr ours = CopyIntoType(theirs.get(), "RSA-PSS", kRequireAwslc);
-  ASSERT_TRUE(ours);
-  ASSERT_EQ(kProviderName, ProviderOf(ours.get()));
-
-  std::string signer;
-  const std::vector<unsigned char> sig =
-      Sign(ours.get(), kPreferAwslc, &signer);
-  ASSERT_FALSE(sig.empty());
-  EXPECT_EQ("default", signer);
-  EXPECT_TRUE(Verify(theirs.get(), sig, kRequireDefault));
-}
-
 TEST_F(RsaKeymgmtTest, RefusesUnsupportedGenParams) {
   PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), "RSA", kRequireAwslc));
   ASSERT_TRUE(ctx);
@@ -887,7 +771,7 @@ TEST_F(RsaKeymgmtTest, ReportsSp80057StrengthAtTableBoundaries) {
 TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
   PkeyPtr theirs = Decode();
   ASSERT_TRUE(theirs);
-  PkeyPtr ours = CopyInto(theirs.get(), kRequireAwslc);
+  PkeyPtr ours = CopyInto(theirs.get(), "RSA", kRequireAwslc);
   ASSERT_TRUE(ours);
 
   char theirs_md[64] = {0};
@@ -958,7 +842,8 @@ TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
     EXPECT_EQ(theirs_bytes, ours_bytes);
   }
 
-  PkeyPtr pub = CopyInto(theirs.get(), kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
+  PkeyPtr pub =
+      CopyInto(theirs.get(), "RSA", kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
   ASSERT_TRUE(pub);
   EXPECT_FALSE(GetBn(pub.get(), OSSL_PKEY_PARAM_RSA_D));
   ERR_clear_error();
@@ -967,7 +852,7 @@ TEST_F(RsaKeymgmtTest, AnswersComponentRequestsLikeDefault) {
 TEST_F(RsaKeymgmtTest, ValidatesDuplicatesAndExposesLegacyRsa) {
   PkeyPtr decoded = Decode();
   ASSERT_TRUE(decoded);
-  PkeyPtr ours = CopyInto(decoded.get(), kRequireAwslc);
+  PkeyPtr ours = CopyInto(decoded.get(), "RSA", kRequireAwslc);
   ASSERT_TRUE(ours);
 
   PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_pkey(libctx(), ours.get(), nullptr));
@@ -1043,8 +928,10 @@ TEST_F(RsaKeymgmtTest, ChecksKeyWithoutFactorsLikeDefault) {
                                     {OSSL_PKEY_PARAM_RSA_E, e.get()},
                                     {OSSL_PKEY_PARAM_RSA_D, row.d}});
     ASSERT_TRUE(params);
-    PkeyPtr ours = FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
-    PkeyPtr theirs = FromData(kRequireDefault, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr ours =
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr theirs =
+        FromData("RSA", kRequireDefault, EVP_PKEY_KEYPAIR, params.get());
     ASSERT_TRUE(ours);
     ASSERT_TRUE(theirs);
     ASSERT_EQ(kProviderName, ProviderOf(ours.get()));
@@ -1069,15 +956,6 @@ TEST_F(RsaKeymgmtTest, ChecksKeyWithoutFactorsLikeDefault) {
   }
 }
 
-int KeygenIndicator(EVP_PKEY_CTX *ctx) {
-  int approved = -1;
-  OSSL_PARAM params[] = {
-      OSSL_PARAM_construct_int(OSSL_PKEY_PARAM_FIPS_APPROVED_INDICATOR,
-                               &approved),
-      OSSL_PARAM_construct_end()};
-  return EVP_PKEY_CTX_get_params(ctx, params) ? approved : -1;
-}
-
 TEST_F(RsaKeymgmtTest, ReportsKeygenFipsIndicator) {
   UnapprovedCallCounter unapproved(libctx());
 
@@ -1089,7 +967,7 @@ TEST_F(RsaKeymgmtTest, ReportsKeygenFipsIndicator) {
   EVP_PKEY *key = nullptr;
   ASSERT_GT(EVP_PKEY_generate(approved_ctx.get(), &key), 0);
   EVP_PKEY_free(key);
-  EXPECT_EQ(kFipsBuild, KeygenIndicator(approved_ctx.get()));
+  EXPECT_EQ(kFipsBuild, FipsIndicator(approved_ctx.get()));
 
   PkeyCtxPtr small_ctx = KeygenCtx(kRequireAwslc, 1024);
   ASSERT_TRUE(small_ctx);
@@ -1102,7 +980,7 @@ TEST_F(RsaKeymgmtTest, ReportsKeygenFipsIndicator) {
   EXPECT_EQ((unsigned long)AWSLC_PROV_ERROR_REASON(kAwslcLibRsa,
                                                    kAwslcRsaBadRsaParameters),
             ours[0].reason());
-  EXPECT_EQ(0, KeygenIndicator(small_ctx.get()));
+  EXPECT_EQ(0, FipsIndicator(small_ctx.get()));
   EXPECT_EQ(0, unapproved.count());
 }
 
@@ -1312,9 +1190,12 @@ TEST(RsaProviderConfigTest, GeneratesSignsAndInteroperates) {
   EXPECT_EQ(kProviderName, ProviderOf(key.get()));
 
   MdCtxPtr sign(EVP_MD_CTX_new());
+  EVP_PKEY_CTX *signer = nullptr;
   ASSERT_TRUE(sign);
-  ASSERT_TRUE(EVP_DigestSignInit_ex(sign.get(), nullptr, "SHA2-256",
+  ASSERT_TRUE(EVP_DigestSignInit_ex(sign.get(), &signer, "SHA2-256",
                                     libctx.get(), nullptr, key.get(), nullptr));
+  EXPECT_STREQ(kProviderName,
+               OSSL_PROVIDER_get0_name(EVP_PKEY_CTX_get0_provider(signer)));
   size_t len = 0;
   const unsigned char *message =
       reinterpret_cast<const unsigned char *>(kMessage);

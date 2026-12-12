@@ -17,13 +17,18 @@
 
 #include <gtest/gtest.h>
 
+#include <openssl/bio.h>
+#include <openssl/core_names.h>
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/indicator.h>
+#include <openssl/param_build.h>
+#include <openssl/params.h>
 #include <openssl/provider.h>
 
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -51,6 +56,16 @@ static const char *const kProviderName = AWSLC_TEST_PROVIDER_NAME;
 static const char *const kPreferAwslc = AWSLC_TEST_PREFER;
 static const char *const kRequireAwslc = AWSLC_TEST_REQUIRE;
 
+// Pins the other leg of an interop test, so a future awslc implementation
+// cannot silently take it over.
+static const char *const kRequireDefault = "provider=default";
+
+#if defined(AWSLC_FIPS)
+static constexpr int kFipsBuild = 1;
+#else
+static constexpr int kFipsBuild = 0;
+#endif
+
 struct LibCtxDeleter {
   void operator()(OSSL_LIB_CTX *ctx) const { OSSL_LIB_CTX_free(ctx); }
 };
@@ -63,11 +78,59 @@ struct MdDeleter {
 struct MdCtxDeleter {
   void operator()(EVP_MD_CTX *ctx) const { EVP_MD_CTX_free(ctx); }
 };
+struct PkeyDeleter {
+  void operator()(EVP_PKEY *pkey) const { EVP_PKEY_free(pkey); }
+};
+struct PkeyCtxDeleter {
+  void operator()(EVP_PKEY_CTX *ctx) const { EVP_PKEY_CTX_free(ctx); }
+};
+struct ParamsDeleter {
+  void operator()(OSSL_PARAM *params) const { OSSL_PARAM_free(params); }
+};
+struct ParamBldDeleter {
+  void operator()(OSSL_PARAM_BLD *bld) const { OSSL_PARAM_BLD_free(bld); }
+};
+struct BioDeleter {
+  void operator()(BIO *bio) const { BIO_free(bio); }
+};
 
 using LibCtxPtr = std::unique_ptr<OSSL_LIB_CTX, LibCtxDeleter>;
 using ProviderPtr = std::unique_ptr<OSSL_PROVIDER, ProviderDeleter>;
 using MdPtr = std::unique_ptr<EVP_MD, MdDeleter>;
 using MdCtxPtr = std::unique_ptr<EVP_MD_CTX, MdCtxDeleter>;
+using PkeyPtr = std::unique_ptr<EVP_PKEY, PkeyDeleter>;
+using PkeyCtxPtr = std::unique_ptr<EVP_PKEY_CTX, PkeyCtxDeleter>;
+using ParamsPtr = std::unique_ptr<OSSL_PARAM, ParamsDeleter>;
+using ParamBldPtr = std::unique_ptr<OSSL_PARAM_BLD, ParamBldDeleter>;
+using BioPtr = std::unique_ptr<BIO, BioDeleter>;
+
+inline std::string ProviderOf(const EVP_PKEY *pkey) {
+  const OSSL_PROVIDER *provider = EVP_PKEY_get0_provider(pkey);
+  return provider == nullptr ? "<none>" : OSSL_PROVIDER_get0_name(provider);
+}
+
+inline std::string ProviderOf(const EVP_PKEY_CTX *ctx) {
+  const OSSL_PROVIDER *provider = EVP_PKEY_CTX_get0_provider(ctx);
+  return provider == nullptr ? "<none>" : OSSL_PROVIDER_get0_name(provider);
+}
+
+inline std::set<std::string> Names(const OSSL_PARAM *params) {
+  std::set<std::string> names;
+  for (const OSSL_PARAM *p = params; p != nullptr && p->key != nullptr; p++) {
+    names.insert(p->key);
+  }
+  return names;
+}
+
+// The context's "fips-indicator", or -1 when get_params fails.
+inline int FipsIndicator(EVP_PKEY_CTX *ctx) {
+  int approved = -1;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR,
+                               &approved),
+      OSSL_PARAM_construct_end()};
+  return EVP_PKEY_CTX_get_params(ctx, params) ? approved : -1;
+}
 
 // Counts calls to the FIPS indicator callback on |libctx| while in scope, and
 // removes the callback when it goes out of scope, so a failed assertion cannot
@@ -176,6 +239,38 @@ class ProviderTest : public ::testing::Test {
 
   OSSL_LIB_CTX *libctx() { return SharedLibCtx(); }
   OSSL_PROVIDER *awslc() { return SharedAwslc(); }
+
+  // |params| imported as a new |type| key by the key manager |propq| selects.
+  PkeyPtr FromData(const char *type, const char *propq, int selection,
+                   const OSSL_PARAM *params) {
+    PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), type, propq));
+    EVP_PKEY *pkey = nullptr;
+    if (!ctx || EVP_PKEY_fromdata_init(ctx.get()) <= 0 ||
+        EVP_PKEY_fromdata(ctx.get(), &pkey, selection,
+                          const_cast<OSSL_PARAM *>(params)) <= 0) {
+      return nullptr;
+    }
+    return PkeyPtr(pkey);
+  }
+
+  // |src|'s |selection|, plus any |extra| params, exported and imported as a
+  // new |type| key by the key manager |propq| selects.
+  PkeyPtr CopyInto(const EVP_PKEY *src, const char *type, const char *propq,
+                   int selection = EVP_PKEY_KEYPAIR,
+                   const OSSL_PARAM *extra = nullptr) {
+    OSSL_PARAM *exported = nullptr;
+    if (!EVP_PKEY_todata(src, selection, &exported)) {
+      return nullptr;
+    }
+    ParamsPtr keypair(exported);
+    ParamsPtr merged(extra == nullptr ? nullptr
+                                      : OSSL_PARAM_merge(keypair.get(), extra));
+    if (extra != nullptr && !merged) {
+      return nullptr;
+    }
+    return FromData(type, propq, selection,
+                    merged ? merged.get() : keypair.get());
+  }
 };
 
 // Loads the provider into OpenSSL's default library context. This is process
