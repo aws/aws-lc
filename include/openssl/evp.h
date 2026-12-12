@@ -1110,7 +1110,14 @@ OPENSSL_EXPORT EVP_PKEY *EVP_PKEY_pqdsa_new_raw_private_key(int nid, const uint8
 // An SLH-DSA private key has no seed form, so |EVP_PKEY_get_private_seed| is
 // not supported. |EVP_PKEY_cmp| compares the NID and the public key, but not
 // the private key, so a pure and a HashSLH-DSA key with the same bytes are not
-// equal.
+// equal. |X509_check_private_key| compares keys the same way.
+//
+// SubjectPublicKeyInfo and PKCS #8 follow RFC 9909: the key's OID with absent
+// parameters, and the raw key. PKCS #8 is written as v1, and v1 and v2 are
+// parsed. Parsing a private key, with |EVP_parse_private_key|,
+// |d2i_PrivateKey| or the PEM functions, does not regenerate PK.root, which
+// costs about as much as key generation. Use |EVP_PKEY_check| for that
+// assurance, for example once when a key is imported.
 
 // Diffie-Hellman-specific control functions.
 
