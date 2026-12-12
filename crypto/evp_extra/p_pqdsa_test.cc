@@ -15,6 +15,7 @@
 #include "../fipsmodule/evp/internal.h"
 #include "../internal.h"
 #include "../fipsmodule/ml_dsa/ml_dsa.h"
+#include "../fipsmodule/slh_dsa/slh_dsa.h"
 #include "../fipsmodule/pqdsa/internal.h"
 #include "../test/file_test.h"
 #include "../test/test_util.h"
@@ -3042,6 +3043,132 @@ TEST(PQDSAParameterTest, ParsePrivateKeyInvalidLength) {
            sizeof(mldsa44kPrivateKeyInvalidLength));
   bssl::UniquePtr<EVP_PKEY> private_pkey_from_der(EVP_parse_private_key(&cbs));
   ASSERT_FALSE(private_pkey_from_der.get());
+}
+
+// The two tests above are ML-DSA keys of the wrong length, which once caused
+// misaligned reads. This repeats them for every PQDSA algorithm, with keys of
+// one and four bytes and keys one byte short or long. A key of the right
+// length parses, so the others fail on their length and not their OID.
+TEST(PQDSAParameterTest, ParseKeyInvalidLengthEveryAlgorithm) {
+  // |seed_len| is zero for SLH-DSA, whose PKCS #8 key is the raw private key.
+  // ML-DSA's is the seed or the expanded private key.
+  static const struct {
+    int nid;
+    size_t public_key_len, private_key_len, seed_len;
+  } kAlgs[] = {
+      {NID_MLDSA44, MLDSA44_PUBLIC_KEY_BYTES, MLDSA44_PRIVATE_KEY_BYTES,
+       MLDSA44_KEYGEN_SEED_BYTES},
+      {NID_MLDSA65, MLDSA65_PUBLIC_KEY_BYTES, MLDSA65_PRIVATE_KEY_BYTES,
+       MLDSA65_KEYGEN_SEED_BYTES},
+      {NID_MLDSA87, MLDSA87_PUBLIC_KEY_BYTES, MLDSA87_PRIVATE_KEY_BYTES,
+       MLDSA87_KEYGEN_SEED_BYTES},
+      {NID_SLH_DSA_SHAKE_128s, SLHDSA_SHAKE_128S_PUBLIC_KEY_BYTES,
+       SLHDSA_SHAKE_128S_PRIVATE_KEY_BYTES, 0},
+      {NID_SLH_DSA_SHAKE_192s, SLHDSA_SHAKE_192S_PUBLIC_KEY_BYTES,
+       SLHDSA_SHAKE_192S_PRIVATE_KEY_BYTES, 0},
+      {NID_SLH_DSA_SHAKE_256s, SLHDSA_SHAKE_256S_PUBLIC_KEY_BYTES,
+       SLHDSA_SHAKE_256S_PRIVATE_KEY_BYTES, 0},
+      {NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128, SLHDSA_SHAKE_128S_PUBLIC_KEY_BYTES,
+       SLHDSA_SHAKE_128S_PRIVATE_KEY_BYTES, 0},
+      {NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256, SLHDSA_SHAKE_192S_PUBLIC_KEY_BYTES,
+       SLHDSA_SHAKE_192S_PRIVATE_KEY_BYTES, 0},
+      {NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256, SLHDSA_SHAKE_256S_PUBLIC_KEY_BYTES,
+       SLHDSA_SHAKE_256S_PRIVATE_KEY_BYTES, 0},
+  };
+  for (const auto &alg : kAlgs) {
+    SCOPED_TRACE(OBJ_nid2sn(alg.nid));
+    const ASN1_OBJECT *obj = OBJ_nid2obj(alg.nid);
+    ASSERT_TRUE(obj);
+    const uint8_t *oid_der = OBJ_get0_data(obj);
+    const size_t oid_len = OBJ_length(obj);
+    const bool raw = alg.seed_len == 0;
+
+    // A SubjectPublicKeyInfo whose key is |len| zero bytes.
+    auto spki = [&](size_t len) -> std::vector<uint8_t> {
+      bssl::ScopedCBB cbb;
+      CBB spki_cbb, alg, oid, key;
+      std::vector<uint8_t> zeros(len);
+      uint8_t *der;
+      size_t der_len;
+      if (!CBB_init(cbb.get(), 0) ||
+          !CBB_add_asn1(cbb.get(), &spki_cbb, CBS_ASN1_SEQUENCE) ||
+          !CBB_add_asn1(&spki_cbb, &alg, CBS_ASN1_SEQUENCE) ||
+          !CBB_add_asn1(&alg, &oid, CBS_ASN1_OBJECT) ||
+          !CBB_add_bytes(&oid, oid_der, oid_len) ||
+          !CBB_add_asn1(&spki_cbb, &key, CBS_ASN1_BITSTRING) ||
+          !CBB_add_u8(&key, 0 /* padding */) ||
+          !CBB_add_bytes(&key, zeros.data(), zeros.size()) ||
+          !CBB_finish(cbb.get(), &der, &der_len)) {
+        return {};
+      }
+      bssl::UniquePtr<uint8_t> owner(der);
+      return std::vector<uint8_t>(der, der + der_len);
+    };
+    // A PKCS #8 PrivateKeyInfo whose key is |len| zero bytes. For ML-DSA, the
+    // key is the seed if |tag| is [0] and the expanded key if it is OCTET
+    // STRING. SLH-DSA's key is the raw bytes, and |tag| is ignored.
+    auto pkcs8 = [&](size_t len, CBS_ASN1_TAG tag) -> std::vector<uint8_t> {
+      bssl::ScopedCBB cbb;
+      CBB pkcs8_cbb, alg, oid, priv, inner;
+      std::vector<uint8_t> zeros(len);
+      uint8_t *der;
+      size_t der_len;
+      if (!CBB_init(cbb.get(), 0) ||
+          !CBB_add_asn1(cbb.get(), &pkcs8_cbb, CBS_ASN1_SEQUENCE) ||
+          !CBB_add_asn1_uint64(&pkcs8_cbb, 0 /* version */) ||
+          !CBB_add_asn1(&pkcs8_cbb, &alg, CBS_ASN1_SEQUENCE) ||
+          !CBB_add_asn1(&alg, &oid, CBS_ASN1_OBJECT) ||
+          !CBB_add_bytes(&oid, oid_der, oid_len) ||
+          !CBB_add_asn1(&pkcs8_cbb, &priv, CBS_ASN1_OCTETSTRING) ||
+          (raw ? !CBB_add_bytes(&priv, zeros.data(), zeros.size())
+               : (!CBB_add_asn1(&priv, &inner, tag) ||
+                  !CBB_add_bytes(&inner, zeros.data(), zeros.size()))) ||
+          !CBB_finish(cbb.get(), &der, &der_len)) {
+        return {};
+      }
+      bssl::UniquePtr<uint8_t> owner(der);
+      return std::vector<uint8_t>(der, der + der_len);
+    };
+    auto parses_public = [](const std::vector<uint8_t> &der) -> bool {
+      CBS cbs;
+      CBS_init(&cbs, der.data(), der.size());
+      bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_public_key(&cbs));
+      ERR_clear_error();
+      return pkey != nullptr;
+    };
+    auto parses_private = [](const std::vector<uint8_t> &der) -> bool {
+      CBS cbs;
+      CBS_init(&cbs, der.data(), der.size());
+      bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_private_key(&cbs));
+      ERR_clear_error();
+      return pkey != nullptr;
+    };
+
+    const size_t pk_len = alg.public_key_len;
+    EXPECT_TRUE(parses_public(spki(pk_len)));
+    for (size_t len : {size_t{1}, size_t{4}, pk_len - 1, pk_len + 1}) {
+      SCOPED_TRACE(len);
+      EXPECT_FALSE(parses_public(spki(len)));
+    }
+
+    // SLH-DSA's private key is checked against its length. ML-DSA's seed and
+    // expanded key are each checked against theirs.
+    const CBS_ASN1_TAG kSeed = CBS_ASN1_CONTEXT_SPECIFIC | 0;
+    const size_t key_len = raw ? alg.private_key_len : alg.seed_len;
+    EXPECT_TRUE(parses_private(pkcs8(key_len, kSeed)));
+    std::vector<std::pair<size_t, CBS_ASN1_TAG>> bad = {
+        {1, kSeed}, {4, kSeed}, {key_len - 1, kSeed}, {key_len + 1, kSeed}};
+    if (!raw) {
+      const size_t sk_len = alg.private_key_len;
+      for (size_t len : {size_t{1}, size_t{4}, sk_len - 1, sk_len + 1}) {
+        bad.emplace_back(len, CBS_ASN1_OCTETSTRING);
+      }
+    }
+    for (const auto &b : bad) {
+      SCOPED_TRACE(b.first);
+      EXPECT_FALSE(parses_private(pkcs8(b.first, b.second)));
+    }
+  }
 }
 
 TEST(PQDSAParameterTest, ParsePrivateKeyInconsistentExamples) {

@@ -53,6 +53,7 @@ set(
   crypto/ecdh_extra/ecdh_tests.txt
   crypto/evp_extra/kbkdf_expand_tests.txt
   crypto/evp_extra/mldsa_corrupted_key_tests.txt
+  crypto/evp_extra/slhdsa_ossl_interop_tests.txt
   crypto/evp_extra/sshkdf_tests.txt
   crypto/evp_extra/evp_tests.txt
   crypto/evp_extra/scrypt_tests.txt
