@@ -630,12 +630,12 @@ const PQDSA *PQDSA_find_dsa_by_nid(int nid) {
 }
 
 const EVP_PKEY_ASN1_METHOD *PQDSA_find_asn1_by_nid(int nid) {
-  switch (nid) {
-    case NID_MLDSA44:
-    case NID_MLDSA65:
-    case NID_MLDSA87:
-      return &pqdsa_asn1_meth;
-    default:
-      return NULL;
+  // Every PQDSA algorithm uses |pqdsa_asn1_meth|. This does not switch on
+  // |nid|: with the SLH-DSA NIDs, which are not contiguous with ML-DSA's, a
+  // switch lets the compiler emit a lookup table of pointers to
+  // |pqdsa_asn1_meth|, which is a relocation in the FIPS module.
+  if (PQDSA_find_dsa_by_nid(nid) == NULL) {
+    return NULL;
   }
+  return &pqdsa_asn1_meth;
 }

@@ -94,7 +94,11 @@ int x509_digest_verify_init(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
       !(sigalg_nid == NID_MLDSA65 && pkey_nid == NID_MLDSA65 &&
         EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA) &&
       !(sigalg_nid == NID_MLDSA87 && pkey_nid == NID_MLDSA87 &&
-        EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA)) {
+        EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA) &&
+      // Other PQDSA algorithms, such as SLH-DSA, use the OID of the key as the
+      // signature algorithm (RFC 9909, Section 4).
+      !(pkey_nid == sigalg_nid && EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA &&
+        EVP_PKEY_pqdsa_get_type(pkey) == sigalg_nid)) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_WRONG_PUBLIC_KEY_TYPE);
     return 0;
   }
@@ -112,7 +116,9 @@ int x509_digest_verify_init(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
     }
 
     if (sigalg_nid == NID_ED25519 || sigalg_nid == NID_MLDSA44 ||
-        sigalg_nid == NID_MLDSA65 || sigalg_nid == NID_MLDSA87) {
+        sigalg_nid == NID_MLDSA65 || sigalg_nid == NID_MLDSA87 ||
+        (EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA &&
+         EVP_PKEY_pqdsa_get_type(pkey) == sigalg_nid)) {
       if (sigalg->parameter != NULL) {
         OPENSSL_PUT_ERROR(X509, X509_R_INVALID_PARAMETER);
         return 0;

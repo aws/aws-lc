@@ -37,6 +37,11 @@ wrappers they call are in [pqdsa.c](../pqdsa/pqdsa.c).
 * `EVP_PKEY_CTX_set1_signature_context_string` sets the context string.
 * `EVP_PKEY_pqdsa_new_raw_private_key` and `EVP_PKEY_check` regenerate PK.root
   to check the private key, at about the cost of key generation.
+* SubjectPublicKeyInfo, PKCS #8 and X.509 signatures follow
+  [RFC 9909](https://www.rfc-editor.org/rfc/rfc9909): the key's OID, with
+  absent parameters, and the raw key. PKCS #8 is written as v1, without the
+  public key. A v2 encoding parses if its public key matches. Parsing does not
+  regenerate PK.root; use `EVP_PKEY_check` for that.
 
 ## API
 
