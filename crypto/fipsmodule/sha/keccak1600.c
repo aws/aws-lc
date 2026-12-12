@@ -228,9 +228,6 @@ static void KeccakF1600_c(uint64_t A[KECCAK1600_ROWS][KECCAK1600_ROWS]) {
 }
 #endif // !KECCAK1600_ASM
 
-// Forward declaration for KeccakF1600 function
-void KeccakF1600(uint64_t A[KECCAK1600_ROWS][KECCAK1600_ROWS]);
-
  // Keccak1600_Absorb can be called multiple times; at each invocation the
  // largest multiple of |r| out of |len| bytes are processed. The
  // remaining amount of bytes is returned. This is done to spare caller
@@ -402,7 +399,7 @@ static void KeccakF1600_ExtractBytes_x4(uint64_t A[4][KECCAK1600_ROWS][KECCAK160
     KeccakF1600_ExtractBytes(A[3], out3, len);
 }
 
-static void Keccak1600_x4(uint64_t A[4][KECCAK1600_ROWS][KECCAK1600_ROWS]) {
+void Keccak1600_x4(uint64_t A[4][KECCAK1600_ROWS][KECCAK1600_ROWS]) {
     // Dispatch logic for Keccak-x4 on AArch64:
     //
     // 1. If ASM is disabled, we use 4x the C implementation.

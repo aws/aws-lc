@@ -52,10 +52,17 @@ typedef struct {
   uint8_t sk_prf[SLHDSA_MAX_N];
   uint8_t pk_seed[SLHDSA_MAX_N];
   uint8_t pk_root[SLHDSA_MAX_N];
-  // hash is scratch space shared by all SHAKE256 invocations of an
-  // operation, so that a single cleanse at the end destroys every
-  // intermediate value absorbed into it.
-  KECCAK1600_CTX hash;
+  // Scratch space shared by every SHAKE256 invocation of an operation, so
+  // that a single cleanse at the end destroys every intermediate value
+  // absorbed into it. See thash.c.
+  //
+  // The Keccak states are flat arrays rather than [5][5], because GCC's
+  // -Wstringop-overflow treats a pointer to the first row of a
+  // two-dimensional array as covering only that row. See thash.c.
+  uint64_t keccak[KECCAK1600_ROWS * KECCAK1600_ROWS];
+  uint8_t block[SHAKE256_BLOCKSIZE];
+  size_t block_len;
+  uint64_t keccak_x4[4 * KECCAK1600_ROWS * KECCAK1600_ROWS];
 } SLHDSA_STATE;
 
 static inline void slh_dsa_state_cleanse(SLHDSA_STATE *state) {
@@ -110,6 +117,19 @@ void slh_dsa_t(SLHDSA_STATE *state, uint8_t *out,
 // slh_dsa_prf computes PRF(PK.seed, SK.seed, ADRS).
 void slh_dsa_prf(SLHDSA_STATE *state, uint8_t *out,
                  const uint8_t adrs[SLHDSA_ADRS_BYTES]);
+
+// slh_dsa_f_x4 computes F for four independent inputs with a single 4-way
+// Keccak permutation. |out[i]| may alias |in[i]|. The 4-way functions do not
+// modify |adrs|. It is not const because C before C23 does not convert
+// |uint8_t (*)[N]| to |const uint8_t (*)[N]|, and MSVC warns about it.
+void slh_dsa_f_x4(SLHDSA_STATE *state, uint8_t *const out[4],
+                  uint8_t adrs[4][SLHDSA_ADRS_BYTES],
+                  const uint8_t *const in[4]);
+
+// slh_dsa_prf_x4 computes PRF for four addresses with a single 4-way Keccak
+// permutation.
+void slh_dsa_prf_x4(SLHDSA_STATE *state, uint8_t *const out[4],
+                    uint8_t adrs[4][SLHDSA_ADRS_BYTES]);
 
 // slh_dsa_prf_msg computes PRF_msg(SK.prf, opt_rand, M) with
 // M = |pre| || |msg|.
