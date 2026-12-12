@@ -428,6 +428,29 @@ TEST(SSLTest, Padding) {
   }
 }
 
+// Test that an empty custom extension is not left as the final ClientHello
+// extension. See https://crbug.com/363583.
+TEST(SSLTest, PaddingAfterEmptyCustomExtension) {
+  bssl::UniquePtr<SSL_CTX> ctx(SSL_CTX_new(TLS_method()));
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx.get(), TLS1_1_VERSION));
+  ASSERT_TRUE(
+      SSL_CTX_set_strict_cipher_list(ctx.get(), "ECDHE-RSA-AES128-SHA"));
+  ASSERT_TRUE(SSL_CTX_set1_curves_list(ctx.get(), "x25519"));
+  SSL_CTX_set_options(ctx.get(), SSL_OP_NO_TICKET);
+  ASSERT_TRUE(SSL_CTX_add_client_custom_ext(ctx.get(), 0x1234, nullptr,
+                                            nullptr, nullptr, nullptr,
+                                            nullptr));
+  bssl::UniquePtr<SSL> ssl(SSL_new(ctx.get()));
+  ASSERT_TRUE(ssl);
+  std::vector<uint8_t> client_hello;
+  ASSERT_TRUE(GetClientHello(ssl.get(), &client_hello));
+
+  static const uint8_t kExpectedSuffix[] = {0x12, 0x34, 0x00, 0x00,
+                                            0x00, 0x15, 0x00, 0x01, 0x00};
+  EXPECT_EQ(Bytes(kExpectedSuffix),
+            Bytes(MakeConstSpan(client_hello).last(sizeof(kExpectedSuffix))));
+}
 
 TEST(SSLTest, SessionPrint) {
   static const std::array<std::string, 15> kExpectedTLS13{

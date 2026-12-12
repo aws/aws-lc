@@ -586,6 +586,12 @@ TEST(HPKETest, SenderInvalidOpen) {
                                  kMockCiphertextLen, nullptr, 0));
 }
 
+static void ExpectEmptyCtx(const EVP_HPKE_CTX *ctx) {
+  EXPECT_EQ(EVP_HPKE_CTX_kem(ctx), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_kdf(ctx), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_aead(ctx), nullptr);
+}
+
 TEST(HPKETest, SetupSenderBufferTooSmall) {
   uint8_t secret_key_r[X25519_PRIVATE_KEY_LEN];
   uint8_t public_key_r[X25519_PUBLIC_VALUE_LEN];
@@ -601,6 +607,7 @@ TEST(HPKETest, SetupSenderBufferTooSmall) {
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_INVALID_BUFFER_SIZE));
   ERR_clear_error();
+  ExpectEmptyCtx(sender_ctx.get());
 }
 
 TEST(HPKETest, SetupSenderBufferTooLarge) {
@@ -633,6 +640,9 @@ TEST(HPKETest, SetupRecipientWrongLengthEnc) {
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_INVALID_PEER_KEY));
   ERR_clear_error();
+  EXPECT_EQ(EVP_HPKE_CTX_kem(recipient_ctx.get()), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_kdf(recipient_ctx.get()), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_aead(recipient_ctx.get()), nullptr);
 }
 
 TEST(HPKETest, SetupSenderWrongLengthPeerPublicValue) {
@@ -922,26 +932,36 @@ TEST_P(HPKEMLKEMTest, AuthModeNotSupported) {
   ASSERT_TRUE(EVP_HPKE_KEY_public_key(key.get(), public_key_r,
                                       &public_key_r_len, sizeof(public_key_r)));
 
-  // Auth sender should fail.
-  ScopedEVP_HPKE_CTX sender_ctx;
   uint8_t enc[EVP_HPKE_MAX_ENC_LENGTH];
   size_t enc_len = 0;
+  auto setup_live_ctx = [&](EVP_HPKE_CTX *ctx) {
+    return EVP_HPKE_CTX_setup_sender(ctx, enc, &enc_len, sizeof(enc), kem,
+                                     kdf, aead, public_key_r,
+                                     public_key_r_len, nullptr, 0);
+  };
+
+  // Auth sender should fail.
+  ScopedEVP_HPKE_CTX sender_ctx;
+  ASSERT_TRUE(setup_live_ctx(sender_ctx.get()));
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_sender(
       sender_ctx.get(), enc, &enc_len, sizeof(enc), key.get(), kdf, aead,
       public_key_r, public_key_r_len, nullptr, 0));
   EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EVP,
                           EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE));
   ERR_clear_error();
+  ExpectEmptyCtx(sender_ctx.get());
 
   // Auth recipient should fail.
   uint8_t fake_enc[EVP_HPKE_MAX_ENC_LENGTH] = {0};
   ScopedEVP_HPKE_CTX recipient_ctx;
+  ASSERT_TRUE(setup_live_ctx(recipient_ctx.get()));
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_recipient(
       recipient_ctx.get(), key.get(), kdf, aead, fake_enc,
       EVP_HPKE_KEM_enc_len(kem), nullptr, 0, public_key_r, public_key_r_len));
   EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EVP,
                           EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE));
   ERR_clear_error();
+  ExpectEmptyCtx(recipient_ctx.get());
 }
 
 TEST(HPKETest, SetupFailureInitializesDestination) {
@@ -1259,25 +1279,45 @@ TEST(HPKETest, ZeroedKeyFailsCleanly) {
   EXPECT_FALSE(EVP_HPKE_KEY_private_key(key.get(), buf, &buf_len, sizeof(buf)));
   expect_no_key_set();
 
+  uint8_t secret_key_r[X25519_PRIVATE_KEY_LEN];
+  uint8_t public_key_r[X25519_PUBLIC_VALUE_LEN];
+  X25519_keypair(public_key_r, secret_key_r);
+
   ScopedEVP_HPKE_CTX ctx;
+  auto setup_live_ctx = [&] {
+    ctx.Reset();
+    return EVP_HPKE_CTX_setup_sender(
+        ctx.get(), enc_out, &enc_out_len, sizeof(enc_out),
+        EVP_hpke_x25519_hkdf_sha256(), kdf, aead, public_key_r,
+        sizeof(public_key_r), nullptr, 0);
+  };
+  auto expect_failed_setup = [&] {
+    expect_no_key_set();
+    ExpectEmptyCtx(ctx.get());
+  };
+
+  ASSERT_TRUE(setup_live_ctx());
   EXPECT_FALSE(EVP_HPKE_CTX_setup_recipient(ctx.get(), key.get(), kdf, aead,
                                             kEnc, sizeof(kEnc), nullptr, 0));
-  expect_no_key_set();
+  expect_failed_setup();
 
+  ASSERT_TRUE(setup_live_ctx());
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_sender(
       ctx.get(), enc_out, &enc_out_len, sizeof(enc_out), key.get(), kdf, aead,
       buf, X25519_PUBLIC_VALUE_LEN, nullptr, 0));
-  expect_no_key_set();
+  expect_failed_setup();
 
+  ASSERT_TRUE(setup_live_ctx());
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_sender_with_seed_for_testing(
       ctx.get(), enc_out, &enc_out_len, sizeof(enc_out), key.get(), kdf, aead,
       buf, X25519_PUBLIC_VALUE_LEN, nullptr, 0, kSeed, sizeof(kSeed)));
-  expect_no_key_set();
+  expect_failed_setup();
 
+  ASSERT_TRUE(setup_live_ctx());
   EXPECT_FALSE(EVP_HPKE_CTX_setup_auth_recipient(
       ctx.get(), key.get(), kdf, aead, kEnc, sizeof(kEnc), nullptr, 0, buf,
       X25519_PUBLIC_VALUE_LEN));
-  expect_no_key_set();
+  expect_failed_setup();
 }
 
 TEST_P(HPKEMLKEMTest, PrivateKeyBufferTooSmall) {
