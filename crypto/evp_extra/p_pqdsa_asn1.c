@@ -174,6 +174,37 @@ static int pqdsa_pub_cmp(const EVP_PKEY *a, const EVP_PKEY *b) {
                         a_key->pqdsa->public_key_len) == 0;
 }
 
+// pqdsa_priv_decode_raw sets |key|, whose private-key format is
+// |PQDSA_PRIVATE_KEY_RAW|, from the PKCS #8 privateKey |in| and, for PKCS #8
+// v2, the publicKey |pubkey|. This is SLH-DSA's encoding (RFC 9909,
+// Section 7): the raw private key, with no further ASN.1 wrapping.
+static int pqdsa_priv_decode_raw(PQDSA_KEY *key, CBS *in, CBS *pubkey) {
+  const PQDSA *pqdsa = key->pqdsa;
+  if (CBS_len(in) != pqdsa->private_key_len) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
+    return 0;
+  }
+  // This does not run |pqdsa_check_private_key|, which for SLH-DSA costs about
+  // as much as key generation. Callers that need that use |EVP_PKEY_check|.
+  if (!PQDSA_KEY_set_raw_private_key(key, in)) {
+    return 0;
+  }
+  // A PKCS #8 v2 public key must be well-formed and match.
+  if (pubkey != NULL) {
+    uint8_t padding;
+    if (!CBS_get_u8(pubkey, &padding) || padding != 0 ||
+        CBS_len(pubkey) != pqdsa->public_key_len) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
+      return 0;
+    }
+    if (!CBS_mem_equal(pubkey, key->public_key, pqdsa->public_key_len)) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_PRIVATE_KEY);
+      return 0;
+    }
+  }
+  return 1;
+}
+
 static int pqdsa_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key, CBS *pubkey) {
   // See https://datatracker.ietf.org/doc/draft-ietf-lamps-dilithium-certificates/
   // section 6. There should be no parameters.
@@ -186,6 +217,10 @@ static int pqdsa_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key, CBS
   if (!EVP_PKEY_pqdsa_set_params(out, OBJ_cbs2nid(oid))) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
     return 0;
+  }
+
+  if (out->pkey.pqdsa_key->pqdsa->private_key_format == PQDSA_PRIVATE_KEY_RAW) {
+    return pqdsa_priv_decode_raw(out->pkey.pqdsa_key, key, pubkey);
   }
 
   // Try to parse as one of the three ASN.1 formats defined in ML-DSA-XX-PrivateKey
@@ -239,6 +274,30 @@ static int pqdsa_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key, CBS
   }
 }
 
+// pqdsa_priv_encode_raw encodes |key|, whose private-key format is
+// |PQDSA_PRIVATE_KEY_RAW|, as a PKCS #8 v1 structure, as in RFC 9909, Section
+// 7. The private key already holds the public key, so it is not added.
+static int pqdsa_priv_encode_raw(CBB *out, const PQDSA_KEY *key) {
+  const PQDSA *pqdsa = key->pqdsa;
+  if (key->private_key == NULL) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_NOT_A_PRIVATE_KEY);
+    return 0;
+  }
+  CBB pkcs8, algorithm, oid, private_key;
+  if (!CBB_add_asn1(out, &pkcs8, CBS_ASN1_SEQUENCE) ||
+      !CBB_add_asn1_uint64(&pkcs8, PKCS8_VERSION_ONE) ||
+      !CBB_add_asn1(&pkcs8, &algorithm, CBS_ASN1_SEQUENCE) ||
+      !CBB_add_asn1(&algorithm, &oid, CBS_ASN1_OBJECT) ||
+      !CBB_add_bytes(&oid, pqdsa->oid, pqdsa->oid_len) ||
+      !CBB_add_asn1(&pkcs8, &private_key, CBS_ASN1_OCTETSTRING) ||
+      !CBB_add_bytes(&private_key, key->private_key, pqdsa->private_key_len) ||
+      !CBB_flush(out)) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_ENCODE_ERROR);
+    return 0;
+  }
+  return 1;
+}
+
 static int pqdsa_priv_encode(CBB *out, const EVP_PKEY *pkey) {
   const PQDSA_KEY *key = pkey->pkey.pqdsa_key;
   if (key == NULL) {
@@ -247,6 +306,9 @@ static int pqdsa_priv_encode(CBB *out, const EVP_PKEY *pkey) {
   }
 
   const PQDSA *pqdsa = key->pqdsa;
+  if (pqdsa->private_key_format == PQDSA_PRIVATE_KEY_RAW) {
+    return pqdsa_priv_encode_raw(out, key);
+  }
   if (key->seed == NULL) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_NOT_A_PRIVATE_KEY);
     return 0;
@@ -278,6 +340,15 @@ static int pqdsa_get_priv_seed(const EVP_PKEY *pkey, uint8_t *out,
   const PQDSA_KEY *key = pkey->pkey.pqdsa_key;
   if (key == NULL) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_NO_PARAMETERS_SET);
+    return 0;
+  }
+
+  // An SLH-DSA private key has no seed form (RFC 9909, Section 7). The seed
+  // slot holds SK.seed || SK.prf || PK.seed after key generation, but it is
+  // not exported, because it could not be imported again.
+  if (key->pqdsa != NULL &&
+      key->pqdsa->private_key_format == PQDSA_PRIVATE_KEY_RAW) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
     return 0;
   }
 

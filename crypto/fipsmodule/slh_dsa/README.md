@@ -16,10 +16,32 @@ Only the SHAKE "small" parameter sets of FIPS 205, Table 2 are implemented.
 | SLH-DSA-SHAKE-192s | `slh_dsa_shake_192s_params()` |         48 |          96 |     16224 |
 | SLH-DSA-SHAKE-256s | `slh_dsa_shake_256s_params()` |         64 |         128 |     29792 |
 
+## Using SLH-DSA
+
+Applications use SLH-DSA through EVP, with keys of type `EVP_PKEY_PQDSA`, the
+key type of ML-DSA. See the SLH-DSA section of
+[evp.h](../../../include/openssl/evp.h). The PQDSA table entries and the
+wrappers they call are in [pqdsa.c](../pqdsa/pqdsa.c).
+
+* A key's NID fixes its parameter set and mode, as in RFC 9909. Pure SLH-DSA
+  keys are `NID_SLH_DSA_SHAKE_128s`, `NID_SLH_DSA_SHAKE_192s` and
+  `NID_SLH_DSA_SHAKE_256s`. HashSLH-DSA keys are
+  `NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128`,
+  `NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256` and
+  `NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256`, each bound to its pre-hash function.
+  `EVP_PKEY_CTX_pqdsa_set_params` selects the NID for key generation.
+* `EVP_DigestSign` and `EVP_DigestVerify` are one-shot, and sign the message
+  with pure SLH-DSA or, for a HashSLH-DSA key, with HashSLH-DSA.
+* `EVP_PKEY_sign` and `EVP_PKEY_verify` take the digest of the message, and
+  only HashSLH-DSA keys support them.
+* `EVP_PKEY_CTX_set1_signature_context_string` sets the context string.
+* `EVP_PKEY_pqdsa_new_raw_private_key` and `EVP_PKEY_check` regenerate PK.root
+  to check the private key, at about the cost of key generation.
+
 ## API
 
-The interface is [slh_dsa.h](slh_dsa.h). Every function takes the parameter
-set, and every buffer is passed with its length.
+The module interface is [slh_dsa.h](slh_dsa.h). It is internal to AWS-LC. Every
+function takes the parameter set, and every buffer is passed with its length.
 
 | Function                                                  | FIPS 205              |
 |-----------------------------------------------------------|-----------------------|

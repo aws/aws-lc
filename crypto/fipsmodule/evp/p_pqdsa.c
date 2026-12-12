@@ -86,6 +86,32 @@ static int pkey_pqdsa_ctrl(EVP_PKEY_CTX *ctx, int type, int p1, void *p2) {
       }
       return 1;
     }
+    case EVP_PKEY_CTRL_MD:
+    case EVP_PKEY_CTRL_GET_MD: {
+      // Only HashSLH-DSA algorithms take a digest, and only their own pre-hash
+      // function (RFC 9909, Section 8). Other algorithms, such as ML-DSA, do
+      // not support these commands.
+      const PQDSA *pqdsa = dctx != NULL ? dctx->pqdsa : NULL;
+      if (ctx->pkey != NULL && ctx->pkey->pkey.pqdsa_key != NULL) {
+        pqdsa = PQDSA_KEY_get0_dsa(ctx->pkey->pkey.pqdsa_key);
+      }
+      if (pqdsa == NULL || pqdsa->prehash_nid == NID_undef) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_COMMAND_NOT_SUPPORTED);
+        return 0;
+      }
+      const EVP_MD *prehash_md =
+          pqdsa->prehash_nid == NID_shake128 ? EVP_shake128() : EVP_shake256();
+      if (type == EVP_PKEY_CTRL_GET_MD) {
+        GUARD_PTR(p2);
+        *(const EVP_MD **)p2 = prehash_md;
+        return 1;
+      }
+      if (p2 != prehash_md) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_DIGEST_TYPE);
+        return 0;
+      }
+      return 1;
+    }
     default:
       OPENSSL_PUT_ERROR(EVP, EVP_R_COMMAND_NOT_SUPPORTED);
       return 0;
@@ -132,6 +158,13 @@ static int pkey_pqdsa_sign_generic(EVP_PKEY_CTX *ctx, uint8_t *sig,
     pqdsa = PQDSA_KEY_get0_dsa(ctx->pkey->pkey.pqdsa_key);
   }
 
+  // Some algorithms, such as pure SLH-DSA, have no digest mode.
+  if (sign_digest && pqdsa->method->pqdsa_sign == NULL &&
+      pqdsa->method->pqdsa_sign_with_context == NULL) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+    return 0;
+  }
+
   // Caller is getting parameter values.
   if (sig == NULL) {
     *sig_len = pqdsa->signature_len;
@@ -169,6 +202,22 @@ static int pkey_pqdsa_sign_generic(EVP_PKEY_CTX *ctx, uint8_t *sig,
   // RAW sign mode
   if (!sign_digest) {
     if (!pqdsa->method->pqdsa_sign_message(
+            key->private_key, sig, sig_len, message, message_len,
+            dctx->context_len > 0 ? dctx->context : NULL,
+            dctx->context_len)) {
+      OPENSSL_PUT_ERROR(EVP, ERR_R_INTERNAL_ERROR);
+      return 0;
+    }
+  }
+  // DIGEST sign mode, for algorithms whose digest mode takes the context
+  // string. For HashSLH-DSA, |message| is the digest of the message with the
+  // key's pre-hash function (FIPS 205, Algorithm 23).
+  else if (pqdsa->method->pqdsa_sign_with_context != NULL) {
+    if (message_len != pqdsa->digest_len) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_BUFFER_SIZE);
+      return 0;
+    }
+    if (!pqdsa->method->pqdsa_sign_with_context(
             key->private_key, sig, sig_len, message, message_len,
             dctx->context_len > 0 ? dctx->context : NULL,
             dctx->context_len)) {
@@ -233,6 +282,13 @@ static int pkey_pqdsa_verify_generic(EVP_PKEY_CTX *ctx, const uint8_t *sig,
 
     pqdsa = PQDSA_KEY_get0_dsa(ctx->pkey->pkey.pqdsa_key);
   }
+
+  // Some algorithms, such as pure SLH-DSA, have no digest mode.
+  if (verify_digest && pqdsa->method->pqdsa_verify == NULL &&
+      pqdsa->method->pqdsa_verify_with_context == NULL) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+    return 0;
+  }
   // Check that the context is properly configured.
   if (ctx->pkey == NULL ||
     ctx->pkey->pkey.pqdsa_key == NULL ||
@@ -260,6 +316,22 @@ static int pkey_pqdsa_verify_generic(EVP_PKEY_CTX *ctx, const uint8_t *sig,
   if(!verify_digest) {
     if (sig_len != pqdsa->signature_len ||
         !pqdsa->method->pqdsa_verify_message(
+            key->public_key, sig, sig_len, message, message_len,
+            dctx->context_len > 0 ? dctx->context : NULL,
+            dctx->context_len)) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_SIGNATURE);
+      return 0;
+    }
+  }
+  // DIGEST verify mode, for algorithms whose digest mode takes the context
+  // string, such as HashSLH-DSA (FIPS 205, Algorithm 25).
+  else if (pqdsa->method->pqdsa_verify_with_context != NULL) {
+    if (message_len != pqdsa->digest_len) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_BUFFER_SIZE);
+      return 0;
+    }
+    if (sig_len != pqdsa->signature_len ||
+        !pqdsa->method->pqdsa_verify_with_context(
             key->public_key, sig, sig_len, message, message_len,
             dctx->context_len > 0 ? dctx->context : NULL,
             dctx->context_len)) {
@@ -406,9 +478,13 @@ EVP_PKEY *EVP_PKEY_pqdsa_new_raw_private_key(int nid, const uint8_t *in, size_t 
     goto err;
   }
 
-  // Get PQDSA instance and validate lengths
+  // Get PQDSA instance and validate lengths. Only algorithms whose private key
+  // has a seed form, such as ML-DSA, accept the seed.
   const PQDSA *pqdsa = PQDSA_KEY_get0_dsa(ret->pkey.pqdsa_key);
-  if (len != pqdsa->private_key_len && len != pqdsa->keygen_seed_len) {
+  const int seed_ok =
+      pqdsa->private_key_format == PQDSA_PRIVATE_KEY_SEED_OR_EXPANDED;
+  if (len != pqdsa->private_key_len &&
+      (!seed_ok || len != pqdsa->keygen_seed_len)) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_BUFFER_SIZE);
     goto err;
   }
@@ -420,6 +496,14 @@ EVP_PKEY *EVP_PKEY_pqdsa_new_raw_private_key(int nid, const uint8_t *in, size_t 
   if (len == pqdsa->private_key_len) {
     if (!PQDSA_KEY_set_raw_private_key(ret->pkey.pqdsa_key, &cbs)) {
       // PQDSA_KEY_set_raw_private_key sets the appropriate error.
+      goto err;
+    }
+    // For SLH-DSA, this regenerates PK.root (FIPS 205, Section 3.1), which
+    // costs about as much as key generation. Parsing PKCS #8 does not.
+    if (pqdsa->method->pqdsa_check_private_key != NULL &&
+        !pqdsa->method->pqdsa_check_private_key(
+            ret->pkey.pqdsa_key->private_key)) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_PRIVATE_KEY);
       goto err;
     }
   } else if (len == pqdsa->keygen_seed_len) {

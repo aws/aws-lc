@@ -296,6 +296,26 @@ int EVP_PKEY_check(EVP_PKEY_CTX *ctx) {
       }
       return KEM_check_key(kem_key);
     }
+    case EVP_PKEY_PQDSA: {
+      // Only PQDSA algorithms with a private-key check, such as SLH-DSA,
+      // support this. For SLH-DSA it regenerates PK.root (FIPS 205,
+      // Section 3.1), which costs about as much as key generation.
+      const PQDSA_KEY *key = pkey->pkey.pqdsa_key;
+      if (key == NULL || key->pqdsa == NULL ||
+          key->pqdsa->method->pqdsa_check_private_key == NULL) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+        return 0;
+      }
+      if (key->private_key == NULL) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_MISSING_PRIVATE_KEY);
+        return 0;
+      }
+      if (!key->pqdsa->method->pqdsa_check_private_key(key->private_key)) {
+        OPENSSL_PUT_ERROR(EVP, EVP_R_INVALID_PRIVATE_KEY);
+        return 0;
+      }
+      return 1;
+    }
     default:
       OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
     return 0;

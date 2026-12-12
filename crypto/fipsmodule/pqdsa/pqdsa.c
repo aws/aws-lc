@@ -7,6 +7,7 @@
 #include "../delocate.h"
 #include "../../evp_extra/internal.h"
 #include "../ml_dsa/ml_dsa.h"
+#include "../slh_dsa/slh_dsa.h"
 #include "internal.h"
 
 // ML-DSA OIDs as defined within:
@@ -17,6 +18,21 @@ static const uint8_t kOIDMLDSA44[]  = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
 static const uint8_t kOIDMLDSA65[]  = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12};
 //2.16.840.1.101.3.4.3.19
 static const uint8_t kOIDMLDSA87[]  = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x13};
+
+// SLH-DSA OIDs from the same registry, and HashSLH-DSA OIDs from RFC 9909,
+// Section 3.
+//2.16.840.1.101.3.4.3.26
+static const uint8_t kOIDSLHDSASHAKE128s[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x1a};
+//2.16.840.1.101.3.4.3.28
+static const uint8_t kOIDSLHDSASHAKE192s[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x1c};
+//2.16.840.1.101.3.4.3.30
+static const uint8_t kOIDSLHDSASHAKE256s[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x1e};
+//2.16.840.1.101.3.4.3.41
+static const uint8_t kOIDHashSLHDSASHAKE128s[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x29};
+//2.16.840.1.101.3.4.3.43
+static const uint8_t kOIDHashSLHDSASHAKE192s[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x2b};
+//2.16.840.1.101.3.4.3.45
+static const uint8_t kOIDHashSLHDSASHAKE256s[] = {0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x2d};
 
 // PQDSA functions: these are init/new/clear/free/get_sig functions for PQDSA_KEY
 // These are analagous to the ec_key functions in crypto/fipsmodule/ec/ec_key.c
@@ -333,6 +349,261 @@ DEFINE_LOCAL_DATA(PQDSA, sig_ml_dsa_87) {
   out->method = sig_ml_dsa_87_method();
 }
 
+// SLH-DSA (FIPS 205).
+//
+// |PQDSA_METHOD| functions take no parameter set, so these macros define a
+// wrapper of each |slh_dsa_*| function for each NID. A key's NID fixes its mode
+// (RFC 9909, Section 8): pure SLH-DSA NIDs sign the message, and HashSLH-DSA
+// NIDs sign its digest with the NID's pre-hash function, both through
+// |EVP_DigestSign|. Only HashSLH-DSA NIDs have a digest mode, for
+// |EVP_PKEY_sign|, which takes the context string.
+
+// SLHDSA_KEY_FUNCTIONS defines the key functions of |name|, whose parameter set
+// is |params_fn()|.
+#define SLHDSA_KEY_FUNCTIONS(name, params_fn)                                  \
+  /* The seed is SK.seed || SK.prf || PK.seed, the first 3n bytes of the      \
+   * private key, which is the input to |slh_dsa_keypair_internal|. */        \
+  static int name##_keypair(uint8_t *public_key, uint8_t *private_key,        \
+                            uint8_t *seed) {                                  \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    if (!slh_dsa_keypair(params, public_key, slh_dsa_public_key_bytes(params), \
+                         private_key, slh_dsa_private_key_bytes(params))) {   \
+      return 0;                                                               \
+    }                                                                         \
+    OPENSSL_memcpy(seed, private_key, slh_dsa_seed_bytes(params));            \
+    return 1;                                                                 \
+  }                                                                           \
+                                                                              \
+  static int name##_keypair_internal(uint8_t *public_key,                     \
+                                     uint8_t *private_key,                    \
+                                     const uint8_t *seed) {                   \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    return slh_dsa_keypair_internal(                                          \
+        params, public_key, slh_dsa_public_key_bytes(params), private_key,    \
+        slh_dsa_private_key_bytes(params), seed, slh_dsa_seed_bytes(params)); \
+  }                                                                           \
+                                                                              \
+  /* The public key is the last 2n bytes of the private key. This does not    \
+   * check PK.root, which costs about as much as key generation: that is      \
+   * |name##_check_private_key|. */                                           \
+  static int name##_pack_pk_from_sk(uint8_t *public_key,                      \
+                                    const uint8_t *private_key) {             \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    const size_t pk_len = slh_dsa_public_key_bytes(params);                   \
+    OPENSSL_memcpy(public_key,                                                \
+                   private_key + slh_dsa_private_key_bytes(params) - pk_len,  \
+                   pk_len);                                                   \
+    return 1;                                                                 \
+  }                                                                           \
+                                                                              \
+  static int name##_check_private_key(const uint8_t *private_key) {           \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    return slh_dsa_check_private_key(params, private_key,                     \
+                                     slh_dsa_private_key_bytes(params));      \
+  }
+
+// SLHDSA_PURE_FUNCTIONS defines the pure SLH-DSA functions of |name|.
+#define SLHDSA_PURE_FUNCTIONS(name, params_fn)                                 \
+  SLHDSA_KEY_FUNCTIONS(name, params_fn)                                       \
+                                                                              \
+  static int name##_sign_message(const uint8_t *private_key, uint8_t *sig,    \
+                                 size_t *sig_len, const uint8_t *message,     \
+                                 size_t message_len, const uint8_t *ctx,      \
+                                 size_t ctx_len) {                            \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    if (!slh_dsa_sign(params, sig, slh_dsa_signature_bytes(params),           \
+                      private_key, slh_dsa_private_key_bytes(params),         \
+                      message, message_len, ctx, ctx_len)) {                  \
+      return 0;                                                               \
+    }                                                                         \
+    *sig_len = slh_dsa_signature_bytes(params);                               \
+    return 1;                                                                 \
+  }                                                                           \
+                                                                              \
+  static int name##_verify_message(const uint8_t *public_key,                 \
+                                   const uint8_t *sig, size_t sig_len,        \
+                                   const uint8_t *message,                    \
+                                   size_t message_len, const uint8_t *ctx,    \
+                                   size_t ctx_len) {                          \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    return slh_dsa_verify(params, sig, sig_len, public_key,                   \
+                          slh_dsa_public_key_bytes(params), message,          \
+                          message_len, ctx, ctx_len);                         \
+  }
+
+// SLHDSA_HASH_FUNCTIONS defines the HashSLH-DSA functions of |name|, whose
+// pre-hash function is |hash_nid|.
+#define SLHDSA_HASH_FUNCTIONS(name, params_fn, hash_nid)                       \
+  SLHDSA_KEY_FUNCTIONS(name, params_fn)                                       \
+                                                                              \
+  static int name##_sign_message(const uint8_t *private_key, uint8_t *sig,    \
+                                 size_t *sig_len, const uint8_t *message,     \
+                                 size_t message_len, const uint8_t *ctx,      \
+                                 size_t ctx_len) {                            \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    if (!slh_dsa_prehash_sign(params, sig, slh_dsa_signature_bytes(params),   \
+                              private_key, slh_dsa_private_key_bytes(params), \
+                              hash_nid, message, message_len, ctx,            \
+                              ctx_len)) {                                     \
+      return 0;                                                               \
+    }                                                                         \
+    *sig_len = slh_dsa_signature_bytes(params);                               \
+    return 1;                                                                 \
+  }                                                                           \
+                                                                              \
+  static int name##_verify_message(const uint8_t *public_key,                 \
+                                   const uint8_t *sig, size_t sig_len,        \
+                                   const uint8_t *message,                    \
+                                   size_t message_len, const uint8_t *ctx,    \
+                                   size_t ctx_len) {                          \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    return slh_dsa_prehash_verify(params, sig, sig_len, public_key,           \
+                                  slh_dsa_public_key_bytes(params), hash_nid, \
+                                  message, message_len, ctx, ctx_len);        \
+  }                                                                           \
+                                                                              \
+  static int name##_sign_digest(const uint8_t *private_key, uint8_t *sig,     \
+                                size_t *sig_len, const uint8_t *digest,       \
+                                size_t digest_len, const uint8_t *ctx,        \
+                                size_t ctx_len) {                             \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    if (!slh_dsa_prehash_sign_digest(                                         \
+            params, sig, slh_dsa_signature_bytes(params), private_key,        \
+            slh_dsa_private_key_bytes(params), hash_nid, digest, digest_len,  \
+            ctx, ctx_len)) {                                                  \
+      return 0;                                                               \
+    }                                                                         \
+    *sig_len = slh_dsa_signature_bytes(params);                               \
+    return 1;                                                                 \
+  }                                                                           \
+                                                                              \
+  static int name##_verify_digest(const uint8_t *public_key,                  \
+                                  const uint8_t *sig, size_t sig_len,         \
+                                  const uint8_t *digest, size_t digest_len,   \
+                                  const uint8_t *ctx, size_t ctx_len) {       \
+    const SLHDSA_PARAMS *params = params_fn();                                \
+    return slh_dsa_prehash_verify_digest(                                     \
+        params, sig, sig_len, public_key, slh_dsa_public_key_bytes(params),   \
+        hash_nid, digest, digest_len, ctx, ctx_len);                          \
+  }
+
+SLHDSA_PURE_FUNCTIONS(slh_dsa_shake_128s, slh_dsa_shake_128s_params)
+SLHDSA_PURE_FUNCTIONS(slh_dsa_shake_192s, slh_dsa_shake_192s_params)
+SLHDSA_PURE_FUNCTIONS(slh_dsa_shake_256s, slh_dsa_shake_256s_params)
+SLHDSA_HASH_FUNCTIONS(hash_slh_dsa_shake_128s, slh_dsa_shake_128s_params,
+                      NID_shake128)
+SLHDSA_HASH_FUNCTIONS(hash_slh_dsa_shake_192s, slh_dsa_shake_192s_params,
+                      NID_shake256)
+SLHDSA_HASH_FUNCTIONS(hash_slh_dsa_shake_256s, slh_dsa_shake_256s_params,
+                      NID_shake256)
+
+// SLHDSA_SET_KEY_METHODS sets the key functions of |name| in |out|.
+#define SLHDSA_SET_KEY_METHODS(out, name)                       \
+  do {                                                          \
+    (out)->pqdsa_keygen = name##_keypair;                       \
+    (out)->pqdsa_keygen_internal = name##_keypair_internal;     \
+    (out)->pqdsa_sign_message = name##_sign_message;            \
+    (out)->pqdsa_verify_message = name##_verify_message;        \
+    (out)->pqdsa_pack_pk_from_sk = name##_pack_pk_from_sk;      \
+    (out)->pqdsa_check_private_key = name##_check_private_key;  \
+  } while (0)
+
+// Pure SLH-DSA has no digest mode, so |EVP_PKEY_sign| and |EVP_PKEY_verify|
+// are not supported.
+DEFINE_LOCAL_DATA(PQDSA_METHOD, sig_slh_dsa_shake_128s_method) {
+  SLHDSA_SET_KEY_METHODS(out, slh_dsa_shake_128s);
+}
+
+DEFINE_LOCAL_DATA(PQDSA_METHOD, sig_slh_dsa_shake_192s_method) {
+  SLHDSA_SET_KEY_METHODS(out, slh_dsa_shake_192s);
+}
+
+DEFINE_LOCAL_DATA(PQDSA_METHOD, sig_slh_dsa_shake_256s_method) {
+  SLHDSA_SET_KEY_METHODS(out, slh_dsa_shake_256s);
+}
+
+DEFINE_LOCAL_DATA(PQDSA_METHOD, sig_hash_slh_dsa_shake_128s_method) {
+  SLHDSA_SET_KEY_METHODS(out, hash_slh_dsa_shake_128s);
+  out->pqdsa_sign_with_context = hash_slh_dsa_shake_128s_sign_digest;
+  out->pqdsa_verify_with_context = hash_slh_dsa_shake_128s_verify_digest;
+}
+
+DEFINE_LOCAL_DATA(PQDSA_METHOD, sig_hash_slh_dsa_shake_192s_method) {
+  SLHDSA_SET_KEY_METHODS(out, hash_slh_dsa_shake_192s);
+  out->pqdsa_sign_with_context = hash_slh_dsa_shake_192s_sign_digest;
+  out->pqdsa_verify_with_context = hash_slh_dsa_shake_192s_verify_digest;
+}
+
+DEFINE_LOCAL_DATA(PQDSA_METHOD, sig_hash_slh_dsa_shake_256s_method) {
+  SLHDSA_SET_KEY_METHODS(out, hash_slh_dsa_shake_256s);
+  out->pqdsa_sign_with_context = hash_slh_dsa_shake_256s_sign_digest;
+  out->pqdsa_verify_with_context = hash_slh_dsa_shake_256s_verify_digest;
+}
+
+// SLHDSA_SET_PQDSA sets the |PQDSA| fields of the SLH-DSA or HashSLH-DSA
+// algorithm |nid_|, whose parameter set is SLH-DSA-|set|. |hash_nid| and
+// |digest_len_| are the pre-hash function and its output length, or
+// |NID_undef| and zero for pure SLH-DSA.
+#define SLHDSA_SET_PQDSA(out, nid_, oid_, comment_, set, hash_nid,        \
+                         digest_len_, method_)                            \
+  do {                                                                    \
+    (out)->nid = (nid_);                                                  \
+    (out)->oid = (oid_);                                                  \
+    (out)->oid_len = sizeof(oid_);                                        \
+    (out)->comment = (comment_);                                          \
+    (out)->public_key_len = SLHDSA_##set##_PUBLIC_KEY_BYTES;              \
+    (out)->private_key_len = SLHDSA_##set##_PRIVATE_KEY_BYTES;            \
+    (out)->signature_len = SLHDSA_##set##_SIGNATURE_BYTES;                \
+    (out)->keygen_seed_len = SLHDSA_##set##_SEED_BYTES;                   \
+    /* The additional randomness, opt_rand, is n bytes. */                \
+    (out)->sign_seed_len = SLHDSA_##set##_PUBLIC_KEY_BYTES / 2;           \
+    (out)->digest_len = (digest_len_);                                    \
+    (out)->method = (method_);                                            \
+    (out)->private_key_format = PQDSA_PRIVATE_KEY_RAW;                    \
+    (out)->prehash_nid = (hash_nid);                                      \
+  } while (0)
+
+DEFINE_LOCAL_DATA(PQDSA, sig_slh_dsa_shake_128s) {
+  SLHDSA_SET_PQDSA(out, NID_SLH_DSA_SHAKE_128s, kOIDSLHDSASHAKE128s,
+                   "SLH-DSA-SHAKE-128s", SHAKE_128S, NID_undef, 0,
+                   sig_slh_dsa_shake_128s_method());
+}
+
+DEFINE_LOCAL_DATA(PQDSA, sig_slh_dsa_shake_192s) {
+  SLHDSA_SET_PQDSA(out, NID_SLH_DSA_SHAKE_192s, kOIDSLHDSASHAKE192s,
+                   "SLH-DSA-SHAKE-192s", SHAKE_192S, NID_undef, 0,
+                   sig_slh_dsa_shake_192s_method());
+}
+
+DEFINE_LOCAL_DATA(PQDSA, sig_slh_dsa_shake_256s) {
+  SLHDSA_SET_PQDSA(out, NID_SLH_DSA_SHAKE_256s, kOIDSLHDSASHAKE256s,
+                   "SLH-DSA-SHAKE-256s", SHAKE_256S, NID_undef, 0,
+                   sig_slh_dsa_shake_256s_method());
+}
+
+// The digests are SHAKE128(M, 256) and SHAKE256(M, 512) (FIPS 205,
+// Section 10.2.2).
+DEFINE_LOCAL_DATA(PQDSA, sig_hash_slh_dsa_shake_128s) {
+  SLHDSA_SET_PQDSA(out, NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128,
+                   kOIDHashSLHDSASHAKE128s, "SLH-DSA-SHAKE-128s-WITH-SHAKE128",
+                   SHAKE_128S, NID_shake128, 32,
+                   sig_hash_slh_dsa_shake_128s_method());
+}
+
+DEFINE_LOCAL_DATA(PQDSA, sig_hash_slh_dsa_shake_192s) {
+  SLHDSA_SET_PQDSA(out, NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256,
+                   kOIDHashSLHDSASHAKE192s, "SLH-DSA-SHAKE-192s-WITH-SHAKE256",
+                   SHAKE_192S, NID_shake256, 64,
+                   sig_hash_slh_dsa_shake_192s_method());
+}
+
+DEFINE_LOCAL_DATA(PQDSA, sig_hash_slh_dsa_shake_256s) {
+  SLHDSA_SET_PQDSA(out, NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256,
+                   kOIDHashSLHDSASHAKE256s, "SLH-DSA-SHAKE-256s-WITH-SHAKE256",
+                   SHAKE_256S, NID_shake256, 64,
+                   sig_hash_slh_dsa_shake_256s_method());
+}
+
 const PQDSA *PQDSA_find_dsa_by_nid(int nid) {
   switch (nid) {
     case NID_MLDSA44:
@@ -341,6 +612,18 @@ const PQDSA *PQDSA_find_dsa_by_nid(int nid) {
       return sig_ml_dsa_65();
     case NID_MLDSA87:
       return sig_ml_dsa_87();
+    case NID_SLH_DSA_SHAKE_128s:
+      return sig_slh_dsa_shake_128s();
+    case NID_SLH_DSA_SHAKE_192s:
+      return sig_slh_dsa_shake_192s();
+    case NID_SLH_DSA_SHAKE_256s:
+      return sig_slh_dsa_shake_256s();
+    case NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128:
+      return sig_hash_slh_dsa_shake_128s();
+    case NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256:
+      return sig_hash_slh_dsa_shake_192s();
+    case NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256:
+      return sig_hash_slh_dsa_shake_256s();
     default:
       return NULL;
   }

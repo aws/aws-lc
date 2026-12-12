@@ -22,15 +22,13 @@ DEFINE_LOCAL_DATA(struct evp_md_pctx_ops, EVP_MD_pctx_ops) {
 }
 
 static int uses_prehash(EVP_MD_CTX *ctx, enum evp_sign_verify_t op) {
-  // Pre-hash modes of ML-DSA that uses an external mu calculation differs from
-  // other signing algorithms, so we specifically check for NIDs of type NID_MLDSAXX.
+  // |EVP_DigestSign| and |EVP_DigestVerify| are one-shot for PQDSA keys. They
+  // pass the message to the key, which signs it with pure ML-DSA, pure SLH-DSA
+  // or, for a HashSLH-DSA key, HashSLH-DSA. The digest modes, ML-DSA's external
+  // mu and HashSLH-DSA's digest, are only reachable with |EVP_PKEY_sign|.
   if (ctx->pctx->pkey->type == EVP_PKEY_PQDSA &&
       ctx->pctx->pkey->pkey.pqdsa_key != NULL) {
-    int nid = ctx->pctx->pkey->pkey.pqdsa_key->pqdsa->nid;
-
-    if (nid == NID_MLDSA44 || nid == NID_MLDSA65 || nid == NID_MLDSA87) {
-      return 0;
-    }
+    return 0;
   }
 
     return (op == evp_sign) ? (ctx->pctx->pmeth->sign != NULL)

@@ -573,7 +573,9 @@ OPENSSL_EXPORT int EVP_PKEY_sign_init(EVP_PKEY_CTX *ctx);
 // the digest mu is the SHAKE256 hash of the associated public key concatenated
 // with a zero byte to indicate pure-mode, the context string length, the
 // contents of the context string, and the input message in this order e.g.
-// mu = SHAKE256(SHAKE256(pk) || 0 || |ctx| || ctx || M).
+// mu = SHAKE256(SHAKE256(pk) || 0 || |ctx| || ctx || M). For SLH-DSA, only
+// HashSLH-DSA keys support this function, and |digest| is the output of the
+// key's pre-hash function; see the SLH-DSA section below.
 //
 //
 // WARNING: |digest| must be the output of some hash function on the data to be
@@ -602,7 +604,8 @@ OPENSSL_EXPORT int EVP_PKEY_verify_init(EVP_PKEY_CTX *ctx);
 // the digest mu is the SHAKE256 hash of the associated public key concatenated
 // with a zero byte to indicate pure-mode, the context string length, the
 // contents of the context string, and the input message in this order e.g.
-// mu = SHAKE256(SHAKE256(pk) || 0 || |ctx| || ctx || M).
+// mu = SHAKE256(SHAKE256(pk) || 0 || |ctx| || ctx || M). For SLH-DSA, only
+// HashSLH-DSA keys support this function, as for |EVP_PKEY_sign|.
 //
 // WARNING: |digest| must be the output of some hash function on the data to be
 // verified. Passing unhashed inputs will not result in a secure signature
@@ -708,14 +711,17 @@ OPENSSL_EXPORT int EVP_PKEY_derive_set_peer(EVP_PKEY_CTX *ctx, EVP_PKEY *peer);
 OPENSSL_EXPORT int EVP_PKEY_derive(EVP_PKEY_CTX *ctx, uint8_t *key,
                                    size_t *out_key_len);
 
-// EVP_PKEY_check supports EC, RSA, and KEM keys and validates both the public
-// and private components of a key pair. For EC keys, it verifies that the
+// EVP_PKEY_check supports EC, RSA, KEM and SLH-DSA keys and validates both the
+// public and private components of a key pair. For EC keys, it verifies that the
 // private key component exists and calls EC_KEY_check_key. For RSA keys, it
 // calls RSA_check_key which validates both public and private key
 // relationships. For KEM keys (e.g. ML-KEM), it requires the private key to be
 // present, validates both the public and private keys, and performs a Pairwise
 // Consistency Test (encapsulate then decapsulate) to confirm the keys form a
-// matching pair.
+// matching pair. For SLH-DSA keys (|EVP_PKEY_PQDSA| with an SLH-DSA NID), it
+// requires the private key and regenerates PK.root from it (FIPS 205,
+// Section 3.1), which costs about as much as key generation. It does not
+// support ML-DSA keys.
 //
 // It returns one on success and zero on error.
 OPENSSL_EXPORT int EVP_PKEY_check(EVP_PKEY_CTX *ctx);
@@ -844,7 +850,10 @@ OPENSSL_EXPORT int EVP_PKEY_CTX_get_signature_md(EVP_PKEY_CTX *ctx,
 // EVP_PKEY_ED25519PH and EVP_PKEY_PQDSA are the key types that currently
 // support setting a signature context. For Ed25519ph, the context is used in
 // computing the HashEdDSA signature. For ML-DSA (PQDSA), the context string is
-// used per FIPS 204 sections 5.2-5.3. The maximum context length is 255 bytes.
+// used per FIPS 204 sections 5.2-5.3. For SLH-DSA (PQDSA), it is used per
+// FIPS 205 section 10.2, by both pure SLH-DSA and HashSLH-DSA, including by
+// |EVP_PKEY_sign| and |EVP_PKEY_verify| for HashSLH-DSA keys. The maximum
+// context length is 255 bytes.
 // Note: for ML-DSA, the context string is only used with
 // |EVP_DigestSign|/|EVP_DigestVerify| (message signing). It is not permitted
 // and will return an error when using |EVP_PKEY_sign|/|EVP_PKEY_verify|
@@ -1059,7 +1068,52 @@ OPENSSL_EXPORT EVP_PKEY *EVP_PKEY_pqdsa_new_raw_public_key(int nid, const uint8_
 // of |in| is the private key seed, then this function will generate the
 // corresponding key pair and populate both public and private parts of the PKEY.
 // It returns the pointer to the allocated PKEY on sucess and NULL on error.
+//
+// SLH-DSA private keys have no seed form, so |in| must be the full private
+// key. Its public key is taken from |in| after checking that it matches the
+// rest of the private key, which regenerates PK.root (FIPS 205, Section 3.1)
+// and costs about as much as key generation.
 OPENSSL_EXPORT EVP_PKEY *EVP_PKEY_pqdsa_new_raw_private_key(int nid, const uint8_t *in, size_t len);
+
+// SLH-DSA.
+//
+// SLH-DSA (FIPS 205) keys have type |EVP_PKEY_PQDSA| and use the PQDSA
+// functions above. Each key has a NID, which |EVP_PKEY_pqdsa_get_type| returns:
+// either one of the pure SLH-DSA parameter sets |NID_SLH_DSA_SHAKE_128s|,
+// |NID_SLH_DSA_SHAKE_192s| or |NID_SLH_DSA_SHAKE_256s|, or one of the
+// HashSLH-DSA algorithms of RFC 9909, |NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128|,
+// |NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256| or
+// |NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256|. As in RFC 9909, Section 8, a key is
+// used only in its own mode. Callers must not import a key's raw bytes under a
+// NID of the other mode.
+//
+// |EVP_DigestSign| and |EVP_DigestVerify| are one-shot. For a pure SLH-DSA key
+// they are pure SLH-DSA (FIPS 205, Algorithms 22 and 24), and the digest passed
+// to |EVP_DigestSignInit| and |EVP_DigestVerifyInit| must be NULL, as for
+// ML-DSA. For a HashSLH-DSA key they are HashSLH-DSA (Algorithms 23 and 25)
+// with the key's pre-hash function, and the digest must be NULL or that
+// function, |EVP_shake128| or |EVP_shake256|.
+//
+// |EVP_PKEY_sign| and |EVP_PKEY_verify| are supported for HashSLH-DSA keys only.
+// They take the digest of the message M with the key's pre-hash function: the
+// 32-byte SHAKE128(M, 256) or the 64-byte SHAKE256(M, 512). These are XOFs, so
+// |EVP_MD_size| does not give these lengths. FIPS 205, Section 10.2 requires
+// the digest to come from an approved hash function or XOF, so in FIPS mode
+// the caller must compute it in a FIPS 140-validated module. For a HashSLH-DSA
+// key, |EVP_PKEY_CTX_get_signature_md| returns the key's pre-hash function.
+// Pure SLH-DSA keys, like ML-DSA keys, do not support it.
+//
+// All use the signature context string set with
+// |EVP_PKEY_CTX_set1_signature_context_string|, if any. Signing is hedged,
+// using fresh randomness for each signature.
+//
+// SubjectPublicKeyInfo and PKCS #8, versions 1 and 2, follow RFC 9909: the
+// key's OID with absent parameters, and the raw key. |EVP_PKEY_get_private_seed|
+// is not supported. Parsing a private key, with |EVP_parse_private_key|,
+// |d2i_PrivateKey| or the PEM functions, does not regenerate PK.root, which
+// costs about as much as key generation. Use |EVP_PKEY_check| for that
+// assurance, for example once when a key is imported. |EVP_PKEY_cmp| and
+// |X509_check_private_key| compare only the public key.
 
 // Diffie-Hellman-specific control functions.
 
