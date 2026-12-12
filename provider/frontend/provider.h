@@ -147,8 +147,9 @@ int awslc_prov_call_end(AWSLC_PROV_CALL *call, int succeeded,
 // returns 0. |type|, |description|, and |approved| must be non-NULL.
 //
 // |type| and |description| are the two strings OpenSSL's
-// OSSL_INDICATOR_CALLBACK receives: free-form labels for the algorithm (e.g.
-// "SHA2-256") and the operation (e.g. "digest").
+// OSSL_INDICATOR_CALLBACK receives. |type| is the algorithm's canonical fetch
+// name, the first in its AWSLC_PROV_NAMES_* string (e.g. "SHA2-256"), and
+// |description| is one of the AWSLC_PROV_*_OPERATION_DESCRIPTION actions below.
 int awslc_prov_call_end_check_approved(AWSLC_PROV_CALL *call, int succeeded,
                                        const char *type,
                                        const char *description, int *approved,
@@ -162,6 +163,10 @@ int awslc_prov_call_end_check_approved(AWSLC_PROV_CALL *call, int succeeded,
   awslc_prov_call_end_check_approved((call), (succeeded), (type),              \
                                      (description), (approved), __FILE__,      \
                                      __LINE__)
+
+// The |description| of each action, in PascalCase with its direction included.
+#define AWSLC_PROV_DIGEST_OPERATION_DESCRIPTION "Digest"
+#define AWSLC_PROV_KEYGEN_OPERATION_DESCRIPTION "KeyGen"
 
 #if defined(__cplusplus)
 }  // extern "C"
