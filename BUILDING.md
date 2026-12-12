@@ -126,6 +126,24 @@ distributed libcrypto. See [docs/SymbolVersioning.md](docs/SymbolVersioning.md)
 for detailed information about symbol versioning, version evolution, and CI
 integration.
 
+Distribution packaging mode is also supported on Windows when building with
+MSVC or clang-cl, so that AWS-LC can be shipped next to OpenSSL. As on Linux,
+headers are installed to `include/aws-lc/openssl/` and the tools get an
+`aws-lc-` prefix. The libraries are named as follows:
+
+- **DLLs**: `crypto-awslc-1.dll` and `ssl-awslc-1.dll`, installed to `bin/`.
+  The numeric suffix follows `ABI_VERSION`, so incompatible ABI versions have
+  distinct DLL names.
+- **Import libraries**: `crypto-awslc.lib` and `ssl-awslc.lib`, installed to
+  `lib/`.
+- **Debug symbols**: `RelWithDebInfo` builds install each `.pdb` next to its
+  binary in `bin/`, with the same base name (for example, `crypto-awslc-1.pdb`).
+  This applies to the DLLs and the tools; static library builds
+  (`-DBUILD_SHARED_LIBS=0`) do not install debug symbols for the libraries.
+
+Symbol versioning is specific to ELF, and `ENABLE_DIST_PKG_OPENSSL_SHIM` is not
+supported on Windows.
+
 ### System Crypto Policies (opt-in)
 
 On Linux distributions that ship the `crypto-policies` framework (for example

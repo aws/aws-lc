@@ -7,8 +7,8 @@ set -exo pipefail
 # Get the directory where the script is located
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Run c_rehash with -help. This returns false, therefore we
-# do another check of output from the tool below.
+# Run c_rehash with -help. The Windows stub exits with failure, so ignore the
+# exit status and check the output from the tool below instead.
 output=$("${SCRIPT_DIR}/c_rehash" -help 2>&1 || true)
 
 # Check for either expected output
