@@ -199,6 +199,57 @@ TEST(P256_NistzTest, BEEU) {
   }
 }
 
+TEST(P256_NistzTest, ScalarInv0) {
+  const EC_GROUP *group = EC_group_p256();
+  BN_ULONG order_words[P256_LIMBS];
+  ASSERT_TRUE(
+      bn_copy_words(order_words, P256_LIMBS, EC_GROUP_get0_order(group)));
+
+  BN_ULONG kOne[P256_LIMBS] = {};
+  kOne[0] = 1;
+
+  // The inverse of zero is defined to be zero.
+  EC_SCALAR in, in_mont, inv, result;
+  OPENSSL_memset(&in, 0, sizeof(in));
+  ec_scalar_inv0_montgomery(group, &inv, &in);
+  EXPECT_SCALARS_EQUAL(in.words, inv.words);
+
+  auto inv0_test = [&] {
+    EXPECT_TRUE(bn_less_than_words(in.words, order_words, P256_LIMBS));
+    ec_scalar_to_montgomery(group, &in_mont, &in);
+    ec_scalar_inv0_montgomery(group, &inv, &in_mont);
+    EXPECT_TRUE(bn_less_than_words(inv.words, order_words, P256_LIMBS));
+
+    // Multiplying the Montgomery-form inverse by the non-Montgomery input gives
+    // the product outside the Montgomery domain, which must be one.
+    ec_scalar_mul_montgomery(group, &result, &inv, &in);
+    EXPECT_SCALARS_EQUAL(kOne, result.words);
+
+    // Inverting again, in place, must give back the original value.
+    ec_scalar_inv0_montgomery(group, &inv, &inv);
+    EXPECT_SCALARS_EQUAL(in_mont.words, inv.words);
+  };
+
+  for (BN_ULONG i = 1; i < 200; i++) {
+    SCOPED_TRACE(i);
+    OPENSSL_memset(&in, 0, sizeof(in));
+    in.words[0] = i;
+    inv0_test();
+  }
+
+  for (int i = 0; i < 255; i++) {
+    SCOPED_TRACE(i);
+    // Test |in| = 2^i.
+    OPENSSL_memset(&in, 0, sizeof(in));
+    in.words[i / BN_BITS2] = BN_ULONG{1} << (i % BN_BITS2);
+    inv0_test();
+
+    // Test |in| = N - 2^i.
+    bn_sub_words(in.words, order_words, in.words, P256_LIMBS);
+    inv0_test();
+  }
+}
+
 static bool GetFieldElement(FileTest *t, BN_ULONG out[P256_LIMBS],
                             const char *name) {
   std::vector<uint8_t> bytes;
