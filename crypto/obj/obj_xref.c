@@ -43,6 +43,15 @@ static const nid_triple kTriples[] = {
     {NID_MLDSA44, NID_undef, NID_MLDSA44},
     {NID_MLDSA65, NID_undef, NID_MLDSA65},
     {NID_MLDSA87, NID_undef, NID_MLDSA87},
+    {NID_SLH_DSA_SHAKE_128s, NID_undef, NID_SLH_DSA_SHAKE_128s},
+    {NID_SLH_DSA_SHAKE_192s, NID_undef, NID_SLH_DSA_SHAKE_192s},
+    {NID_SLH_DSA_SHAKE_256s, NID_undef, NID_SLH_DSA_SHAKE_256s},
+    {NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128, NID_undef,
+     NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128},
+    {NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256, NID_undef,
+     NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256},
+    {NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256, NID_undef,
+     NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256},
 };
 
 int OBJ_find_sigid_algs(int sign_nid, int *out_digest_nid, int *out_pkey_nid) {
