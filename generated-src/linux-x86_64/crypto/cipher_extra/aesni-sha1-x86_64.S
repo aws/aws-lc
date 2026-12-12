@@ -5,29 +5,8 @@
 
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__ELF__)
 .text	
-.extern	OPENSSL_ia32cap_P
-.hidden OPENSSL_ia32cap_P
-
-.globl	aesni_cbc_sha1_enc
-.hidden aesni_cbc_sha1_enc
-.type	aesni_cbc_sha1_enc,@function
-.align	32
-aesni_cbc_sha1_enc:
-.cfi_startproc	
-
-	movl	OPENSSL_ia32cap_P+0(%rip),%r10d
-	movq	OPENSSL_ia32cap_P+4(%rip),%r11
-	btq	$61,%r11
-	jc	aesni_cbc_sha1_enc_shaext
-	andl	$268435456,%r11d
-	andl	$1073741824,%r10d
-	orl	%r11d,%r10d
-	cmpl	$1342177280,%r10d
-	je	aesni_cbc_sha1_enc_avx
-	jmp	aesni_cbc_sha1_enc_ssse3
-	.byte	0xf3,0xc3
-.cfi_endproc	
-.size	aesni_cbc_sha1_enc,.-aesni_cbc_sha1_enc
+.globl	aesni_cbc_sha1_enc_ssse3
+.hidden aesni_cbc_sha1_enc_ssse3
 .type	aesni_cbc_sha1_enc_ssse3,@function
 .align	32
 aesni_cbc_sha1_enc_ssse3:
@@ -1405,6 +1384,8 @@ aesni_cbc_sha1_enc_ssse3:
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	aesni_cbc_sha1_enc_ssse3,.-aesni_cbc_sha1_enc_ssse3
+.globl	aesni_cbc_sha1_enc_avx
+.hidden aesni_cbc_sha1_enc_avx
 .type	aesni_cbc_sha1_enc_avx,@function
 .align	32
 aesni_cbc_sha1_enc_avx:
@@ -2739,6 +2720,8 @@ K_XX_XX:
 .byte	65,69,83,78,73,45,67,66,67,43,83,72,65,49,32,115,116,105,116,99,104,32,102,111,114,32,120,56,54,95,54,52,44,32,67,82,89,80,84,79,71,65,77,83,32,98,121,32,60,97,112,112,114,111,64,111,112,101,110,115,115,108,46,111,114,103,62,0
 .text	
 .align	64
+.globl	aesni_cbc_sha1_enc_shaext
+.hidden aesni_cbc_sha1_enc_shaext
 .type	aesni_cbc_sha1_enc_shaext,@function
 .align	32
 aesni_cbc_sha1_enc_shaext:

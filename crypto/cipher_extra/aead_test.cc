@@ -10,9 +10,12 @@
 #include <gtest/gtest.h>
 
 #include <openssl/aead.h>
+#include <openssl/aes.h>
 #include <openssl/cipher.h>
 #include <openssl/err.h>
+#include <openssl/sha.h>
 
+#include "../fipsmodule/aes/internal.h"
 #include "../fipsmodule/cipher/internal.h"
 #include "../internal.h"
 #include "../test/abi_test.h"
@@ -2036,3 +2039,188 @@ TEST(EvpAeadCtxSerdeTest, ID) {
     ASSERT_TRUE(identifiers[id]);
   }
 }
+
+#if defined(AES_CBC_HMAC_SHA_STITCH) && !defined(BORINGSSL_SHARED_LIBRARY)
+// The implementation arms are internal symbols, hence the shared-build guard.
+extern "C" {
+void aesni_cbc_sha1_enc_ssse3(const void *inp, void *out, size_t blocks,
+                              const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                              SHA_CTX *ctx, const void *in0);
+void aesni_cbc_sha1_enc_avx(const void *inp, void *out, size_t blocks,
+                            const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                            SHA_CTX *ctx, const void *in0);
+void aesni_cbc_sha1_enc_shaext(const void *inp, void *out, size_t blocks,
+                               const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                               SHA_CTX *ctx, const void *in0);
+void aesni_cbc_sha256_enc_xop(const void *inp, void *out, size_t blocks,
+                              const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                              SHA256_CTX *ctx, const void *in0);
+void aesni_cbc_sha256_enc_avx(const void *inp, void *out, size_t blocks,
+                              const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                              SHA256_CTX *ctx, const void *in0);
+void aesni_cbc_sha256_enc_avx2(const void *inp, void *out, size_t blocks,
+                               const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                               SHA256_CTX *ctx, const void *in0);
+void aesni_cbc_sha256_enc_shaext(const void *inp, void *out, size_t blocks,
+                                 const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
+                                 SHA256_CTX *ctx, const void *in0);
+}
+
+namespace {
+
+// Words are deliberately all distinct, so a lane-selection or word-order
+// mistake in one arm cannot be masked by a repeating key or input.
+const uint8_t kStitchKey[16] = {0x2b, 0x7e, 0x15, 0x16, 0x28, 0xae, 0xd2, 0xa6,
+                                0xab, 0xf7, 0x15, 0x88, 0x09, 0xcf, 0x4f, 0x3c};
+const uint8_t kStitchIV[AES_BLOCK_SIZE] = {
+    0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+    0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+
+constexpr size_t kStitchBlocks = 4;
+
+// Separate encrypt and hash inputs, as the real caller passes a |in0| that
+// points at a different offset from |inp|.
+void FillStitchInputs(std::vector<uint8_t> *enc_in,
+                      std::vector<uint8_t> *hash_in, size_t len) {
+  enc_in->resize(len);
+  hash_in->resize(len);
+  for (size_t i = 0; i < len; i++) {
+    (*enc_in)[i] = static_cast<uint8_t>(i * 7 + 1);
+    (*hash_in)[i] = static_cast<uint8_t>(i * 13 + 5);
+  }
+}
+
+}  // namespace
+
+TEST(AESCBCHMACSHA1Test, StitchArmsAgree) {
+  if (!hwaes_capable()) {
+    GTEST_SKIP() << "AES-NI unavailable";
+  }
+
+  constexpr size_t kLen = kStitchBlocks * SHA_CBLOCK;
+  std::vector<uint8_t> enc_in, hash_in;
+  FillStitchInputs(&enc_in, &hash_in, kLen);
+
+  AES_KEY ks;
+  ASSERT_GE(aes_hw_set_encrypt_key(kStitchKey, 128, &ks), 0);
+
+  struct Arm {
+    const char *name;
+    bool available;
+    void (*fn)(const void *, void *, size_t, const AES_KEY *, uint8_t *,
+               SHA_CTX *, const void *);
+  } arms[] = {
+      // |_ssse3| needs only the SSSE3 that every AES-NI part has.
+      {"ssse3", CRYPTO_is_SSSE3_capable() != 0, aesni_cbc_sha1_enc_ssse3},
+      {"avx", CRYPTO_is_AVX_capable() != 0, aesni_cbc_sha1_enc_avx},
+      {"shaext", CRYPTO_is_SHAEXT_capable() != 0, aesni_cbc_sha1_enc_shaext},
+  };
+
+  const char *reference = nullptr;
+  std::vector<uint8_t> want_out, want_iv;
+  SHA_CTX want_ctx;
+  for (const auto &arm : arms) {
+    if (!arm.available) {
+      continue;
+    }
+    SCOPED_TRACE(arm.name);
+
+    std::vector<uint8_t> out(kLen);
+    std::vector<uint8_t> iv(kStitchIV, kStitchIV + AES_BLOCK_SIZE);
+    SHA_CTX ctx;
+    ASSERT_TRUE(SHA1_Init(&ctx));
+
+    arm.fn(enc_in.data(), out.data(), kStitchBlocks, &ks, iv.data(), &ctx,
+           hash_in.data());
+
+    if (reference == nullptr) {
+      reference = arm.name;
+      want_out = out;
+      want_iv = iv;
+      want_ctx = ctx;
+      // A stitch that did nothing would leave |out| zeroed and the hash state
+      // at its initial value, and every arm would "agree".
+      EXPECT_NE(Bytes(out), Bytes(std::vector<uint8_t>(kLen)));
+      continue;
+    }
+    EXPECT_EQ(Bytes(want_out), Bytes(out)) << "ciphertext differs from "
+                                           << reference;
+    EXPECT_EQ(Bytes(want_iv), Bytes(iv)) << "IV differs from " << reference;
+    EXPECT_EQ(Bytes(reinterpret_cast<uint8_t *>(want_ctx.h), sizeof(want_ctx.h)),
+              Bytes(reinterpret_cast<uint8_t *>(ctx.h), sizeof(ctx.h)))
+        << "hash state differs from " << reference;
+  }
+  if (reference == nullptr) {
+    // Reachable only with SSSE3 masked out of |OPENSSL_ia32cap|; every real
+    // AES-NI part has it.
+    GTEST_SKIP() << "no SHA1 stitch arm available on this CPU";
+  }
+}
+
+TEST(AESCBCHMACSHA256Test, StitchArmsAgree) {
+  if (!hwaes_capable()) {
+    GTEST_SKIP() << "AES-NI unavailable";
+  }
+
+  constexpr size_t kLen = kStitchBlocks * SHA256_CBLOCK;
+  std::vector<uint8_t> enc_in, hash_in;
+  FillStitchInputs(&enc_in, &hash_in, kLen);
+
+  AES_KEY ks;
+  ASSERT_GE(aes_hw_set_encrypt_key(kStitchKey, 128, &ks), 0);
+
+  struct Arm {
+    const char *name;
+    bool available;
+    void (*fn)(const void *, void *, size_t, const AES_KEY *, uint8_t *,
+               SHA256_CTX *, const void *);
+  } arms[] = {
+      // Unlike SHA1 there is no SSE-only arm, so AVX is a floor here.
+      {"avx", CRYPTO_is_AVX_capable() != 0, aesni_cbc_sha256_enc_avx},
+      {"avx2",
+       CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI1_capable() &&
+           CRYPTO_is_BMI2_capable(),
+       aesni_cbc_sha256_enc_avx2},
+      // XOP is permanently cleared in cpu_intel.c, so this never runs today.
+      {"xop", CRYPTO_is_AMD_XOP_support() != 0, aesni_cbc_sha256_enc_xop},
+      {"shaext", CRYPTO_is_SHAEXT_capable() != 0, aesni_cbc_sha256_enc_shaext},
+  };
+
+  const char *reference = nullptr;
+  std::vector<uint8_t> want_out, want_iv;
+  SHA256_CTX want_ctx;
+  for (const auto &arm : arms) {
+    if (!arm.available) {
+      continue;
+    }
+    SCOPED_TRACE(arm.name);
+
+    std::vector<uint8_t> out(kLen);
+    std::vector<uint8_t> iv(kStitchIV, kStitchIV + AES_BLOCK_SIZE);
+    SHA256_CTX ctx;
+    ASSERT_TRUE(SHA256_Init(&ctx));
+
+    arm.fn(enc_in.data(), out.data(), kStitchBlocks, &ks, iv.data(), &ctx,
+           hash_in.data());
+
+    if (reference == nullptr) {
+      reference = arm.name;
+      want_out = out;
+      want_iv = iv;
+      want_ctx = ctx;
+      EXPECT_NE(Bytes(out), Bytes(std::vector<uint8_t>(kLen)));
+      continue;
+    }
+    EXPECT_EQ(Bytes(want_out), Bytes(out)) << "ciphertext differs from "
+                                           << reference;
+    EXPECT_EQ(Bytes(want_iv), Bytes(iv)) << "IV differs from " << reference;
+    EXPECT_EQ(Bytes(reinterpret_cast<uint8_t *>(want_ctx.h), sizeof(want_ctx.h)),
+              Bytes(reinterpret_cast<uint8_t *>(ctx.h), sizeof(ctx.h)))
+        << "hash state differs from " << reference;
+  }
+  if (reference == nullptr) {
+    GTEST_SKIP() << "no SHA256 stitch arm available on this CPU";
+  }
+}
+
+#endif  // AES_CBC_HMAC_SHA_STITCH && !BORINGSSL_SHARED_LIBRARY
