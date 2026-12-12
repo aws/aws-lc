@@ -33,6 +33,13 @@ static int uses_prehash(EVP_MD_CTX *ctx, enum evp_sign_verify_t op) {
     }
   }
 
+  // |EVP_DigestSign| and |EVP_DigestVerify| are one-shot for SLH-DSA. They pass
+  // the message itself to the key, which signs it with pure SLH-DSA or, for a
+  // HashSLH-DSA key, hashes it first. Only |EVP_PKEY_sign| takes a digest.
+  if (ctx->pctx->pkey->type == EVP_PKEY_SLHDSA) {
+    return 0;
+  }
+
     return (op == evp_sign) ? (ctx->pctx->pmeth->sign != NULL)
                             : (ctx->pctx->pmeth->verify != NULL);
 }
