@@ -1442,5 +1442,105 @@ TEST_P(KemKeyShareTest, KemKeyShares) {
   CBB_cleanup(&server_out_public_key);
 }
 
+// OfferComponent on a hybrid key share hands out an independent X25519 key
+// share with the same key: it writes the public value that |Offer| already
+// wrote for that component, and derives the secret a peer expects.
+TEST(SSLKeyShareTest, HybridOfferComponentX25519) {
+  UniquePtr<SSLKeyShare> hybrid =
+      SSLKeyShare::Create(SSL_GROUP_X25519_MLKEM768);
+  ASSERT_TRUE(hybrid);
+
+  // Not callable before Offer.
+  ScopedCBB early;
+  ASSERT_TRUE(CBB_init(early.get(), 32));
+  UniquePtr<SSLKeyShare> early_share;
+  EXPECT_FALSE(
+      hybrid->OfferComponent(SSL_GROUP_X25519, early.get(), &early_share));
+  EXPECT_FALSE(early_share);
+  ERR_clear_error();
+
+  ScopedCBB hybrid_public;
+  ASSERT_TRUE(CBB_init(hybrid_public.get(), 1300));
+  ASSERT_TRUE(hybrid->Offer(hybrid_public.get()));
+  ASSERT_EQ(CBB_len(hybrid_public.get()),
+            MLKEM768_PUBLIC_KEY_BYTES + X25519_KEYSHARE_SIZE);
+
+  ScopedCBB component_public;
+  ASSERT_TRUE(CBB_init(component_public.get(), 32));
+  UniquePtr<SSLKeyShare> component;
+  ASSERT_TRUE(hybrid->OfferComponent(SSL_GROUP_X25519, component_public.get(),
+                                     &component));
+  ASSERT_TRUE(component);
+  EXPECT_EQ(component->GroupID(), SSL_GROUP_X25519);
+  ASSERT_EQ(CBB_len(component_public.get()), X25519_KEYSHARE_SIZE);
+  EXPECT_EQ(Bytes(CBB_data(component_public.get()),
+                  CBB_len(component_public.get())),
+            Bytes(CBB_data(hybrid_public.get()) + MLKEM768_PUBLIC_KEY_BYTES,
+                  X25519_KEYSHARE_SIZE));
+
+  // A peer doing X25519 against the public value derives the same secret as
+  // the copy does against the peer's public value.
+  uint8_t peer_private[32], peer_public[32];
+  X25519_keypair(peer_public, peer_private);
+  uint8_t expected[32];
+  ASSERT_TRUE(
+      X25519(expected, peer_private, CBB_data(component_public.get())));
+  Array<uint8_t> secret;
+  uint8_t alert = 0;
+  ASSERT_TRUE(
+      component->Finish(&secret, &alert, MakeConstSpan(peer_public, 32)));
+  EXPECT_EQ(Bytes(secret), Bytes(expected, 32));
+
+  // The hybrid itself still completes after OfferComponent.
+  UniquePtr<SSLKeyShare> server =
+      SSLKeyShare::Create(SSL_GROUP_X25519_MLKEM768);
+  ASSERT_TRUE(server);
+  ScopedCBB server_public;
+  ASSERT_TRUE(CBB_init(server_public.get(), 1200));
+  Array<uint8_t> server_secret;
+  ASSERT_TRUE(server->Accept(
+      server_public.get(), &server_secret, &alert,
+      MakeConstSpan(CBB_data(hybrid_public.get()),
+                    CBB_len(hybrid_public.get()))));
+  Array<uint8_t> client_secret;
+  ASSERT_TRUE(hybrid->Finish(
+      &client_secret, &alert,
+      MakeConstSpan(CBB_data(server_public.get()),
+                    CBB_len(server_public.get()))));
+  EXPECT_EQ(Bytes(client_secret), Bytes(server_secret));
+}
+
+TEST(SSLKeyShareTest, HybridOfferComponentNonComponent) {
+  UniquePtr<SSLKeyShare> hybrid =
+      SSLKeyShare::Create(SSL_GROUP_X25519_MLKEM768);
+  ASSERT_TRUE(hybrid);
+  ScopedCBB hybrid_public;
+  ASSERT_TRUE(CBB_init(hybrid_public.get(), 1300));
+  ASSERT_TRUE(hybrid->Offer(hybrid_public.get()));
+
+  // P-256 is not a component of X25519MLKEM768, and the ML-KEM component is
+  // not offered standalone: success with no share, and nothing written.
+  for (uint16_t group : {SSL_GROUP_SECP256R1, SSL_GROUP_MLKEM768}) {
+    ScopedCBB out;
+    ASSERT_TRUE(CBB_init(out.get(), 32));
+    UniquePtr<SSLKeyShare> share;
+    EXPECT_TRUE(hybrid->OfferComponent(group, out.get(), &share));
+    EXPECT_FALSE(share);
+    EXPECT_EQ(CBB_len(out.get()), 0u);
+  }
+
+  // Non-hybrid key shares have no components.
+  UniquePtr<SSLKeyShare> plain = SSLKeyShare::Create(SSL_GROUP_X25519);
+  ASSERT_TRUE(plain);
+  ScopedCBB plain_public;
+  ASSERT_TRUE(CBB_init(plain_public.get(), 32));
+  ASSERT_TRUE(plain->Offer(plain_public.get()));
+  ScopedCBB out;
+  ASSERT_TRUE(CBB_init(out.get(), 32));
+  UniquePtr<SSLKeyShare> share;
+  EXPECT_TRUE(plain->OfferComponent(SSL_GROUP_X25519, out.get(), &share));
+  EXPECT_FALSE(share);
+}
+
 }  // namespace
 BSSL_NAMESPACE_END

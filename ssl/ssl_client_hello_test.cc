@@ -3,13 +3,17 @@
 
 #include <gtest/gtest.h>
 
+#include <openssl/bytestring.h>
 #include <openssl/ssl.h>
 #include <openssl/tls1.h>
 #include <openssl/mem.h>
 
+#include "../crypto/test/test_util.h"
 #include "ssl_common_test.h"
 
+#include <map>
 #include <memory>
+#include <vector>
 
 BSSL_NAMESPACE_BEGIN
 
@@ -545,6 +549,168 @@ TEST(SSLClientHelloTest, GetExtensionOrder) {
   ASSERT_TRUE(ConnectClientAndServer(&client, &server, client_ctx.get(),
                                      server_ctx.get()));
   EXPECT_TRUE(callback_called);
+}
+
+// Parses the key_share extension of a ClientHello into a map from group ID to
+// key_exchange value, and records the order of the entries.
+struct ParsedKeyShares {
+  std::map<uint16_t, std::vector<uint8_t>> shares;
+  std::vector<uint16_t> order;
+  bool parsed = false;
+};
+
+static void ParseClientKeyShares(SSL *ssl, ParsedKeyShares *out) {
+  const uint8_t *ext_data = nullptr;
+  size_t ext_len = 0;
+  ASSERT_TRUE(SSL_client_hello_get0_ext(ssl, TLSEXT_TYPE_key_share, &ext_data,
+                                        &ext_len));
+  CBS ext, list;
+  CBS_init(&ext, ext_data, ext_len);
+  ASSERT_TRUE(CBS_get_u16_length_prefixed(&ext, &list));
+  ASSERT_EQ(CBS_len(&ext), 0u);
+  while (CBS_len(&list) > 0) {
+    uint16_t group;
+    CBS key;
+    ASSERT_TRUE(CBS_get_u16(&list, &group));
+    ASSERT_TRUE(CBS_get_u16_length_prefixed(&list, &key));
+    out->order.push_back(group);
+    out->shares[group].assign(CBS_data(&key), CBS_data(&key) + CBS_len(&key));
+  }
+  out->parsed = true;
+}
+
+// A client that supports a hybrid group and its X25519 component offers one
+// X25519 key: the standalone share equals the X25519 part of the hybrid share.
+// The handshake must complete whichever group the server selects.
+TEST(SSLClientHelloTest, HybridComponentKeyShareReuse) {
+  struct Case {
+    std::vector<uint16_t> client_groups;
+    std::vector<uint16_t> server_groups;
+    uint16_t expected_group;
+    bool expect_reuse;
+  };
+  const std::vector<Case> cases = {
+      {{SSL_GROUP_X25519_MLKEM768, SSL_GROUP_X25519},
+       {SSL_GROUP_X25519},
+       SSL_GROUP_X25519,
+       true},
+      {{SSL_GROUP_X25519_MLKEM768, SSL_GROUP_X25519},
+       {SSL_GROUP_X25519_MLKEM768},
+       SSL_GROUP_X25519_MLKEM768,
+       true},
+      // Standalone group first: the hybrid is generated first internally but
+      // the entries are still sent in preference order.
+      {{SSL_GROUP_X25519, SSL_GROUP_X25519_MLKEM768},
+       {SSL_GROUP_X25519},
+       SSL_GROUP_X25519,
+       true},
+      {{SSL_GROUP_X25519, SSL_GROUP_X25519_MLKEM768},
+       {SSL_GROUP_X25519_MLKEM768},
+       SSL_GROUP_X25519_MLKEM768,
+       true},
+      // A group between the two does not change which two shares are sent.
+      {{SSL_GROUP_X25519_MLKEM768, SSL_GROUP_SECP256R1_MLKEM768,
+        SSL_GROUP_X25519},
+       {SSL_GROUP_X25519},
+       SSL_GROUP_X25519,
+       true},
+      // P-256 is not a component of X25519MLKEM768, so keys are independent.
+      {{SSL_GROUP_X25519_MLKEM768, SSL_GROUP_SECP256R1},
+       {SSL_GROUP_SECP256R1},
+       SSL_GROUP_SECP256R1,
+       false},
+  };
+
+  for (const Case &c : cases) {
+    SCOPED_TRACE(testing::Message()
+                 << "client first group " << c.client_groups[0]
+                 << ", expected " << c.expected_group);
+    UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
+    UniquePtr<SSL_CTX> server_ctx =
+        CreateContextWithTestCertificate(TLS_method());
+    ASSERT_TRUE(client_ctx);
+    ASSERT_TRUE(server_ctx);
+    ASSERT_TRUE(
+        SSL_CTX_set_min_proto_version(client_ctx.get(), TLS1_3_VERSION));
+    ASSERT_TRUE(
+        SSL_CTX_set_min_proto_version(server_ctx.get(), TLS1_3_VERSION));
+    ASSERT_TRUE(SSL_CTX_set1_group_ids(client_ctx.get(),
+                                       c.client_groups.data(),
+                                       c.client_groups.size()));
+    ASSERT_TRUE(SSL_CTX_set1_group_ids(server_ctx.get(),
+                                       c.server_groups.data(),
+                                       c.server_groups.size()));
+
+    ParsedKeyShares parsed;
+    SSL_CTX_set_client_hello_cb(
+        server_ctx.get(),
+        [](SSL *ssl, int *al, void *arg) -> int {
+          ParseClientKeyShares(ssl, static_cast<ParsedKeyShares *>(arg));
+          return SSL_CLIENT_HELLO_SUCCESS;
+        },
+        &parsed);
+
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(ConnectClientAndServer(&client, &server, client_ctx.get(),
+                                       server_ctx.get()));
+    EXPECT_EQ(SSL_get_group_id(client.get()), c.expected_group);
+    ASSERT_TRUE(parsed.parsed);
+
+    // Entries are sent in the order of the client's preference list.
+    ASSERT_EQ(parsed.order.size(), 2u);
+    EXPECT_EQ(parsed.order[0], c.client_groups[0]);
+
+    auto hybrid = parsed.shares.find(SSL_GROUP_X25519_MLKEM768);
+    ASSERT_NE(hybrid, parsed.shares.end());
+    ASSERT_GT(hybrid->second.size(), 32u);
+    Bytes hybrid_x25519(hybrid->second.data() + hybrid->second.size() - 32,
+                        32);
+    for (const auto &entry : parsed.shares) {
+      if (entry.first == SSL_GROUP_X25519_MLKEM768) {
+        continue;
+      }
+      if (c.expect_reuse) {
+        EXPECT_EQ(entry.first, SSL_GROUP_X25519);
+        // The X25519 value is the last 32 bytes of the hybrid value.
+        EXPECT_EQ(Bytes(entry.second), hybrid_x25519);
+      } else {
+        EXPECT_NE(Bytes(entry.second), hybrid_x25519);
+      }
+    }
+  }
+}
+
+// Two handshakes from the same context must not share an X25519 key.
+TEST(SSLClientHelloTest, HybridComponentKeyNotReusedAcrossHandshakes) {
+  UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
+  UniquePtr<SSL_CTX> server_ctx =
+      CreateContextWithTestCertificate(TLS_method());
+  ASSERT_TRUE(client_ctx);
+  ASSERT_TRUE(server_ctx);
+  const uint16_t groups[] = {SSL_GROUP_X25519_MLKEM768, SSL_GROUP_X25519};
+  ASSERT_TRUE(SSL_CTX_set1_group_ids(client_ctx.get(), groups, 2));
+
+  std::vector<uint8_t> first_x25519;
+  for (int i = 0; i < 2; i++) {
+    ParsedKeyShares parsed;
+    SSL_CTX_set_client_hello_cb(
+        server_ctx.get(),
+        [](SSL *ssl, int *al, void *arg) -> int {
+          ParseClientKeyShares(ssl, static_cast<ParsedKeyShares *>(arg));
+          return SSL_CLIENT_HELLO_SUCCESS;
+        },
+        &parsed);
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(ConnectClientAndServer(&client, &server, client_ctx.get(),
+                                       server_ctx.get()));
+    ASSERT_TRUE(parsed.parsed);
+    ASSERT_EQ(parsed.shares[SSL_GROUP_X25519].size(), 32u);
+    if (i == 0) {
+      first_x25519 = parsed.shares[SSL_GROUP_X25519];
+    } else {
+      EXPECT_NE(Bytes(first_x25519), Bytes(parsed.shares[SSL_GROUP_X25519]));
+    }
+  }
 }
 
 }  // namespace
