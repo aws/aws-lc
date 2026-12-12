@@ -5,25 +5,19 @@
 
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86) && defined(__APPLE__)
 .text
-.globl	_bn_mul_add_words
-.private_extern	_bn_mul_add_words
+.globl	_bn_mul_add_words_sse2
+.private_extern	_bn_mul_add_words_sse2
 .align	4
-_bn_mul_add_words:
-L_bn_mul_add_words_begin:
-	call	L000PIC_me_up
-L000PIC_me_up:
-	popl	%eax
-	movl	L_OPENSSL_ia32cap_P$non_lazy_ptr-L000PIC_me_up(%eax),%eax
-	btl	$26,(%eax)
-	jnc	L001maw_non_sse2
+_bn_mul_add_words_sse2:
+L_bn_mul_add_words_sse2_begin:
 	movl	4(%esp),%eax
 	movl	8(%esp),%edx
 	movl	12(%esp),%ecx
 	movd	16(%esp),%mm0
 	pxor	%mm1,%mm1
-	jmp	L002maw_sse2_entry
+	jmp	L000maw_sse2_entry
 .align	4,0x90
-L003maw_sse2_unrolled:
+L001maw_sse2_unrolled:
 	movd	(%eax),%mm3
 	paddq	%mm3,%mm1
 	movd	(%edx),%mm2
@@ -83,12 +77,12 @@ L003maw_sse2_unrolled:
 	leal	32(%eax),%eax
 	psrlq	$32,%mm1
 	subl	$8,%ecx
-	jz	L004maw_sse2_exit
-L002maw_sse2_entry:
+	jz	L002maw_sse2_exit
+L000maw_sse2_entry:
 	testl	$4294967288,%ecx
-	jnz	L003maw_sse2_unrolled
+	jnz	L001maw_sse2_unrolled
 .align	2,0x90
-L005maw_sse2_loop:
+L003maw_sse2_loop:
 	movd	(%edx),%mm2
 	movd	(%eax),%mm3
 	pmuludq	%mm0,%mm2
@@ -99,13 +93,16 @@ L005maw_sse2_loop:
 	subl	$1,%ecx
 	psrlq	$32,%mm1
 	leal	4(%eax),%eax
-	jnz	L005maw_sse2_loop
-L004maw_sse2_exit:
+	jnz	L003maw_sse2_loop
+L002maw_sse2_exit:
 	movd	%mm1,%eax
 	emms
 	ret
-.align	4,0x90
-L001maw_non_sse2:
+.globl	_bn_mul_add_words_nohw
+.private_extern	_bn_mul_add_words_nohw
+.align	4
+_bn_mul_add_words_nohw:
+L_bn_mul_add_words_nohw_begin:
 	pushl	%ebp
 	pushl	%ebx
 	pushl	%esi
@@ -118,9 +115,9 @@ L001maw_non_sse2:
 	andl	$4294967288,%ecx
 	movl	32(%esp),%ebp
 	pushl	%ecx
-	jz	L006maw_finish
+	jz	L004maw_finish
 .align	4,0x90
-L007maw_loop:
+L005maw_loop:
 	# Round 0 
 	movl	(%ebx),%eax
 	mull	%ebp
@@ -197,13 +194,13 @@ L007maw_loop:
 	subl	$8,%ecx
 	leal	32(%ebx),%ebx
 	leal	32(%edi),%edi
-	jnz	L007maw_loop
-L006maw_finish:
+	jnz	L005maw_loop
+L004maw_finish:
 	movl	32(%esp),%ecx
 	andl	$7,%ecx
-	jnz	L008maw_finish2
-	jmp	L009maw_end
-L008maw_finish2:
+	jnz	L006maw_finish2
+	jmp	L007maw_end
+L006maw_finish2:
 	# Tail Round 0 
 	movl	(%ebx),%eax
 	mull	%ebp
@@ -214,7 +211,7 @@ L008maw_finish2:
 	decl	%ecx
 	movl	%eax,(%edi)
 	movl	%edx,%esi
-	jz	L009maw_end
+	jz	L007maw_end
 	# Tail Round 1 
 	movl	4(%ebx),%eax
 	mull	%ebp
@@ -225,7 +222,7 @@ L008maw_finish2:
 	decl	%ecx
 	movl	%eax,4(%edi)
 	movl	%edx,%esi
-	jz	L009maw_end
+	jz	L007maw_end
 	# Tail Round 2 
 	movl	8(%ebx),%eax
 	mull	%ebp
@@ -236,7 +233,7 @@ L008maw_finish2:
 	decl	%ecx
 	movl	%eax,8(%edi)
 	movl	%edx,%esi
-	jz	L009maw_end
+	jz	L007maw_end
 	# Tail Round 3 
 	movl	12(%ebx),%eax
 	mull	%ebp
@@ -247,7 +244,7 @@ L008maw_finish2:
 	decl	%ecx
 	movl	%eax,12(%edi)
 	movl	%edx,%esi
-	jz	L009maw_end
+	jz	L007maw_end
 	# Tail Round 4 
 	movl	16(%ebx),%eax
 	mull	%ebp
@@ -258,7 +255,7 @@ L008maw_finish2:
 	decl	%ecx
 	movl	%eax,16(%edi)
 	movl	%edx,%esi
-	jz	L009maw_end
+	jz	L007maw_end
 	# Tail Round 5 
 	movl	20(%ebx),%eax
 	mull	%ebp
@@ -269,7 +266,7 @@ L008maw_finish2:
 	decl	%ecx
 	movl	%eax,20(%edi)
 	movl	%edx,%esi
-	jz	L009maw_end
+	jz	L007maw_end
 	# Tail Round 6 
 	movl	24(%ebx),%eax
 	mull	%ebp
@@ -279,7 +276,7 @@ L008maw_finish2:
 	adcl	$0,%edx
 	movl	%eax,24(%edi)
 	movl	%edx,%esi
-L009maw_end:
+L007maw_end:
 	movl	%esi,%eax
 	popl	%ecx
 	popl	%edi
@@ -287,24 +284,18 @@ L009maw_end:
 	popl	%ebx
 	popl	%ebp
 	ret
-.globl	_bn_mul_words
-.private_extern	_bn_mul_words
+.globl	_bn_mul_words_sse2
+.private_extern	_bn_mul_words_sse2
 .align	4
-_bn_mul_words:
-L_bn_mul_words_begin:
-	call	L010PIC_me_up
-L010PIC_me_up:
-	popl	%eax
-	movl	L_OPENSSL_ia32cap_P$non_lazy_ptr-L010PIC_me_up(%eax),%eax
-	btl	$26,(%eax)
-	jnc	L011mw_non_sse2
+_bn_mul_words_sse2:
+L_bn_mul_words_sse2_begin:
 	movl	4(%esp),%eax
 	movl	8(%esp),%edx
 	movl	12(%esp),%ecx
 	movd	16(%esp),%mm0
 	pxor	%mm1,%mm1
 .align	4,0x90
-L012mw_sse2_loop:
+L008mw_sse2_loop:
 	movd	(%edx),%mm2
 	pmuludq	%mm0,%mm2
 	leal	4(%edx),%edx
@@ -313,12 +304,15 @@ L012mw_sse2_loop:
 	subl	$1,%ecx
 	psrlq	$32,%mm1
 	leal	4(%eax),%eax
-	jnz	L012mw_sse2_loop
+	jnz	L008mw_sse2_loop
 	movd	%mm1,%eax
 	emms
 	ret
-.align	4,0x90
-L011mw_non_sse2:
+.globl	_bn_mul_words_nohw
+.private_extern	_bn_mul_words_nohw
+.align	4
+_bn_mul_words_nohw:
+L_bn_mul_words_nohw_begin:
 	pushl	%ebp
 	pushl	%ebx
 	pushl	%esi
@@ -330,8 +324,8 @@ L011mw_non_sse2:
 	movl	28(%esp),%ebp
 	movl	32(%esp),%ecx
 	andl	$4294967288,%ebp
-	jz	L013mw_finish
-L014mw_loop:
+	jz	L009mw_finish
+L010mw_loop:
 	# Round 0 
 	movl	(%ebx),%eax
 	mull	%ecx
@@ -392,14 +386,14 @@ L014mw_loop:
 	addl	$32,%ebx
 	addl	$32,%edi
 	subl	$8,%ebp
-	jz	L013mw_finish
-	jmp	L014mw_loop
-L013mw_finish:
+	jz	L009mw_finish
+	jmp	L010mw_loop
+L009mw_finish:
 	movl	28(%esp),%ebp
 	andl	$7,%ebp
-	jnz	L015mw_finish2
-	jmp	L016mw_end
-L015mw_finish2:
+	jnz	L011mw_finish2
+	jmp	L012mw_end
+L011mw_finish2:
 	# Tail Round 0 
 	movl	(%ebx),%eax
 	mull	%ecx
@@ -408,7 +402,7 @@ L015mw_finish2:
 	movl	%eax,(%edi)
 	movl	%edx,%esi
 	decl	%ebp
-	jz	L016mw_end
+	jz	L012mw_end
 	# Tail Round 1 
 	movl	4(%ebx),%eax
 	mull	%ecx
@@ -417,7 +411,7 @@ L015mw_finish2:
 	movl	%eax,4(%edi)
 	movl	%edx,%esi
 	decl	%ebp
-	jz	L016mw_end
+	jz	L012mw_end
 	# Tail Round 2 
 	movl	8(%ebx),%eax
 	mull	%ecx
@@ -426,7 +420,7 @@ L015mw_finish2:
 	movl	%eax,8(%edi)
 	movl	%edx,%esi
 	decl	%ebp
-	jz	L016mw_end
+	jz	L012mw_end
 	# Tail Round 3 
 	movl	12(%ebx),%eax
 	mull	%ecx
@@ -435,7 +429,7 @@ L015mw_finish2:
 	movl	%eax,12(%edi)
 	movl	%edx,%esi
 	decl	%ebp
-	jz	L016mw_end
+	jz	L012mw_end
 	# Tail Round 4 
 	movl	16(%ebx),%eax
 	mull	%ecx
@@ -444,7 +438,7 @@ L015mw_finish2:
 	movl	%eax,16(%edi)
 	movl	%edx,%esi
 	decl	%ebp
-	jz	L016mw_end
+	jz	L012mw_end
 	# Tail Round 5 
 	movl	20(%ebx),%eax
 	mull	%ecx
@@ -453,7 +447,7 @@ L015mw_finish2:
 	movl	%eax,20(%edi)
 	movl	%edx,%esi
 	decl	%ebp
-	jz	L016mw_end
+	jz	L012mw_end
 	# Tail Round 6 
 	movl	24(%ebx),%eax
 	mull	%ecx
@@ -461,40 +455,37 @@ L015mw_finish2:
 	adcl	$0,%edx
 	movl	%eax,24(%edi)
 	movl	%edx,%esi
-L016mw_end:
+L012mw_end:
 	movl	%esi,%eax
 	popl	%edi
 	popl	%esi
 	popl	%ebx
 	popl	%ebp
 	ret
-.globl	_bn_sqr_words
-.private_extern	_bn_sqr_words
+.globl	_bn_sqr_words_sse2
+.private_extern	_bn_sqr_words_sse2
 .align	4
-_bn_sqr_words:
-L_bn_sqr_words_begin:
-	call	L017PIC_me_up
-L017PIC_me_up:
-	popl	%eax
-	movl	L_OPENSSL_ia32cap_P$non_lazy_ptr-L017PIC_me_up(%eax),%eax
-	btl	$26,(%eax)
-	jnc	L018sqr_non_sse2
+_bn_sqr_words_sse2:
+L_bn_sqr_words_sse2_begin:
 	movl	4(%esp),%eax
 	movl	8(%esp),%edx
 	movl	12(%esp),%ecx
 .align	4,0x90
-L019sqr_sse2_loop:
+L013sqr_sse2_loop:
 	movd	(%edx),%mm0
 	pmuludq	%mm0,%mm0
 	leal	4(%edx),%edx
 	movq	%mm0,(%eax)
 	subl	$1,%ecx
 	leal	8(%eax),%eax
-	jnz	L019sqr_sse2_loop
+	jnz	L013sqr_sse2_loop
 	emms
 	ret
-.align	4,0x90
-L018sqr_non_sse2:
+.globl	_bn_sqr_words_nohw
+.private_extern	_bn_sqr_words_nohw
+.align	4
+_bn_sqr_words_nohw:
+L_bn_sqr_words_nohw_begin:
 	pushl	%ebp
 	pushl	%ebx
 	pushl	%esi
@@ -504,8 +495,8 @@ L018sqr_non_sse2:
 	movl	24(%esp),%edi
 	movl	28(%esp),%ebx
 	andl	$4294967288,%ebx
-	jz	L020sw_finish
-L021sw_loop:
+	jz	L014sw_finish
+L015sw_loop:
 	# Round 0 
 	movl	(%edi),%eax
 	mull	%eax
@@ -550,59 +541,59 @@ L021sw_loop:
 	addl	$32,%edi
 	addl	$64,%esi
 	subl	$8,%ebx
-	jnz	L021sw_loop
-L020sw_finish:
+	jnz	L015sw_loop
+L014sw_finish:
 	movl	28(%esp),%ebx
 	andl	$7,%ebx
-	jz	L022sw_end
+	jz	L016sw_end
 	# Tail Round 0 
 	movl	(%edi),%eax
 	mull	%eax
 	movl	%eax,(%esi)
 	decl	%ebx
 	movl	%edx,4(%esi)
-	jz	L022sw_end
+	jz	L016sw_end
 	# Tail Round 1 
 	movl	4(%edi),%eax
 	mull	%eax
 	movl	%eax,8(%esi)
 	decl	%ebx
 	movl	%edx,12(%esi)
-	jz	L022sw_end
+	jz	L016sw_end
 	# Tail Round 2 
 	movl	8(%edi),%eax
 	mull	%eax
 	movl	%eax,16(%esi)
 	decl	%ebx
 	movl	%edx,20(%esi)
-	jz	L022sw_end
+	jz	L016sw_end
 	# Tail Round 3 
 	movl	12(%edi),%eax
 	mull	%eax
 	movl	%eax,24(%esi)
 	decl	%ebx
 	movl	%edx,28(%esi)
-	jz	L022sw_end
+	jz	L016sw_end
 	# Tail Round 4 
 	movl	16(%edi),%eax
 	mull	%eax
 	movl	%eax,32(%esi)
 	decl	%ebx
 	movl	%edx,36(%esi)
-	jz	L022sw_end
+	jz	L016sw_end
 	# Tail Round 5 
 	movl	20(%edi),%eax
 	mull	%eax
 	movl	%eax,40(%esi)
 	decl	%ebx
 	movl	%edx,44(%esi)
-	jz	L022sw_end
+	jz	L016sw_end
 	# Tail Round 6 
 	movl	24(%edi),%eax
 	mull	%eax
 	movl	%eax,48(%esi)
 	movl	%edx,52(%esi)
-L022sw_end:
+L016sw_end:
 	popl	%edi
 	popl	%esi
 	popl	%ebx
@@ -634,8 +625,8 @@ L_bn_add_words_begin:
 	movl	32(%esp),%ebp
 	xorl	%eax,%eax
 	andl	$4294967288,%ebp
-	jz	L023aw_finish
-L024aw_loop:
+	jz	L017aw_finish
+L018aw_loop:
 	# Round 0 
 	movl	(%esi),%ecx
 	movl	(%edi),%edx
@@ -713,11 +704,11 @@ L024aw_loop:
 	addl	$32,%edi
 	addl	$32,%ebx
 	subl	$8,%ebp
-	jnz	L024aw_loop
-L023aw_finish:
+	jnz	L018aw_loop
+L017aw_finish:
 	movl	32(%esp),%ebp
 	andl	$7,%ebp
-	jz	L025aw_end
+	jz	L019aw_end
 	# Tail Round 0 
 	movl	(%esi),%ecx
 	movl	(%edi),%edx
@@ -728,7 +719,7 @@ L023aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,(%ebx)
-	jz	L025aw_end
+	jz	L019aw_end
 	# Tail Round 1 
 	movl	4(%esi),%ecx
 	movl	4(%edi),%edx
@@ -739,7 +730,7 @@ L023aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,4(%ebx)
-	jz	L025aw_end
+	jz	L019aw_end
 	# Tail Round 2 
 	movl	8(%esi),%ecx
 	movl	8(%edi),%edx
@@ -750,7 +741,7 @@ L023aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,8(%ebx)
-	jz	L025aw_end
+	jz	L019aw_end
 	# Tail Round 3 
 	movl	12(%esi),%ecx
 	movl	12(%edi),%edx
@@ -761,7 +752,7 @@ L023aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,12(%ebx)
-	jz	L025aw_end
+	jz	L019aw_end
 	# Tail Round 4 
 	movl	16(%esi),%ecx
 	movl	16(%edi),%edx
@@ -772,7 +763,7 @@ L023aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,16(%ebx)
-	jz	L025aw_end
+	jz	L019aw_end
 	# Tail Round 5 
 	movl	20(%esi),%ecx
 	movl	20(%edi),%edx
@@ -783,7 +774,7 @@ L023aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,20(%ebx)
-	jz	L025aw_end
+	jz	L019aw_end
 	# Tail Round 6 
 	movl	24(%esi),%ecx
 	movl	24(%edi),%edx
@@ -793,7 +784,7 @@ L023aw_finish:
 	addl	%edx,%ecx
 	adcl	$0,%eax
 	movl	%ecx,24(%ebx)
-L025aw_end:
+L019aw_end:
 	popl	%edi
 	popl	%esi
 	popl	%ebx
@@ -815,8 +806,8 @@ L_bn_sub_words_begin:
 	movl	32(%esp),%ebp
 	xorl	%eax,%eax
 	andl	$4294967288,%ebp
-	jz	L026aw_finish
-L027aw_loop:
+	jz	L020aw_finish
+L021aw_loop:
 	# Round 0 
 	movl	(%esi),%ecx
 	movl	(%edi),%edx
@@ -894,11 +885,11 @@ L027aw_loop:
 	addl	$32,%edi
 	addl	$32,%ebx
 	subl	$8,%ebp
-	jnz	L027aw_loop
-L026aw_finish:
+	jnz	L021aw_loop
+L020aw_finish:
 	movl	32(%esp),%ebp
 	andl	$7,%ebp
-	jz	L028aw_end
+	jz	L022aw_end
 	# Tail Round 0 
 	movl	(%esi),%ecx
 	movl	(%edi),%edx
@@ -909,7 +900,7 @@ L026aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,(%ebx)
-	jz	L028aw_end
+	jz	L022aw_end
 	# Tail Round 1 
 	movl	4(%esi),%ecx
 	movl	4(%edi),%edx
@@ -920,7 +911,7 @@ L026aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,4(%ebx)
-	jz	L028aw_end
+	jz	L022aw_end
 	# Tail Round 2 
 	movl	8(%esi),%ecx
 	movl	8(%edi),%edx
@@ -931,7 +922,7 @@ L026aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,8(%ebx)
-	jz	L028aw_end
+	jz	L022aw_end
 	# Tail Round 3 
 	movl	12(%esi),%ecx
 	movl	12(%edi),%edx
@@ -942,7 +933,7 @@ L026aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,12(%ebx)
-	jz	L028aw_end
+	jz	L022aw_end
 	# Tail Round 4 
 	movl	16(%esi),%ecx
 	movl	16(%edi),%edx
@@ -953,7 +944,7 @@ L026aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,16(%ebx)
-	jz	L028aw_end
+	jz	L022aw_end
 	# Tail Round 5 
 	movl	20(%esi),%ecx
 	movl	20(%edi),%edx
@@ -964,7 +955,7 @@ L026aw_finish:
 	adcl	$0,%eax
 	decl	%ebp
 	movl	%ecx,20(%ebx)
-	jz	L028aw_end
+	jz	L022aw_end
 	# Tail Round 6 
 	movl	24(%esi),%ecx
 	movl	24(%edi),%edx
@@ -974,14 +965,10 @@ L026aw_finish:
 	subl	%edx,%ecx
 	adcl	$0,%eax
 	movl	%ecx,24(%ebx)
-L028aw_end:
+L022aw_end:
 	popl	%edi
 	popl	%esi
 	popl	%ebx
 	popl	%ebp
 	ret
-.section __IMPORT,__pointers,non_lazy_symbol_pointers
-L_OPENSSL_ia32cap_P$non_lazy_ptr:
-.indirect_symbol	_OPENSSL_ia32cap_P
-.long	0
 #endif  // !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86) && defined(__APPLE__)

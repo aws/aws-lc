@@ -15,13 +15,12 @@ open STDOUT,">$output";
 
 &asm_init($ARGV[0]);
 
-$sse2=1;
-
-&external_label("OPENSSL_ia32cap_P") if ($sse2);
-
-&bn_mul_add_words("bn_mul_add_words");
-&bn_mul_words("bn_mul_words");
-&bn_sqr_words("bn_sqr_words");
+&bn_mul_add_words_sse2("bn_mul_add_words_sse2");
+&bn_mul_add_words("bn_mul_add_words_nohw");
+&bn_mul_words_sse2("bn_mul_words_sse2");
+&bn_mul_words("bn_mul_words_nohw");
+&bn_sqr_words_sse2("bn_sqr_words_sse2");
+&bn_sqr_words("bn_sqr_words_nohw");
 &bn_div_words("bn_div_words");
 &bn_add_words("bn_add_words");
 &bn_sub_words("bn_sub_words");
@@ -30,20 +29,15 @@ $sse2=1;
 
 close STDOUT or die "error closing STDOUT: $!";
 
-sub bn_mul_add_words
+sub bn_mul_add_words_sse2
 	{
 	local($name)=@_;
 
-	&function_begin_B($name,$sse2?"EXTRN\t_OPENSSL_ia32cap_P:DWORD":"");
+	&function_begin_B($name);
 
 	$r="eax";
 	$a="edx";
 	$c="ecx";
-
-	if ($sse2) {
-		&picmeup("eax","OPENSSL_ia32cap_P");
-		&bt(&DWP(0,"eax"),26);
-		&jnc(&label("maw_non_sse2"));
 
 		&mov($r,&wparam(0));
 		&mov($a,&wparam(1));
@@ -135,8 +129,14 @@ sub bn_mul_add_words
 		&emms();
 		&ret();
 
-	&set_label("maw_non_sse2",16);
+	&function_end_B($name);
 	}
+
+sub bn_mul_add_words
+	{
+	local($name)=@_;
+
+	&function_begin_B($name);
 
 	# function_begin prologue
 	&push("ebp");
@@ -216,20 +216,15 @@ sub bn_mul_add_words
 	&function_end($name);
 	}
 
-sub bn_mul_words
+sub bn_mul_words_sse2
 	{
 	local($name)=@_;
 
-	&function_begin_B($name,$sse2?"EXTRN\t_OPENSSL_ia32cap_P:DWORD":"");
+	&function_begin_B($name);
 
 	$r="eax";
 	$a="edx";
 	$c="ecx";
-
-	if ($sse2) {
-		&picmeup("eax","OPENSSL_ia32cap_P");
-		&bt(&DWP(0,"eax"),26);
-		&jnc(&label("mw_non_sse2"));
 
 		&mov($r,&wparam(0));
 		&mov($a,&wparam(1));
@@ -251,8 +246,15 @@ sub bn_mul_words
 		&movd("eax","mm1");		# return carry
 		&emms();
 		&ret();
-	&set_label("mw_non_sse2",16);
+
+	&function_end_B($name);
 	}
+
+sub bn_mul_words
+	{
+	local($name)=@_;
+
+	&function_begin_B($name);
 
 	# function_begin prologue
 	&push("ebp");
@@ -327,20 +329,15 @@ sub bn_mul_words
 	&function_end($name);
 	}
 
-sub bn_sqr_words
+sub bn_sqr_words_sse2
 	{
 	local($name)=@_;
 
-	&function_begin_B($name,$sse2?"EXTRN\t_OPENSSL_ia32cap_P:DWORD":"");
+	&function_begin_B($name);
 
 	$r="eax";
 	$a="edx";
 	$c="ecx";
-
-	if ($sse2) {
-		&picmeup("eax","OPENSSL_ia32cap_P");
-		&bt(&DWP(0,"eax"),26);
-		&jnc(&label("sqr_non_sse2"));
 
 		&mov($r,&wparam(0));
 		&mov($a,&wparam(1));
@@ -357,8 +354,15 @@ sub bn_sqr_words
 
 		&emms();
 		&ret();
-	&set_label("sqr_non_sse2",16);
+
+	&function_end_B($name);
 	}
+
+sub bn_sqr_words
+	{
+	local($name)=@_;
+
+	&function_begin_B($name);
 
 	# function_begin prologue
 	&push("ebp");
