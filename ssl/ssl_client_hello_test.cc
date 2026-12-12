@@ -569,7 +569,7 @@ static void ParseClientKeyShares(SSL *ssl, ParsedKeyShares *out) {
   ASSERT_TRUE(CBS_get_u16_length_prefixed(&ext, &list));
   ASSERT_EQ(CBS_len(&ext), 0u);
   while (CBS_len(&list) > 0) {
-    uint16_t group;
+    uint16_t group = 0;
     CBS key;
     ASSERT_TRUE(CBS_get_u16(&list, &group));
     ASSERT_TRUE(CBS_get_u16_length_prefixed(&list, &key));
