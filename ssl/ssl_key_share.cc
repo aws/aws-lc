@@ -121,6 +121,7 @@ class ECKeyShare : public SSLKeyShare {
 class X25519KeyShare : public SSLKeyShare {
  public:
   X25519KeyShare() {}
+  ~X25519KeyShare() override { OPENSSL_cleanse(private_key_, sizeof(private_key_)); }
 
   uint16_t GroupID() const override { return SSL_GROUP_X25519; }
 
@@ -430,12 +431,68 @@ class HybridKeyShare : public SSLKeyShare {
       // Iterate through the component groups and Offer() each of their key
       // shares. If one of the calls to a component Offer() fails,
       // OPENSSL_PUT_ERROR will be set appropriately in that component.
-      for (const UniquePtr<SSLKeyShare> &key_share : key_shares_) {
+      for (size_t i = 0; i < NUM_HYBRID_COMPONENTS; i++) {
+        const UniquePtr<SSLKeyShare> &key_share = key_shares_[i];
+        const size_t start = CBB_len(out);
         if (!key_share || !key_share->Offer(out)) {
+          return false;
+        }
+        // Remember the component's public value so that it can be offered
+        // standalone by |OfferComponent|.
+        if (!component_public_[i].CopyFrom(
+                MakeConstSpan(CBB_data(out) + start, CBB_len(out) - start))) {
           return false;
         }
       }
       this->exchange_performed = true;
+      return true;
+    }
+
+    bool OfferComponent(uint16_t group_id, CBB *out_public_key,
+                        UniquePtr<SSLKeyShare> *out_share) override {
+      out_share->reset();
+      // Only X25519 is shared for now.
+      if (group_id != SSL_GROUP_X25519) {
+        return true;
+      }
+      if (!hybrid_group_ || !this->exchange_performed) {
+        OPENSSL_PUT_ERROR(SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
+        return false;
+      }
+      for (size_t i = 0; i < NUM_HYBRID_COMPONENTS; i++) {
+        if (hybrid_group_->component_group_ids[i] != group_id) {
+          continue;
+        }
+        // |component_public_| is only populated by |Offer|.
+        if (!key_shares_[i] || component_public_[i].empty()) {
+          OPENSSL_PUT_ERROR(SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
+          return false;
+        }
+        // Copy the private key through a fixed stack buffer so that it can be
+        // cleansed.
+        uint8_t private_key[32];
+        CBB private_cbb;
+        CBS private_cbs;
+        UniquePtr<SSLKeyShare> copy = SSLKeyShare::Create(group_id);
+        bool ok = copy &&
+                  CBB_init_fixed(&private_cbb, private_key,
+                                 sizeof(private_key)) &&
+                  key_shares_[i]->SerializePrivateKey(&private_cbb) &&
+                  CBB_len(&private_cbb) == sizeof(private_key);
+        if (ok) {
+          CBS_init(&private_cbs, private_key, sizeof(private_key));
+          ok = copy->DeserializePrivateKey(&private_cbs) &&
+               CBB_add_bytes(out_public_key, component_public_[i].data(),
+                             component_public_[i].size());
+        }
+        OPENSSL_cleanse(private_key, sizeof(private_key));
+        if (!ok) {
+          OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
+          return false;
+        }
+        *out_share = std::move(copy);
+        return true;
+      }
       return true;
     }
 
@@ -668,6 +725,8 @@ class HybridKeyShare : public SSLKeyShare {
    bool exchange_performed;
    const HybridGroup *hybrid_group_;
    UniquePtr<SSLKeyShare> key_shares_[NUM_HYBRID_COMPONENTS];
+   // The public value each component wrote in |Offer|.
+   Array<uint8_t> component_public_[NUM_HYBRID_COMPONENTS];
 };
 
 CONSTEXPR_ARRAY NamedGroup kNamedGroups[] = {
