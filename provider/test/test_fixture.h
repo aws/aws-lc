@@ -27,6 +27,7 @@
 #include <openssl/params.h>
 #include <openssl/provider.h>
 
+#include <cstdint>
 #include <memory>
 #include <set>
 #include <string>
@@ -78,6 +79,12 @@ struct MdDeleter {
 struct MdCtxDeleter {
   void operator()(EVP_MD_CTX *ctx) const { EVP_MD_CTX_free(ctx); }
 };
+struct CipherDeleter {
+  void operator()(EVP_CIPHER *cipher) const { EVP_CIPHER_free(cipher); }
+};
+struct CipherCtxDeleter {
+  void operator()(EVP_CIPHER_CTX *ctx) const { EVP_CIPHER_CTX_free(ctx); }
+};
 struct PkeyDeleter {
   void operator()(EVP_PKEY *pkey) const { EVP_PKEY_free(pkey); }
 };
@@ -98,11 +105,18 @@ using LibCtxPtr = std::unique_ptr<OSSL_LIB_CTX, LibCtxDeleter>;
 using ProviderPtr = std::unique_ptr<OSSL_PROVIDER, ProviderDeleter>;
 using MdPtr = std::unique_ptr<EVP_MD, MdDeleter>;
 using MdCtxPtr = std::unique_ptr<EVP_MD_CTX, MdCtxDeleter>;
+using CipherPtr = std::unique_ptr<EVP_CIPHER, CipherDeleter>;
+using CipherCtxPtr = std::unique_ptr<EVP_CIPHER_CTX, CipherCtxDeleter>;
 using PkeyPtr = std::unique_ptr<EVP_PKEY, PkeyDeleter>;
 using PkeyCtxPtr = std::unique_ptr<EVP_PKEY_CTX, PkeyCtxDeleter>;
 using ParamsPtr = std::unique_ptr<OSSL_PARAM, ParamsDeleter>;
 using ParamBldPtr = std::unique_ptr<OSSL_PARAM_BLD, ParamBldDeleter>;
 using BioPtr = std::unique_ptr<BIO, BioDeleter>;
+
+inline std::string ProviderOf(const EVP_CIPHER *cipher) {
+  const OSSL_PROVIDER *provider = EVP_CIPHER_get0_provider(cipher);
+  return provider == nullptr ? "<none>" : OSSL_PROVIDER_get0_name(provider);
+}
 
 inline std::string ProviderOf(const EVP_PKEY *pkey) {
   const OSSL_PROVIDER *provider = EVP_PKEY_get0_provider(pkey);
@@ -122,7 +136,52 @@ inline std::set<std::string> Names(const OSSL_PARAM *params) {
   return names;
 }
 
+using Bytes = std::vector<unsigned char>;
+
+inline Bytes FromHex(const std::string &hex) {
+  Bytes out;
+  for (size_t i = 0; i + 1 < hex.size(); i += 2) {
+    out.push_back(
+        static_cast<unsigned char>(std::stoul(hex.substr(i, 2), nullptr, 16)));
+  }
+  return out;
+}
+
+// Lowercase, to match the expected-value literals it is compared against.
+inline std::string ToHex(const uint8_t *bytes, size_t len) {
+  static const char kHex[] = "0123456789abcdef";
+  std::string out;
+  out.reserve(len * 2);
+  for (size_t i = 0; i < len; i++) {
+    out.push_back(kHex[bytes[i] >> 4]);
+    out.push_back(kHex[bytes[i] & 0x0f]);
+  }
+  return out;
+}
+
+inline const unsigned char *DataOrNull(const Bytes &bytes) {
+  return bytes.empty() ? nullptr : bytes.data();
+}
+
 // The context's "fips-indicator", or -1 when get_params fails.
+inline int FipsIndicator(EVP_MD_CTX *ctx) {
+  int approved = -1;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR,
+                               &approved),
+      OSSL_PARAM_construct_end()};
+  return EVP_MD_CTX_get_params(ctx, params) ? approved : -1;
+}
+
+inline int FipsIndicator(EVP_CIPHER_CTX *ctx) {
+  int approved = -1;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_int(OSSL_ALG_PARAM_FIPS_APPROVED_INDICATOR,
+                               &approved),
+      OSSL_PARAM_construct_end()};
+  return EVP_CIPHER_CTX_get_params(ctx, params) ? approved : -1;
+}
+
 inline int FipsIndicator(EVP_PKEY_CTX *ctx) {
   int approved = -1;
   OSSL_PARAM params[] = {

@@ -43,6 +43,8 @@ add_library(awslc_provider_front OBJECT
   frontend/registry.c
   frontend/errors.c
   frontend/utils.c
+  frontend/operations/ciphers/aes.c
+  frontend/operations/ciphers/ciphers.c
   frontend/operations/digests/digests.c
   frontend/operations/digests/sha2.c
   frontend/operations/keymgmt/rsa.c
@@ -60,6 +62,8 @@ add_library(awslc_provider_back OBJECT
   backend/errors.c
   backend/utils.c
   backend/operations/rsa.c
+  backend/operations/ciphers/aes.c
+  backend/operations/ciphers/ciphers.c
   backend/operations/digests/sha2.c
   backend/operations/keymgmt/rsa.c
   backend/operations/signature/rsa.c)
@@ -128,6 +132,8 @@ if(BUILD_TESTING AND NOT ANDROID)
     test/test_main.cc
     test/frontend/provider_test.cc
     test/frontend/reachability_test.cc
+    test/frontend/operations/ciphers/aes_test.cc
+    test/frontend/operations/ciphers/ciphers_test.cc
     test/frontend/operations/digests/digests_test.cc
     test/frontend/operations/digests/sha2_test.cc
     test/frontend/operations/keymgmt/rsa_test.cc
@@ -175,6 +181,7 @@ if(BUILD_TESTING AND NOT ANDROID)
   add_executable(awslc_provider_backend_test
     test/test_main.cc
     test/backend/errors_test.cc
+    test/backend/operations/ciphers/ciphers_test.cc
     test/backend/operations/digests/sha2_test.cc
     test/backend/operations/keymgmt/rsa_test.cc
     test/backend/utils_test.cc
