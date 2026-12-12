@@ -109,6 +109,27 @@ static int awslc_prov_param_is_integer(const OSSL_PARAM *p) {
          p->data_type == OSSL_PARAM_INTEGER;
 }
 
+int awslc_prov_param_get_octets(const AWSLC_PROV_CTX *provctx,
+                                const OSSL_PARAM params[], const char *key,
+                                const unsigned char **data, size_t *len) {
+  const OSSL_PARAM *p = OSSL_PARAM_locate_const(params, key);
+  const void *value = NULL;
+
+  *data = NULL;
+  *len = 0;
+  if (p == NULL) {
+    return 1;
+  }
+  if (!OSSL_PARAM_get_octet_string_ptr(p, &value, len)) {
+    AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER, key);
+    return 0;
+  }
+  if (*len > 0) {
+    *data = (const unsigned char *)value;
+  }
+  return 1;
+}
+
 int awslc_prov_param_get_bn(const AWSLC_PROV_CTX *provctx,
                             const OSSL_PARAM params[], const char *key,
                             AWSLC_PROV_BN_BYTES *out) {
@@ -186,6 +207,72 @@ int awslc_prov_param_encode_bn(const AWSLC_PROV_CTX *ctx,
     return 0;
   }
   *param = OSSL_PARAM_construct_BN(bn->key, out, len);
+  *buffer = out;
+  *size = len;
+  return 1;
+}
+
+int awslc_prov_param_set_octets(const AWSLC_PROV_CTX *ctx, OSSL_PARAM params[],
+                                const AWSLC_PROV_PARAM_OCTETS *octets) {
+  OSSL_PARAM *p = OSSL_PARAM_locate(params, octets->key);
+  size_t len = 0;
+  AWSLC_PROV_CALL call;
+
+  if (p == NULL) {
+    return 1;
+  }
+  p->return_size = 0;
+  if (p->data_type != OSSL_PARAM_OCTET_STRING) {
+    AWSLC_PROV_ERROR_RAISE(ctx, AWSLC_PROV_R_INVALID_PARAMETER, octets->key);
+    return 0;
+  }
+
+  awslc_prov_call_begin(&call, ctx);
+  if (!octets->write(octets->source, NULL, 0, &len)) {
+    return AWSLC_PROV_CALL_END(&call, 0, octets->key);
+  }
+  // A short buffer reports the size the caller retries with.
+  p->return_size = len;
+  if (p->data == NULL) {
+    return AWSLC_PROV_CALL_END(&call, 1, octets->key);
+  }
+  if (p->data_size < len) {
+    (void)AWSLC_PROV_CALL_END(&call, 1, octets->key);
+    AWSLC_PROV_ERROR_RAISE(ctx, AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL,
+                           octets->key);
+    return 0;
+  }
+  int ok = octets->write(octets->source, (unsigned char *)p->data, p->data_size,
+                         &len);
+  p->return_size = len;
+  return AWSLC_PROV_CALL_END(&call, ok, octets->key);
+}
+
+int awslc_prov_param_encode_octets(const AWSLC_PROV_CTX *ctx,
+                                   const AWSLC_PROV_PARAM_OCTETS *octets,
+                                   OSSL_PARAM *param, unsigned char **buffer,
+                                   size_t *size) {
+  unsigned char *out = NULL;
+  size_t len = 0;
+  size_t written = 0;
+  AWSLC_PROV_CALL call;
+
+  *buffer = NULL;
+  *size = 0;
+  awslc_prov_call_begin(&call, ctx);
+  int ok = octets->write(octets->source, NULL, 0, &len);
+  if (ok) {
+    out = awslc_prov_zalloc(len);
+    ok = out != NULL;
+  }
+  // The value must not change between the probe and the write.
+  ok = ok && octets->write(octets->source, out, len, &written) &&
+       written == len;
+  if (!AWSLC_PROV_CALL_END(&call, ok, octets->key)) {
+    awslc_prov_clear_free(out, len);
+    return 0;
+  }
+  *param = OSSL_PARAM_construct_octet_string(octets->key, out, len);
   *buffer = out;
   *size = len;
   return 1;

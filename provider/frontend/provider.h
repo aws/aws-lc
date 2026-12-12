@@ -191,6 +191,8 @@ int awslc_prov_call_end_unapproved(AWSLC_PROV_CALL *call, int succeeded,
 #define AWSLC_PROV_SIGN_OPERATION_DESCRIPTION "Sign"
 #define AWSLC_PROV_VERIFY_OPERATION_DESCRIPTION "Verify"
 #define AWSLC_PROV_VERIFY_RECOVER_OPERATION_DESCRIPTION "VerifyRecover"
+#define AWSLC_PROV_ENCAPSULATE_OPERATION_DESCRIPTION "Encapsulate"
+#define AWSLC_PROV_DECAPSULATE_OPERATION_DESCRIPTION "Decapsulate"
 
 #if defined(__cplusplus)
 }  // extern "C"

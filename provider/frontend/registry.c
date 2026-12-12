@@ -7,6 +7,7 @@
 #include "boundary/names.h"
 #include "frontend/operations/ciphers/ciphers.h"
 #include "frontend/operations/digests/digests.h"
+#include "frontend/operations/mlkem.h"
 #include "frontend/operations/rsa.h"
 #include "frontend/provider.h"
 
@@ -77,7 +78,13 @@ static const OSSL_ALGORITHM awslc_prov_ciphers[] = {
   AWSLC_PROV_ALG(AWSLC_PROV_NAMES_RSA, fips_property_definition,               \
                  rsa_keymgmt, "AWS-LC RSA implementation")                     \
   AWSLC_PROV_ALG(AWSLC_PROV_NAMES_RSA_PSS, fips_property_definition,           \
-                 rsa_pss_keymgmt, "AWS-LC RSA-PSS implementation")
+                 rsa_pss_keymgmt, "AWS-LC RSA-PSS implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_ML_KEM_512, fips_property_definition,        \
+                 mlkem_512_keymgmt, "AWS-LC ML-KEM-512 implementation")        \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_ML_KEM_768, fips_property_definition,        \
+                 mlkem_768_keymgmt, "AWS-LC ML-KEM-768 implementation")        \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_ML_KEM_1024, fips_property_definition,       \
+                 mlkem_1024_keymgmt, "AWS-LC ML-KEM-1024 implementation")
 
 static const OSSL_ALGORITHM awslc_prov_keymgmt_fips[] = {
     AWSLC_PROV_KEYMGMT(AWSLC_PROV_FIPS_PROPERTIES)
@@ -96,6 +103,21 @@ static const OSSL_ALGORITHM awslc_prov_signatures_fips[] = {
     {NULL, NULL, NULL, NULL}};
 static const OSSL_ALGORITHM awslc_prov_signatures[] = {
     AWSLC_PROV_SIGNATURES(AWSLC_PROV_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+
+#define AWSLC_PROV_KEMS(fips_property_definition)                              \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_ML_KEM_512, fips_property_definition,        \
+                 mlkem_kem, "AWS-LC ML-KEM-512 implementation")                \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_ML_KEM_768, fips_property_definition,        \
+                 mlkem_kem, "AWS-LC ML-KEM-768 implementation")                \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_ML_KEM_1024, fips_property_definition,       \
+                 mlkem_kem, "AWS-LC ML-KEM-1024 implementation")
+
+static const OSSL_ALGORITHM awslc_prov_kems_fips[] = {
+    AWSLC_PROV_KEMS(AWSLC_PROV_FIPS_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+static const OSSL_ALGORITHM awslc_prov_kems[] = {
+    AWSLC_PROV_KEMS(AWSLC_PROV_PROPERTIES)
     {NULL, NULL, NULL, NULL}};
 
 const OSSL_ALGORITHM *awslc_prov_query_operation(void *provctx,
@@ -119,6 +141,9 @@ const OSSL_ALGORITHM *awslc_prov_query_operation(void *provctx,
     case OSSL_OP_SIGNATURE:
       return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_signatures_fips
                                              : awslc_prov_signatures;
+    case OSSL_OP_KEM:
+      return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_kems_fips
+                                             : awslc_prov_kems;
     default:
       // Returning NULL is what lets the fetch fall through to another provider
       // rather than fail, so every class we do not serve must land here.
