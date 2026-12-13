@@ -283,9 +283,9 @@ static void p384_point_add(p384_felem x3, p384_felem y3, p384_felem z3,
   ec_nistp_point_add(p384_methods(), x3, y3, z3, x1, y1, z1, mixed, x2, y2, z2);
 }
 
-#include "p384_table.h"
-
 #if defined(EC_NISTP_USE_S2N_BIGNUM)
+// The s2n-bignum scalar multiplications used below have their own
+// precomputed tables, so |scalar_mul_base_table| is not set here.
 DEFINE_METHOD_FUNCTION(ec_nistp_meth, p384_methods) {
     out->felem_num_limbs = P384_NLIMBS;
     out->felem_num_bits = 384;
@@ -298,9 +298,10 @@ DEFINE_METHOD_FUNCTION(ec_nistp_meth, p384_methods) {
     out->felem_one = p384_felem_one;
     out->point_dbl = p384_point_double;
     out->point_add = p384_point_add;
-    out->scalar_mul_base_table = (const ec_nistp_felem_limb*) p384_g_pre_comp;
 }
 #else
+#include "p384_table.h"
+
 DEFINE_METHOD_FUNCTION(ec_nistp_meth, p384_methods) {
     out->felem_num_limbs = P384_NLIMBS;
     out->felem_num_bits = 384;
@@ -460,6 +461,29 @@ static int ec_GFp_nistp384_cmp_x_coordinate(const EC_GROUP *group,
   return 0;
 }
 
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+// The s2n-bignum scalar multiplications used below take and return Jacobian
+// points with their coordinates in the usual form, not in the Montgomery
+// domain like |p384_felem| here. On Graviton they are a little faster than
+// their Montgomery-domain counterparts (p384_montj*), enough to more than pay
+// for converting the coordinates of the input and output points.
+//
+// |in| is not const because before C23, C does not convert |p384_felem *|
+// to |const p384_felem *| implicitly, and older compilers such as GCC 4.8
+// warn about it.
+static void p384_jacobian_from_mont(p384_felem out[3], p384_felem in[3]) {
+  p384_felem_from_mont(out[0], in[0]);
+  p384_felem_from_mont(out[1], in[1]);
+  p384_felem_from_mont(out[2], in[2]);
+}
+
+static void p384_jacobian_to_mont(p384_felem out[3], p384_felem in[3]) {
+  p384_felem_to_mont(out[0], in[0]);
+  p384_felem_to_mont(out[1], in[1]);
+  p384_felem_to_mont(out[2], in[2]);
+}
+#endif
+
 // Multiplication of an arbitrary point by a scalar, r = [scalar]P.
 static void ec_GFp_nistp384_point_mul(const EC_GROUP *group, EC_JACOBIAN *r,
                                       const EC_JACOBIAN *p,
@@ -472,7 +496,10 @@ static void ec_GFp_nistp384_point_mul(const EC_GROUP *group, EC_JACOBIAN *r,
   p384_from_generic(tmp[2], &p->Z);
 
 #if defined(EC_NISTP_USE_S2N_BIGNUM)
-  p384_montjscalarmul_selector((uint64_t*)res, scalar->words, (uint64_t*)tmp);
+  p384_felem in[3], out[3];
+  p384_jacobian_from_mont(in, tmp);
+  p384_jscalarmul_selector((uint64_t*)out, scalar->words, (uint64_t*)in);
+  p384_jacobian_to_mont(res, out);
 #else
   ec_nistp_scalar_mul(p384_methods(), res[0], res[1], res[2], tmp[0], tmp[1], tmp[2], scalar);
 #endif
@@ -488,7 +515,13 @@ static void ec_GFp_nistp384_point_mul_base(const EC_GROUP *group,
                                            const EC_SCALAR *scalar) {
   p384_felem res[3] = {{0}, {0}, {0}};
 
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+  p384_felem out[3];
+  p384_jscalarmulbase_selector((uint64_t*)out, scalar->words);
+  p384_jacobian_to_mont(res, out);
+#else
   ec_nistp_scalar_mul_base(p384_methods(), res[0], res[1], res[2], scalar);
+#endif
 
   p384_to_generic(&r->X, res[0]);
   p384_to_generic(&r->Y, res[1]);
@@ -510,7 +543,17 @@ static void ec_GFp_nistp384_point_mul_public(const EC_GROUP *group,
   p384_from_generic(tmp[1], &p->Y);
   p384_from_generic(tmp[2], &p->Z);
 
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+  // p384_jscalarmuldouble_VARIABLE_TIME(res, scalar, point, bscalar) computes
+  // [scalar]point + [bscalar]G.
+  p384_felem in[3], out[3];
+  p384_jacobian_from_mont(in, tmp);
+  p384_jscalarmuldouble_VARIABLE_TIME_selector(
+      (uint64_t*)out, p_scalar->words, (uint64_t*)in, g_scalar->words);
+  p384_jacobian_to_mont(res, out);
+#else
   ec_nistp_scalar_mul_public(p384_methods(), res[0], res[1], res[2], g_scalar, tmp[0], tmp[1], tmp[2], p_scalar);
+#endif
 
   p384_to_generic(&r->X, res[0]);
   p384_to_generic(&r->Y, res[1]);

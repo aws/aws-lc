@@ -244,8 +244,12 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
     ${S2N_BIGNUM_DIR}/p384/bignum_littleendian_6.S
     ${S2N_BIGNUM_DIR}/p384/p384_montjdouble.S
     ${S2N_BIGNUM_DIR}/p384/p384_montjdouble_alt.S
-    ${S2N_BIGNUM_DIR}/p384/p384_montjscalarmul.S
-    ${S2N_BIGNUM_DIR}/p384/p384_montjscalarmul_alt.S
+    ${S2N_BIGNUM_DIR}/p384/p384_jscalarmul.S
+    ${S2N_BIGNUM_DIR}/p384/p384_jscalarmul_alt.S
+    ${S2N_BIGNUM_DIR}/p384/p384_jscalarmulbase.S
+    ${S2N_BIGNUM_DIR}/p384/p384_jscalarmulbase_alt.S
+    ${S2N_BIGNUM_DIR}/p384/p384_jscalarmuldouble_VARIABLE_TIME.S
+    ${S2N_BIGNUM_DIR}/p384/p384_jscalarmuldouble_VARIABLE_TIME_alt.S
     ${S2N_BIGNUM_DIR}/p384/bignum_montinv_p384.S
 
     ${S2N_BIGNUM_DIR}/p521/bignum_add_p521.S
@@ -389,8 +393,12 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
         ${S2N_BIGNUM_DIR}/p384/bignum_littleendian_6.S
         ${S2N_BIGNUM_DIR}/p384/p384_montjdouble.S
         ${S2N_BIGNUM_DIR}/p384/p384_montjdouble_alt.S
-        ${S2N_BIGNUM_DIR}/p384/p384_montjscalarmul.S
-        ${S2N_BIGNUM_DIR}/p384/p384_montjscalarmul_alt.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmul.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmul_alt.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmulbase.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmulbase_alt.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmuldouble_VARIABLE_TIME.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmuldouble_VARIABLE_TIME_alt.S
         ${S2N_BIGNUM_DIR}/p384/bignum_montinv_p384.S
         ${S2N_BIGNUM_DIR}/p521/bignum_add_p521.S
         ${S2N_BIGNUM_DIR}/p521/bignum_sub_p521.S
@@ -433,8 +441,12 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
         ${S2N_BIGNUM_DIR}/p384/bignum_littleendian_6.S
         ${S2N_BIGNUM_DIR}/p384/p384_montjdouble.S
         ${S2N_BIGNUM_DIR}/p384/p384_montjdouble_alt.S
-        ${S2N_BIGNUM_DIR}/p384/p384_montjscalarmul.S
-        ${S2N_BIGNUM_DIR}/p384/p384_montjscalarmul_alt.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmul.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmul_alt.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmulbase.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmulbase_alt.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmuldouble_VARIABLE_TIME.S
+        ${S2N_BIGNUM_DIR}/p384/p384_jscalarmuldouble_VARIABLE_TIME_alt.S
         ${S2N_BIGNUM_DIR}/p384/bignum_montinv_p384.S
         ${S2N_BIGNUM_DIR}/p521/bignum_add_p521.S
         ${S2N_BIGNUM_DIR}/p521/bignum_sub_p521.S
