@@ -1959,6 +1959,81 @@ TEST_P(ECCurveTest, DoubleSpecialCase) {
   EXPECT_EQ(0, EC_POINT_cmp(group(), p.get(), two_g.get(), nullptr));
 }
 
+// Compare |ec_point_mul_scalar_public|, which computes a * G + b * P in
+// variable time, with |EC_POINT_mul|, which computes the two products
+// separately in constant time and adds them. Besides random inputs, use
+// points P = k * G for small |k| (including P = infinity) with a chosen so
+// that the two products coincide, are each other's negation, or nearly so.
+TEST_P(ECCurveTest, MulPublicMatchesMul) {
+  const BIGNUM *order = EC_GROUP_get0_order(group());
+  bssl::UniquePtr<BN_CTX> ctx(BN_CTX_new());
+  ASSERT_TRUE(ctx);
+  bssl::UniquePtr<EC_POINT> p(EC_POINT_new(group())),
+      want(EC_POINT_new(group())), got(EC_POINT_new(group()));
+  ASSERT_TRUE(p);
+  ASSERT_TRUE(want);
+  ASSERT_TRUE(got);
+  bssl::UniquePtr<BIGNUM> a(BN_new()), b(BN_new()), c(BN_new()), k(BN_new());
+  ASSERT_TRUE(a);
+  ASSERT_TRUE(b);
+  ASSERT_TRUE(c);
+  ASSERT_TRUE(k);
+
+  auto check = [&]() {
+    ASSERT_TRUE(EC_POINT_mul(group(), want.get(), a.get(), p.get(), b.get(),
+                             ctx.get()));
+    EC_SCALAR a_scalar, b_scalar;
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &a_scalar, a.get()));
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &b_scalar, b.get()));
+    ASSERT_TRUE(ec_point_mul_scalar_public(group(), &got->raw, &a_scalar,
+                                           &p->raw, &b_scalar));
+    EXPECT_EQ(0, EC_POINT_cmp(group(), want.get(), got.get(), ctx.get()));
+  };
+
+  // Each check costs two constant-time scalar multiplications, which are slow
+  // for the curves with only generic code, so keep the number of cases small.
+  for (int i = 0; i < 20; i++) {
+    SCOPED_TRACE(i);
+    ASSERT_TRUE(BN_rand_range(a.get(), order));
+    ASSERT_TRUE(BN_rand_range(b.get(), order));
+    ASSERT_TRUE(BN_rand_range(k.get(), order));
+    ASSERT_TRUE(
+        EC_POINT_mul(group(), p.get(), k.get(), nullptr, nullptr, ctx.get()));
+    check();
+  }
+
+  for (int kk = -3; kk <= 3; kk++) {
+    SCOPED_TRACE(kk);
+    ASSERT_TRUE(BN_set_word(k.get(), abs(kk)));
+    if (kk < 0) {
+      ASSERT_TRUE(BN_sub(k.get(), order, k.get()));
+    }
+    ASSERT_TRUE(
+        EC_POINT_mul(group(), p.get(), k.get(), nullptr, nullptr, ctx.get()));
+    for (int i = 0; i < 8; i++) {
+      SCOPED_TRACE(i);
+      if (i < 5) {
+        ASSERT_TRUE(BN_set_word(b.get(), i));
+      } else {
+        ASSERT_TRUE(BN_rand_range(b.get(), order));
+      }
+      // b * P = c * G. Try a = c, -c, c + 1 and c - 1 (mod n).
+      ASSERT_TRUE(BN_mod_mul(c.get(), b.get(), k.get(), order, ctx.get()));
+      ASSERT_TRUE(BN_copy(a.get(), c.get()));
+      check();
+      ASSERT_TRUE(BN_sub(a.get(), order, c.get()));
+      ASSERT_TRUE(BN_nnmod(a.get(), a.get(), order, ctx.get()));
+      check();
+      ASSERT_TRUE(
+          BN_mod_add(a.get(), c.get(), BN_value_one(), order, ctx.get()));
+      check();
+      ASSERT_TRUE(
+          BN_mod_sub(a.get(), c.get(), BN_value_one(), order, ctx.get()));
+      check();
+    }
+  }
+}
+
 // This a regression test for a P-224 bug, but we may as well run it for all
 // curves.
 TEST_P(ECCurveTest, P224Bug) {
