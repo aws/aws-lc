@@ -25,10 +25,19 @@
 #include <openssl/span.h>
 
 #include "../../ec_extra/internal.h"
+#include "../../test/abi_test.h"
 #include "../../test/file_test.h"
 #include "../../test/test_util.h"
 #include "../bn/internal.h"
+#include "../cpucap/internal.h"
+#include "ec_nistp.h"
 #include "internal.h"
+
+#if defined(EC_NISTP_USE_S2N_BIGNUM) && !defined(OPENSSL_SMALL)
+extern "C" {
+#include "../../../third_party/s2n-bignum/s2n-bignum_aws-lc.h"
+}
+#endif
 
 
 // kECKeyWithoutPublic is an ECPrivateKey with the optional publicKey field
@@ -2122,6 +2131,83 @@ TEST_P(ECCurveTest, MulPublicMatchesMul) {
     }
   }
 }
+
+#if defined(SUPPORTS_ABI_TEST) && defined(EC_NISTP_USE_S2N_BIGNUM) && \
+    !defined(OPENSSL_SMALL)
+// Check that the s2n-bignum functions that P-384 calls follow the platform
+// ABI.
+TEST(ECTest, P384S2nBignumABI) {
+  // Any inputs will do. These are the generator G (x, y, z = 1) and the order
+  // n of P-384 and two scalars below n, least significant word first.
+  static const uint64_t kG[18] = {
+      UINT64_C(0x3a545e3872760ab7), UINT64_C(0x5502f25dbf55296c),
+      UINT64_C(0x59f741e082542a38), UINT64_C(0x6e1d3b628ba79b98),
+      UINT64_C(0x8eb1c71ef320ad74), UINT64_C(0xaa87ca22be8b0537),
+      UINT64_C(0x7a431d7c90ea0e5f), UINT64_C(0x0a60b1ce1d7e819d),
+      UINT64_C(0xe9da3113b5f0b8c0), UINT64_C(0xf8f41dbd289a147c),
+      UINT64_C(0x5d9e98bf9292dc29), UINT64_C(0x3617de4a96262c6f),
+      1, 0, 0, 0, 0, 0};
+  static const uint64_t kOrder[6] = {
+      UINT64_C(0xecec196accc52973), UINT64_C(0x581a0db248b0a77a),
+      UINT64_C(0xc7634d81f4372ddf), UINT64_C(0xffffffffffffffff),
+      UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff)};
+  static const uint64_t kA[6] = {
+      UINT64_C(0x4e5d881a0b61a1e7), UINT64_C(0xb8540cb78691ac66),
+      UINT64_C(0x6bf10e4bc278d576), UINT64_C(0xc46f8780bdb24532),
+      UINT64_C(0x065ccd08ef9cfe25), UINT64_C(0xd1353dfef51a7b45)};
+  static const uint64_t kB[6] = {
+      UINT64_C(0xb4b82801c625fc2d), UINT64_C(0xeb35bdcd94c121c3),
+      UINT64_C(0x969f7a0a19cf6529), UINT64_C(0x3b9acd1c8eeed390),
+      UINT64_C(0xf209d61c612a948b), UINT64_C(0x8709451448ab7279)};
+  uint64_t res[18], z[6], tmp[18];
+  uint8_t bytes[48];
+
+  // The functions with a single version.
+  CHECK_ABI(bignum_add_p384, z, kA, kB);
+  CHECK_ABI(bignum_sub_p384, z, kA, kB);
+  CHECK_ABI(bignum_neg_p384, z, kA);
+  CHECK_ABI(bignum_nonzero_6, kA);
+  CHECK_ABI(bignum_tolebytes_6, bytes, kA);
+  CHECK_ABI(bignum_fromlebytes_6, z, bytes);
+  CHECK_ABI(bignum_montinv_p384, z, kA);
+  CHECK_ABI(bignum_modinv, 6, z, kA, kOrder, tmp);
+
+  // The _alt versions, which run on any CPU.
+  CHECK_ABI(bignum_tomont_p384_alt, z, kA);
+  CHECK_ABI(bignum_deamont_p384_alt, z, kA);
+  CHECK_ABI(bignum_montmul_p384_alt, z, kA, kB);
+  CHECK_ABI(bignum_montsqr_p384_alt, z, kA);
+  CHECK_ABI(p384_montjdouble_alt, res, kG);
+  // The scalar multiplications run for about 0.2M to 1.5M instructions each,
+  // and the unwind test, where it is enabled (x86_64 Linux with libunwind),
+  // single-steps every one, so they are checked without it.
+  CHECK_ABI_NO_UNWIND(p384_jscalarmul_alt, res, kA, kG);
+  CHECK_ABI_NO_UNWIND(p384_jscalarmulbase_alt, res, kA);
+  CHECK_ABI_NO_UNWIND(p384_jscalarmuldouble_VARIABLE_TIME_alt, res, kA, kG,
+                      kB);
+
+  // On x86_64 the non-_alt versions need BMI2 and ADX, and
+  // p384_jscalarmulbase also AVX2.
+#if defined(OPENSSL_X86_64)
+  const bool bmi2_adx = CRYPTO_is_BMI2_capable() && CRYPTO_is_ADX_capable();
+  const bool avx2 = CRYPTO_is_AVX2_capable();
+#else
+  const bool bmi2_adx = true, avx2 = true;
+#endif
+  if (bmi2_adx) {
+    CHECK_ABI(bignum_tomont_p384, z, kA);
+    CHECK_ABI(bignum_deamont_p384, z, kA);
+    CHECK_ABI(bignum_montmul_p384, z, kA, kB);
+    CHECK_ABI(bignum_montsqr_p384, z, kA);
+    CHECK_ABI(p384_montjdouble, res, kG);
+    CHECK_ABI_NO_UNWIND(p384_jscalarmul, res, kA, kG);
+    CHECK_ABI_NO_UNWIND(p384_jscalarmuldouble_VARIABLE_TIME, res, kA, kG, kB);
+    if (avx2) {
+      CHECK_ABI_NO_UNWIND(p384_jscalarmulbase, res, kA);
+    }
+  }
+}
+#endif  // SUPPORTS_ABI_TEST && EC_NISTP_USE_S2N_BIGNUM && !OPENSSL_SMALL
 
 // This a regression test for a P-224 bug, but we may as well run it for all
 // curves.
