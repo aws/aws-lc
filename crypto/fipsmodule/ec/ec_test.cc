@@ -1959,6 +1959,95 @@ TEST_P(ECCurveTest, DoubleSpecialCase) {
   EXPECT_EQ(0, EC_POINT_cmp(group(), p.get(), two_g.get(), nullptr));
 }
 
+// Test the scalar inversion methods against |BN_mod_inverse| on boundary and
+// random inputs. They are called through |EC_METHOD|, as
+// |ec_scalar_inv0_montgomery| and |ec_scalar_to_montgomery_inv_vartime| do,
+// since those are not exported from shared builds.
+TEST_P(ECCurveTest, ScalarInverse) {
+  const EC_METHOD *meth = group()->meth;
+  const BIGNUM *order = EC_GROUP_get0_order(group());
+  bssl::UniquePtr<BN_CTX> ctx(BN_CTX_new());
+  ASSERT_TRUE(ctx);
+
+  // |scalar_inv0_montgomery| takes and returns Montgomery form, so it maps a
+  // to a^-1 * R^2, while |scalar_to_montgomery_inv_vartime| maps a to
+  // a^-1 * R, where R = 2^(BN_BITS2 * width) is the Montgomery factor.
+  bssl::UniquePtr<BIGNUM> r(BN_new()), rr(BN_new());
+  ASSERT_TRUE(r);
+  ASSERT_TRUE(rr);
+  ASSERT_TRUE(BN_set_bit(r.get(), BN_BITS2 * order->width));
+  ASSERT_TRUE(BN_nnmod(r.get(), r.get(), order, ctx.get()));
+  ASSERT_TRUE(BN_mod_mul(rr.get(), r.get(), r.get(), order, ctx.get()));
+
+  auto scalar_to_bn = [&](const EC_SCALAR *s) -> bssl::UniquePtr<BIGNUM> {
+    uint8_t buf[EC_MAX_BYTES];
+    size_t len;
+    ec_scalar_to_bytes(group(), buf, &len, s);
+    return bssl::UniquePtr<BIGNUM>(BN_bin2bn(buf, len, nullptr));
+  };
+
+  auto check = [&](const BIGNUM *a) {
+    bssl::UniquePtr<char> hex(BN_bn2hex(a));
+    SCOPED_TRACE(hex.get());
+    EC_SCALAR a_scalar, out;
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &a_scalar, a));
+
+    // |scalar_inv0_montgomery| must not leak its input, even whether it is
+    // zero. With CONSTANT_TIME_VALIDATION, valgrind checks that here.
+    EC_SCALAR secret = a_scalar;
+    CONSTTIME_SECRET(&secret, sizeof(secret));
+    meth->scalar_inv0_montgomery(group(), &out, &secret);
+    CONSTTIME_DECLASSIFY(&out, sizeof(out));
+    bssl::UniquePtr<BIGNUM> got = scalar_to_bn(&out);
+    ASSERT_TRUE(got);
+    if (BN_is_zero(a)) {
+      EXPECT_TRUE(BN_is_zero(got.get()));
+      EXPECT_FALSE(
+          meth->scalar_to_montgomery_inv_vartime(group(), &out, &a_scalar));
+      return;
+    }
+
+    bssl::UniquePtr<BIGNUM> inv(BN_new()), want(BN_new());
+    ASSERT_TRUE(inv);
+    ASSERT_TRUE(want);
+    ASSERT_TRUE(BN_mod_inverse(inv.get(), a, order, ctx.get()));
+    ASSERT_TRUE(BN_mod_mul(want.get(), inv.get(), rr.get(), order, ctx.get()));
+    EXPECT_EQ(0, BN_cmp(want.get(), got.get()));
+
+    ASSERT_TRUE(
+        meth->scalar_to_montgomery_inv_vartime(group(), &out, &a_scalar));
+    got = scalar_to_bn(&out);
+    ASSERT_TRUE(got);
+    ASSERT_TRUE(BN_mod_mul(want.get(), inv.get(), r.get(), order, ctx.get()));
+    EXPECT_EQ(0, BN_cmp(want.get(), got.get()));
+  };
+
+  bssl::UniquePtr<BIGNUM> a(BN_new());
+  ASSERT_TRUE(a);
+  for (BN_ULONG w : {0, 1, 2, 3, 0xffff}) {
+    ASSERT_TRUE(BN_set_word(a.get(), w));
+    check(a.get());
+    ASSERT_TRUE(BN_sub(a.get(), order, a.get()));
+    if (!BN_is_zero(a.get()) && BN_cmp(a.get(), order) < 0) {
+      check(a.get());  // n - w
+    }
+  }
+  // (n - 1) / 2, (n + 1) / 2, and powers of two.
+  ASSERT_TRUE(BN_rshift1(a.get(), order));
+  check(a.get());
+  ASSERT_TRUE(BN_add_word(a.get(), 1));
+  check(a.get());
+  for (unsigned i = 0; i < BN_num_bits(order); i += 37) {
+    ASSERT_TRUE(BN_set_word(a.get(), 0));
+    ASSERT_TRUE(BN_set_bit(a.get(), static_cast<int>(i)));
+    check(a.get());
+  }
+  for (int i = 0; i < 100; i++) {
+    ASSERT_TRUE(BN_rand_range(a.get(), order));
+    check(a.get());
+  }
+}
+
 // Compare |ec_point_mul_scalar_public|, which computes a * G + b * P in
 // variable time, with |EC_POINT_mul|, which computes the two products
 // separately in constant time and adds them. Besides random inputs, use
