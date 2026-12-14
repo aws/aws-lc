@@ -110,6 +110,23 @@ static int awslc_prov_self_test(void *provctx) {
   return AWSLC_PROV_CALL_END(&call, ok, NULL);
 }
 
+// Serves RAND_bytes_ex and RAND_priv_bytes_ex only once the library context's
+// random_provider names this provider. AWS-LC's DRBG has one fixed strength, so
+// neither |which| nor |strength| selects anything.
+static int awslc_prov_random_bytes(void *provctx, int which, void *buf,
+                                   size_t n, unsigned int strength) {
+  AWSLC_PROV_CALL call;
+
+  (void)which;
+  (void)strength;
+  if (provctx == NULL) {
+    return 0;
+  }
+  awslc_prov_call_begin(&call, provctx);
+  int ok = awslc_prov_rand_bytes(buf, n);
+  return AWSLC_PROV_CALL_END(&call, ok, NULL);
+}
+
 // Functions we provide to the core.
 static const OSSL_DISPATCH awslc_prov_dispatch_table[] = {
     {OSSL_FUNC_PROVIDER_TEARDOWN, (void (*)(void))awslc_prov_teardown},
@@ -121,6 +138,7 @@ static const OSSL_DISPATCH awslc_prov_dispatch_table[] = {
     {OSSL_FUNC_PROVIDER_GET_REASON_STRINGS,
      (void (*)(void))awslc_prov_get_reason_strings},
     {OSSL_FUNC_PROVIDER_SELF_TEST, (void (*)(void))awslc_prov_self_test},
+    {OSSL_FUNC_PROVIDER_RANDOM_BYTES, (void (*)(void))awslc_prov_random_bytes},
     OSSL_DISPATCH_END};
 
 // Entry point for the entire provider.

@@ -7,6 +7,8 @@
 #if defined(AWSLC_PROVIDER_MODULE_DIR)
 #include "test/test_fixture.h"
 
+#include <openssl/rand.h>
+
 namespace awslc_provider_test {
 namespace {
 
@@ -35,6 +37,9 @@ class SharedLibCtxEnvironment : public ::testing::Environment {
 
     g_default = OSSL_PROVIDER_load(g_libctx, "default");
     ASSERT_TRUE(g_default) << "could not load the default provider";
+    
+    ASSERT_TRUE(RAND_set1_random_provider(g_libctx, g_awslc))
+        << "could not bind the provider as the random provider";
   }
 
   static void Release() {
