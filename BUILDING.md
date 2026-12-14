@@ -377,7 +377,7 @@ including ML-KEM and ML-DSA. `EVP_get_cipherbyname`, `EVP_get_digestbyname`,
 `OBJ_nid2sn`, and `ERR_reason_error_string` retain their respective lookup
 tables. Prefer direct accessors such as `EVP_aes_256_gcm()` when possible.
 
-## Excluding x86_64 assembly by instruction set
+## Excluding x86 and x86_64 assembly by instruction set
 
 The exclusion options form an implication hierarchy:
 `MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX` implies
@@ -385,14 +385,14 @@ The exclusion options form an implication hierarchy:
 `MY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX`. `OPENSSL_SMALL` enables only the AVX-512
 option on x86_64.
 
-| Option | Excludes | Effective without Perl? |
-|---|---|---|
-| `MY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX` | AVX-512 | Yes |
-| `MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2` | ADX and AVX2 code in the same sources, but not all AVX2 or BMI1/BMI2 | Yes |
-| `MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX` | AVX and AVX2, plus the preceding tiers | Only with Perl |
+| Option | Excludes |
+|---|---|
+| `MY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX` | AVX-512 |
+| `MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2` | ADX and AVX2 code in the same sources, but not all AVX2 or BMI1/BMI2 |
+| `MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX` | AVX and AVX2, plus the preceding tiers; also applies to 32-bit x86 |
 
-The first two options have guards in the pre-generated assembly under
-`generated-src/`. The AVX option requires Perl to regenerate the assembly.
+All three options have guards in the pre-generated assembly under
+`generated-src/`, so they take effect with or without Perl.
 
 # Running Tests
 

@@ -1384,6 +1384,7 @@ aesni_cbc_sha1_enc_ssse3:
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	aesni_cbc_sha1_enc_ssse3,.-aesni_cbc_sha1_enc_ssse3
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	aesni_cbc_sha1_enc_avx
 .hidden aesni_cbc_sha1_enc_avx
 .type	aesni_cbc_sha1_enc_avx,@function
@@ -2707,6 +2708,7 @@ aesni_cbc_sha1_enc_avx:
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	aesni_cbc_sha1_enc_avx,.-aesni_cbc_sha1_enc_avx
+#endif
 .section	.rodata
 .align	64
 K_XX_XX:

@@ -11,6 +11,7 @@ default	rel
 %include "openssl/boringssl_prefix_symbols_nasm.inc"
 section	.text code align=64
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 
 
@@ -338,6 +339,7 @@ $L$beeu_finish:
 
 
 $L$SEH_end_beeu_mod_inverse_vartime:
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

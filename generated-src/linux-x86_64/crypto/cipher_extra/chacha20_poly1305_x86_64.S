@@ -4091,6 +4091,7 @@ process_extra_in_trailer:
 	jmp	.Lseal_sse_128_tail_xor
 .size	chacha20_poly1305_seal_sse41, .-chacha20_poly1305_seal_sse41
 .cfi_endproc	
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 
 .globl	chacha20_poly1305_open_avx2
@@ -8942,4 +8943,5 @@ _CET_ENDBR
 	jmp	.Lseal_sse_tail_16
 .cfi_endproc	
 .size	chacha20_poly1305_seal_avx2, .-chacha20_poly1305_seal_avx2
+#endif
 #endif
