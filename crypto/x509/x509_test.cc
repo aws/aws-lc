@@ -1681,6 +1681,16 @@ TEST(X509Test, DepthLimitReportsChainTooLong) {
                    /*intermediates=*/{}, /*crls=*/{}, /*flags=*/0, depth_zero,
                    &error_depth));
   EXPECT_EQ(1, error_depth);
+
+  auto depth_one = [](X509_STORE_CTX *ctx) {
+    X509_STORE_CTX_set_depth(ctx, 1);
+  };
+
+  error_depth = -1;
+  EXPECT_EQ(X509_V_ERR_CERT_CHAIN_TOO_LONG,
+            Verify(leaf.get(), /*roots=*/{}, {intermediate.get(), root.get()},
+                   /*crls=*/{}, /*flags=*/0, depth_one, &error_depth));
+  EXPECT_EQ(2, error_depth);
 }
 
 TEST(X509Test, PartialChain) {

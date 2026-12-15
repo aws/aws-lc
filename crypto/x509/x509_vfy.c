@@ -412,17 +412,9 @@ int X509_verify_cert(X509_STORE_CTX *ctx) {
   // self signed certificate in which case we've indicated an error already
   // and set bad_chain == 1
   if (trust != X509_TRUST_TRUSTED && !bad_chain) {
-    if (chain_ss == NULL ||
-        !x509_check_issued_with_callback(ctx, x, chain_ss)) {
-      if (num >= max_chain) {
-        ctx->error = X509_V_ERR_CERT_CHAIN_TOO_LONG;
-      } else if (ctx->last_untrusted >= num) {
-        ctx->error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
-      } else {
-        ctx->error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
-      }
-      ctx->current_cert = x;
-    } else {
+    int ss_issued =
+        chain_ss != NULL && x509_check_issued_with_callback(ctx, x, chain_ss);
+    if (ss_issued) {
       if (!sk_X509_push(ctx->chain, chain_ss)) {
         ctx->error = X509_V_ERR_OUT_OF_MEM;
         ok = 0;
@@ -430,10 +422,18 @@ int X509_verify_cert(X509_STORE_CTX *ctx) {
       }
       num++;
       ctx->last_untrusted = num;
-      ctx->current_cert = chain_ss;
-      ctx->error = X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN;
       chain_ss = NULL;
     }
+    if (num >= max_chain) {
+      ctx->error = X509_V_ERR_CERT_CHAIN_TOO_LONG;
+    } else if (ss_issued) {
+      ctx->error = X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN;
+    } else if (ctx->last_untrusted >= num) {
+      ctx->error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY;
+    } else {
+      ctx->error = X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT;
+    }
+    ctx->current_cert = sk_X509_value(ctx->chain, num - 1);
 
     ctx->error_depth = num - 1;
     bad_chain = 1;
