@@ -194,6 +194,15 @@ int EVP_MD_CTX_reset(EVP_MD_CTX *ctx) {
 }
 
 int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *type, ENGINE *engine) {
+  if (type == NULL) {
+    // A NULL |type| restarts the digest |ctx| was last configured with.
+    if (ctx->digest == NULL) {
+      OPENSSL_PUT_ERROR(DIGEST, DIGEST_R_INPUT_NOT_INITIALIZED);
+      return 0;
+    }
+    type = ctx->digest;
+  }
+
   if (ctx->digest != type) {
     if (!used_for_hmac(ctx)) {
       // Drop any existing digest state first. On allocation failure below
@@ -290,6 +299,7 @@ int EVP_Digest(const void *data, size_t count, uint8_t *out_md,
   EVP_MD_CTX ctx;
   int ret;
 
+  GUARD_PTR(type);
   if ((EVP_MD_flags(type) & EVP_MD_FLAG_XOF) && out_size == NULL) {
     OPENSSL_PUT_ERROR(DIGEST, ERR_R_PASSED_NULL_PARAMETER);
     return 0;
