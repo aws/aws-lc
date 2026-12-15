@@ -161,7 +161,7 @@ TEST(ForkDetect, Test) {
 
 #if defined(OPENSSL_THREADS)
 // Allow time for instrumented runs (such as Valgrind), without letting a
-// stuck fork regression block the suite. Always kill and reap on failure.
+// stuck fork regression block the suite. Kill and reap only on timeout.
 static bool WaitForForkTestChild(pid_t child, int *status) {
   for (int tick = 0; tick < 3000; ++tick) {
     const pid_t result = WaitpidEINTR(child, status, WNOHANG);
@@ -169,7 +169,7 @@ static bool WaitForForkTestChild(pid_t child, int *status) {
       return true;
     }
     if (result < 0) {
-      break;
+      return false;
     }
     usleep(10000);
   }
