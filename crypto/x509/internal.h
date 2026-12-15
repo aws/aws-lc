@@ -515,6 +515,10 @@ int NAME_CONSTRAINTS_check_CN(X509 *x, NAME_CONSTRAINTS *nc);
 // x509_vfy.c relies on this order to sort and binary-search CRL distribution
 // point names. If |a| or |b| is NULL, it returns -1.
 //
+// |GEN_DIRNAME| names use |X509_NAME_cmp|, which returns -2 if it cannot encode
+// a name. The result is then not a valid order. This cannot happen for names
+// parsed from DER, such as those in a certificate or CRL.
+//
 // This function is exported for testing.
 OPENSSL_EXPORT int GENERAL_NAME_cmp(const GENERAL_NAME *a,
                                     const GENERAL_NAME *b);

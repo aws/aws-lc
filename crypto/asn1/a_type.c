@@ -114,12 +114,11 @@ int ASN1_TYPE_set1(ASN1_TYPE *a, int type, const void *value) {
   return 1;
 }
 
-// Returns 0 if they are equal, != 0 otherwise.
 int ASN1_TYPE_cmp(const ASN1_TYPE *a, const ASN1_TYPE *b) {
   int result = -1;
 
-  if (!a || !b) {
-    return -1;
+  if (a == NULL || b == NULL) {
+    return (a != NULL) - (b != NULL);
   }
   if (a->type != b->type) {
     return a->type < b->type ? -1 : 1;

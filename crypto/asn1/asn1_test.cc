@@ -2660,6 +2660,29 @@ TEST(ASN1Test, ASN1Dup) {
       0);
 }
 
+TEST(ASN1Test, TypeCmpNull) {
+  bssl::UniquePtr<ASN1_TYPE> null_type(ASN1_TYPE_new());
+  ASSERT_TRUE(null_type);
+  ASN1_TYPE_set(null_type.get(), V_ASN1_NULL, nullptr);
+
+  EXPECT_EQ(ASN1_TYPE_cmp(nullptr, nullptr), 0);
+  EXPECT_LT(ASN1_TYPE_cmp(nullptr, null_type.get()), 0);
+  EXPECT_GT(ASN1_TYPE_cmp(null_type.get(), nullptr), 0);
+
+  bssl::UniquePtr<X509_ALGOR> absent(X509_ALGOR_new());
+  bssl::UniquePtr<X509_ALGOR> present(X509_ALGOR_new());
+  ASSERT_TRUE(absent);
+  ASSERT_TRUE(present);
+  ASSERT_TRUE(X509_ALGOR_set0(absent.get(), OBJ_nid2obj(NID_sha256),
+                              V_ASN1_UNDEF, nullptr));
+  ASSERT_TRUE(X509_ALGOR_set0(present.get(), OBJ_nid2obj(NID_sha256),
+                              V_ASN1_NULL, nullptr));
+
+  EXPECT_EQ(X509_ALGOR_cmp(absent.get(), absent.get()), 0);
+  EXPECT_LT(X509_ALGOR_cmp(absent.get(), present.get()), 0);
+  EXPECT_GT(X509_ALGOR_cmp(present.get(), absent.get()), 0);
+}
+
 static std::tuple<int, int, int, int, int, int> TimeToTuple(const tm &t) {
   return std::make_tuple(t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min,
                          t.tm_sec);

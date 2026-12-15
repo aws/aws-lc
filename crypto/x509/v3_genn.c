@@ -72,7 +72,6 @@ static int edipartyname_cmp(const EDIPARTYNAME *a, const EDIPARTYNAME *b) {
   return ASN1_STRING_cmp(a->partyName, b->partyName);
 }
 
-// Returns 0 if they are equal, != 0 otherwise.
 static int othername_cmp(const OTHERNAME *a, const OTHERNAME *b) {
   int result = -1;
 
@@ -88,7 +87,6 @@ static int othername_cmp(const OTHERNAME *a, const OTHERNAME *b) {
   return result;
 }
 
-// Returns 0 if they are equal, != 0 otherwise.
 int GENERAL_NAME_cmp(const GENERAL_NAME *a, const GENERAL_NAME *b) {
   if (!a || !b) {
     return -1;
