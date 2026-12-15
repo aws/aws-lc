@@ -529,18 +529,15 @@ size_t MergeDefaultPQSigalgs(uint16_t *ids, size_t n, size_t cap,
   return n + num_add;
 }
 
-// ApplyCipherRule applies the cipher rule |rule| to |ctx|, as
-// |SSL_CTX_set_cipher_list| does when |config_tls13| is false and
-// |SSL_CTX_set_ciphersuites| when it is true, and returns false having left
-// |ctx| as it was if any step fails.
-//
-// |SSL_CTX_set_ciphersuites| already leaves |ctx| unchanged on failure. Unlike
-// |SSL_CTX_set_cipher_list|, which empties the TLS 1.2 and below suites when a
-// rule matches nothing, a policy that cannot be satisfied must keep the
-// defaults, so the legacy list is built aside and installed only on success.
+// ApplyCipherRule seeds one of |ctx|'s cipher lists from |rule|, returning
+// false and leaving |ctx| unchanged on failure. Unlike |SSL_CTX_set_cipher_list|,
+// which empties the TLS 1.2 and below suites when a rule matches nothing, a
+// policy that cannot be satisfied must keep the defaults, so the legacy list
+// is built aside and installed only on success.
 bool ApplyCipherRule(SSL_CTX *ctx, const char *rule, bool config_tls13) {
   if (config_tls13) {
-    return SSL_CTX_set_ciphersuites(ctx, rule) != 0;
+    // Policy supplies defaults, not an application opt-in to server order.
+    return ssl_ctx_set_ciphersuites(ctx, rule, /*is_explicit=*/false);
   }
 
   const bool has_aes_hw = ctx->aes_hw_override ? ctx->aes_hw_override_value
