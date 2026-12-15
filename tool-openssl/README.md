@@ -68,6 +68,16 @@ Password-based encryption (`-k`, `-pass`, `-kfile`, `-S`, `-salt`, `-pbkdf2`, an
 
 Keys default to private-key PEM input, including for verification, which uses the public component of that key. Encryption or verification with a public-key PEM requires `-pubin -inkey <public-key>`. Signing and decryption reject `-pubin`. Private-key loading supports the existing `-passin` password sources for encrypted keys. Output write and flush failures return a nonzero exit status.
 
+### pkey
+
+`-passin` decrypts encrypted PEM private keys read from a file or stdin, both PKCS#8 (`ENCRYPTED PRIVATE KEY`, such as the PBES2/PBKDF2-HMAC-SHA256/AES-256-CBC keys from `aws acm export-certificate`) and traditional (`Proc-Type: 4,ENCRYPTED`). As in OpenSSL 1.1.1, the last `-passin` wins and `-inform DER` requires unencrypted input. The default private-key output is unencrypted PKCS#8 PEM, byte-identical to `pkcs8 -topk8 -nocrypt -passin`. With `-outform DER`, `pkey` uses the key type's DER encoding instead (for example, PKCS#1 for RSA).
+
+Like OpenSSL 1.1.1, `pkey` prompts for an encrypted key's pass phrase when `-passin` is omitted or set to `pass:`. A blank line supplies an empty password. AWS-LC treats EOF at the prompt as a failure; OpenSSL 1.1.1 can still decrypt a PKCS#8 key encrypted with an empty password.
+
+`pkey` uses the same password sources as the other AWS-LC commands. If `env:NAME` refers to a variable set to the empty string, AWS-LC reports an error; OpenSSL 1.1.1 prompts for an encrypted key. For `file:`, `stdin`, and (on POSIX) `fd:`, AWS-LC strips trailing CR and LF bytes and accepts up to 1022 password bytes. OpenSSL 1.1.1 on POSIX preserves a trailing CR and accepts 1023 password bytes from these sources.
+
+The key is read before `-out` is opened, so a wrong pass phrase does not create or truncate the output file, whereas OpenSSL 1.1.1 creates it first. `-passout` and the cipher options for writing an encrypted key are not supported; use `pkcs8 -topk8 -v2 <cipher> -passout` instead.
+
 ### rsa
 
 Like OpenSSL 1.1.1, `rsa` writes unencrypted PKCS#1 private keys in both PEM (`RSA PRIVATE KEY`) and DER, even when reading a PKCS#8 key or using `-passin`. `-pubout` and `-pubin` write SubjectPublicKeyInfo (`PUBLIC KEY` in PEM) instead. To write unencrypted PKCS#8, use `openssl pkcs8 -topk8 -nocrypt`.
