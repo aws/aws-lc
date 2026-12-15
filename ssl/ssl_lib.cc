@@ -1851,6 +1851,8 @@ int SSL_renegotiate(SSL *ssl) {
     return 0;
   }
 
+  ssl->s3->local_handshake_signature = 0;
+  ssl->s3->peer_handshake_signature = 0;
   ssl->s3->renegotiate_pending = false;
   ssl->s3->total_renegotiations++;
   return 1;
@@ -3384,6 +3386,34 @@ int SSL_get_peer_signature_type_nid(const SSL *ssl, int *psigtype_nid) {
   }
 
   *psigtype_nid = sig_type;
+  return 1;
+}
+
+static int get_handshake_signature_name(uint16_t sigalg, const char **out) {
+  const char *name =
+      SSL_get_signature_algorithm_name(sigalg, /*include_curve=*/1);
+  if (out == nullptr || name == nullptr) {
+    return 0;
+  }
+  *out = name;
+  return 1;
+}
+
+int SSL_get0_peer_signature_name(const SSL *ssl, const char **out) {
+  return get_handshake_signature_name(ssl->s3->peer_handshake_signature, out);
+}
+
+int SSL_get0_signature_name(const SSL *ssl, const char **out) {
+  return get_handshake_signature_name(ssl->s3->local_handshake_signature, out);
+}
+
+int SSL_get_signature_nid(const SSL *ssl, int *out) {
+  const uint16_t sigalg = ssl->s3->local_handshake_signature;
+  if (out == nullptr || sigalg == 0) {
+    return 0;
+  }
+  const EVP_MD *digest = SSL_get_signature_algorithm_digest(sigalg);
+  *out = digest == nullptr ? NID_undef : EVP_MD_nid(digest);
   return 1;
 }
 

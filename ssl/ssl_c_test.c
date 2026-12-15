@@ -3,6 +3,12 @@
 
 #include <openssl/ssl.h>
 
+// nginx and other OpenSSL consumers use these macros as feature tests.
+#if !defined(SSL_get0_signature_name) || \
+    !defined(SSL_get0_peer_signature_name) || !defined(SSL_get_signature_nid)
+#error "Missing OpenSSL signature feature macro"
+#endif
+
 int BORINGSSL_enum_c_type_test(void);
 
 int BORINGSSL_enum_c_type_test(void) {

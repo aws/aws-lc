@@ -2844,6 +2844,11 @@ struct SSL3_STATE {
   uint8_t server_random[SSL3_RANDOM_SIZE] = {0};
   uint8_t client_random[SSL3_RANDOM_SIZE] = {0};
 
+  // These track signatures actually queued or verified in the current
+  // handshake. They outlive |hs| but are not inherited from a resumed session.
+  uint16_t local_handshake_signature = 0;
+  uint16_t peer_handshake_signature = 0;
+
   // read_buffer holds data from the transport to be processed.
   SSLBuffer read_buffer;
   // write_buffer holds data to be written to the transport.
