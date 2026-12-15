@@ -92,9 +92,17 @@ if(ENABLE_DIST_PKG_OPENSSL_SHIM AND NOT ENABLE_DIST_PKG)
   message(FATAL_ERROR "ENABLE_DIST_PKG_OPENSSL_SHIM requires ENABLE_DIST_PKG to be enabled and will be ignored.")
 endif()
 
+# The platform check below needs MSVC, which is only defined once the C
+# compiler is known.
+enable_language(C)
+
 if(ENABLE_DIST_PKG)
-  if(NOT UNIX OR APPLE)
-    message(FATAL_ERROR "ENABLE_DIST_PKG is not supported on macOS or Windows and will be ignored.")
+  if(APPLE OR NOT (UNIX OR MSVC))
+    message(FATAL_ERROR "ENABLE_DIST_PKG is only supported on Linux and BSD, and on Windows when building with MSVC or clang-cl.")
+  elseif(WIN32 AND ENABLE_DIST_PKG_OPENSSL_SHIM)
+    # The shim is made of symlinks and pkg-config modules that assume ELF
+    # library names (libcrypto.so), none of which is usable on Windows.
+    message(FATAL_ERROR "ENABLE_DIST_PKG_OPENSSL_SHIM is not supported on Windows.")
   else()
     set(SET_LIB_SONAME 1)
     set(COHABITANT_HEADERS 1)
@@ -126,8 +134,6 @@ if(SET_LIB_SONAME)
   set(CRYPTO_LIB_NAME "${CRYPTO_LIB_NAME}-${SOFTWARE_NAME}")
   set(SSL_LIB_NAME "${SSL_LIB_NAME}-${SOFTWARE_NAME}")
 endif()
-
-enable_language(C)
 
 # ELF symbol versioning for shared libraries. Deliberately independent of the
 # rest of distribution packaging: versioned symbols can be adopted without
@@ -258,6 +264,55 @@ if(COHABITANT_BINARIES)
 else()
   set(AWSLC_BIN_PREFIX "")
 endif()
+
+function(set_library_version target)
+  if(NOT SET_LIB_SONAME)
+    return()
+  endif()
+  set_target_properties(${target} PROPERTIES
+      VERSION "${SOFTWARE_VERSION}"
+      SOVERSION "${ABI_VERSION}")
+  if(WIN32 AND BUILD_SHARED_LIBS)
+    get_target_property(output_name ${target} OUTPUT_NAME)
+    if(NOT output_name)
+      set(output_name "${target}")
+    endif()
+    set_target_properties(${target} PROPERTIES PDB_NAME "${output_name}-${ABI_VERSION}")
+    # Keep DLL names independent of the CMake version without changing the
+    # import library names. DLL_NAME_WITH_SOVERSION was added in CMake 3.27.
+    if(CMAKE_VERSION VERSION_LESS "3.27")
+      set_target_properties(${target} PROPERTIES
+          RUNTIME_OUTPUT_NAME "${output_name}-${ABI_VERSION}")
+    else()
+      set_target_properties(${target} PROPERTIES DLL_NAME_WITH_SOVERSION TRUE)
+    endif()
+  endif()
+endfunction()
+
+# Installs the PDB that the MSVC linker writes for |target| in RelWithDebInfo
+# builds. Distribution packaging installs it next to the binary it describes.
+# Otherwise only FIPS builds install PDBs, and they go in the library directory.
+# CONFIGURATIONS handles both single- and multi-config generators.
+function(install_target_pdb target)
+  if(NOT MSVC)
+    return()
+  endif()
+  # A static library is not linked, so it has no linker PDB. Its compile PDB is
+  # not installed, so static builds ship without library debug symbols.
+  get_target_property(target_type ${target} TYPE)
+  if(target_type STREQUAL "STATIC_LIBRARY")
+    return()
+  endif()
+  if(ENABLE_DIST_PKG)
+    install(FILES $<TARGET_PDB_FILE:${target}>
+            DESTINATION ${CMAKE_INSTALL_BINDIR}
+            CONFIGURATIONS RelWithDebInfo)
+  elseif(FIPS)
+    install(FILES $<TARGET_PDB_FILE:${target}>
+            DESTINATION ${CMAKE_INSTALL_LIBDIR}
+            CONFIGURATIONS RelWithDebInfo)
+  endif()
+endfunction()
 
 function(target_add_awslc_include_paths)
   set(options EXCLUDE_PREFIX_HEADERS)
@@ -984,7 +1039,9 @@ endif()
 
 # If we're using MSVC on Windows in FIPS mode with RelWithDebInfo then we want to override some of the default RelWithDebInfo flags.
 # This fixes the problem we run into with RelWithDebInfo and FIPS mode on Windows where the FIPS module wouldn't span the expected symbol.
-if(MSVC AND CMAKE_BUILD_TYPE_LOWER MATCHES "relwithdebinfo" AND FIPS)
+# Distribution packaging also ships RelWithDebInfo binaries with their PDBs, so they get the same optimized link.
+# These variables only affect RelWithDebInfo, so this also covers multi-config generators.
+if(MSVC AND (FIPS OR ENABLE_DIST_PKG))
   # /Zi requires the /debug flag for executables/libraries that we want .pdb files for.
   # We want to replace the default /debug flag with /DEBUG:FULL, to explicitly make sure that the .pdb files can be used on machines other than one on which it's built.
   string(REPLACE "/debug" "/DEBUG:FULL" CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO}")
