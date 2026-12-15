@@ -2444,6 +2444,55 @@ TEST(X509Test, CRLDistributionPointScope) {
               Verify(leaf.get(), {root.get()}, {root.get()},
                      {crl_a.get(), crl_b.get()}, X509_V_FLAG_CRL_CHECK));
   }
+
+  // Scenario 3: Leaf with two clean DPs, kCRLURI and kOtherURI. Check one CRL
+  // with an IDP that matches only the first DP. Then check a second CRL with an
+  // IDP that matches only the second DP. Each CRL must be in scope.
+  {
+    bssl::UniquePtr<CRL_DIST_POINTS> crldp(sk_DIST_POINT_new_null());
+    ASSERT_TRUE(crldp);
+    for (const char *uri : {kCRLURI, kOtherURI}) {
+      bssl::UniquePtr<DIST_POINT> dp(DIST_POINT_new());
+      ASSERT_TRUE(dp);
+      dp->distpoint = MakeDistPointName(uri);
+      ASSERT_TRUE(dp->distpoint);
+      ASSERT_TRUE(bssl::PushToStack(crldp.get(), std::move(dp)));
+    }
+
+    bssl::UniquePtr<X509> leaf =
+        MakeCRLDPLeaf(root.get(), key.get(), kLeafSerial, crldp.get());
+    ASSERT_TRUE(leaf);
+    for (const char *uri : {kCRLURI, kOtherURI}) {
+      SCOPED_TRACE(uri);
+      bssl::UniquePtr<X509_CRL> crl =
+          MakeTestCRL(root.get(), key.get(), uri, {kLeafSerial});
+      ASSERT_TRUE(crl);
+      EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
+                Verify(leaf.get(), {root.get()}, {root.get()}, {crl.get()},
+                       X509_V_FLAG_CRL_CHECK));
+    }
+  }
+
+  // Scenario 4: Leaf with an empty DP. The DP has no distributionPoint and no
+  // cRLIssuer. RFC 5280 section 4.2.1.13 forbids this. We accept it as legacy
+  // behavior. The empty DP matches a CRL with any IDP.
+  {
+    bssl::UniquePtr<CRL_DIST_POINTS> crldp(sk_DIST_POINT_new_null());
+    ASSERT_TRUE(crldp);
+    bssl::UniquePtr<DIST_POINT> dp(DIST_POINT_new());
+    ASSERT_TRUE(dp);
+    ASSERT_TRUE(bssl::PushToStack(crldp.get(), std::move(dp)));
+
+    bssl::UniquePtr<X509> leaf =
+        MakeCRLDPLeaf(root.get(), key.get(), kLeafSerial, crldp.get());
+    ASSERT_TRUE(leaf);
+    bssl::UniquePtr<X509_CRL> crl =
+        MakeTestCRL(root.get(), key.get(), kOtherURI, {kLeafSerial});
+    ASSERT_TRUE(crl);
+    EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
+              Verify(leaf.get(), {root.get()}, {root.get()}, {crl.get()},
+                     X509_V_FLAG_CRL_CHECK));
+  }
 }
 
 // Matching large name lists in a CRLDP and an IDP must not be quadratic.
@@ -7803,10 +7852,69 @@ TEST(X509Test, GeneralName)  {
       } else {
         EXPECT_NE(GENERAL_NAME_cmp(a.get(), b.get()), 0);
       }
-      EXPECT_EQ(GENERAL_NAME_cmp(a.get(), b.get()) < 0,
-                GENERAL_NAME_cmp(b.get(), a.get()) > 0);
     }
   }
+
+  auto fill_names = [&](std::vector<bssl::UniquePtr<GENERAL_NAME>> &names) {
+    for (const auto &der : kNames) {
+      const uint8_t *ptr = der.data();
+      names.emplace_back(d2i_GENERAL_NAME(nullptr, &ptr, der.size()));
+      ASSERT_TRUE(names.back());
+    }
+  };
+  std::vector<bssl::UniquePtr<GENERAL_NAME>> a, b;
+  ASSERT_NO_FATAL_FAILURE(fill_names(a));
+  ASSERT_NO_FATAL_FAILURE(fill_names(b));
+  ExpectTotalOrder(a, b,
+                   [](const bssl::UniquePtr<GENERAL_NAME> &x,
+                      const bssl::UniquePtr<GENERAL_NAME> &y) {
+                     return GENERAL_NAME_cmp(x.get(), y.get());
+                   });
+}
+
+TEST(X509Test, AlgorCmpTotalOrder) {
+  const std::vector<uint8_t> kAlgors[] = {
+      // SEQUENCE { sha256WithRSAEncryption }
+      {0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+       0x0b},
+      // SEQUENCE { sha256WithRSAEncryption, NULL }
+      {0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+       0x0b, 0x05, 0x00},
+      // SEQUENCE { sha256WithRSAEncryption, OCTET STRING {} }
+      {0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+       0x0b, 0x04, 0x00},
+      // SEQUENCE { sha384WithRSAEncryption, NULL }
+      {0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+       0x0c, 0x05, 0x00},
+      // SEQUENCE { id-ecPublicKey, prime256v1 }
+      {0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+       0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07},
+      // SEQUENCE { id-ecPublicKey, secp384r1 }
+      {0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+       0x05, 0x2b, 0x81, 0x04, 0x00, 0x22},
+      // SEQUENCE { ecdsa-with-SHA256 }
+      {0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02},
+  };
+
+  auto parse_all = [&](std::vector<bssl::UniquePtr<X509_ALGOR>> &out) {
+    for (const auto &der : kAlgors) {
+      SCOPED_TRACE(Bytes(der));
+      const uint8_t *ptr = der.data();
+      bssl::UniquePtr<X509_ALGOR> algor(
+          d2i_X509_ALGOR(nullptr, &ptr, der.size()));
+      ASSERT_TRUE(algor);
+      ASSERT_EQ(ptr, der.data() + der.size());
+      out.push_back(std::move(algor));
+    }
+  };
+  std::vector<bssl::UniquePtr<X509_ALGOR>> a, b;
+  ASSERT_NO_FATAL_FAILURE(parse_all(a));
+  ASSERT_NO_FATAL_FAILURE(parse_all(b));
+  ExpectTotalOrder(a, b,
+                   [](const bssl::UniquePtr<X509_ALGOR> &x,
+                      const bssl::UniquePtr<X509_ALGOR> &y) {
+                     return X509_ALGOR_cmp(x.get(), y.get());
+                   });
 }
 
 // Test that extracting fields of an |X509_ALGOR| works correctly.

@@ -2661,26 +2661,63 @@ TEST(ASN1Test, ASN1Dup) {
 }
 
 TEST(ASN1Test, TypeCmpNull) {
-  bssl::UniquePtr<ASN1_TYPE> null_type(ASN1_TYPE_new());
-  ASSERT_TRUE(null_type);
-  ASN1_TYPE_set(null_type.get(), V_ASN1_NULL, nullptr);
+  bssl::UniquePtr<ASN1_TYPE> null_value(ASN1_TYPE_new());
+  ASSERT_TRUE(null_value);
+  ASN1_TYPE_set(null_value.get(), V_ASN1_NULL, nullptr);
 
   EXPECT_EQ(ASN1_TYPE_cmp(nullptr, nullptr), 0);
-  EXPECT_LT(ASN1_TYPE_cmp(nullptr, null_type.get()), 0);
-  EXPECT_GT(ASN1_TYPE_cmp(null_type.get(), nullptr), 0);
+  EXPECT_LT(ASN1_TYPE_cmp(nullptr, null_value.get()), 0);
+  EXPECT_GT(ASN1_TYPE_cmp(null_value.get(), nullptr), 0);
+  EXPECT_EQ(ASN1_TYPE_cmp(null_value.get(), null_value.get()), 0);
+}
 
-  bssl::UniquePtr<X509_ALGOR> absent(X509_ALGOR_new());
-  bssl::UniquePtr<X509_ALGOR> present(X509_ALGOR_new());
-  ASSERT_TRUE(absent);
-  ASSERT_TRUE(present);
-  ASSERT_TRUE(X509_ALGOR_set0(absent.get(), OBJ_nid2obj(NID_sha256),
-                              V_ASN1_UNDEF, nullptr));
-  ASSERT_TRUE(X509_ALGOR_set0(present.get(), OBJ_nid2obj(NID_sha256),
-                              V_ASN1_NULL, nullptr));
+TEST(ASN1Test, TypeCmpTotalOrder) {
+  const std::vector<uint8_t> kValues[] = {
+      {0x05, 0x00},                    // NULL
+      {0x01, 0x01, 0x00},              // BOOLEAN { FALSE }
+      {0x01, 0x01, 0xff},              // BOOLEAN { TRUE }
+      {0x02, 0x01, 0x01},              // INTEGER { 1 }
+      {0x02, 0x01, 0xff},              // INTEGER { -1 }
+      {0x0a, 0x01, 0x01},              // ENUMERATED { 1 }
+      {0x03, 0x01, 0x00},              // BIT STRING {}
+      {0x03, 0x02, 0x01, 0x80},        // BIT STRING { `1000000` } (7 bits)
+      {0x03, 0x02, 0x07, 0x80},        // BIT STRING { `1` } (1 bit)
+      {0x04, 0x01, 0x61},              // OCTET STRING { "a" }
+      {0x04, 0x01, 0x62},              // OCTET STRING { "b" }
+      {0x06, 0x03, 0x2b, 0x06, 0x01},  // OBJECT_IDENTIFIER { 1.3.6.1 }
+      {0x06, 0x03, 0x2b, 0x06, 0x02},  // OBJECT_IDENTIFIER { 1.3.6.2 }
+      {0x0c, 0x00},                    // UTF8String { "" }
+      {0x0c, 0x01, 0x61},              // UTF8String { "a" }
+      {0x0c, 0x02, 0x61, 0x61},        // UTF8String { "aa" }
+      {0x13, 0x01, 0x61},              // PrintableString { "a" }
+      {0x16, 0x01, 0x61},              // IA5String { "a" }
+      {0x1e, 0x02, 0x00, 0x61},        // BMPString { "a" }
+      {0x30, 0x00},                    // SEQUENCE {}
+      {0x30, 0x02, 0x05, 0x00},        // SEQUENCE { NULL }
+      {0x31, 0x00},                    // SET {}
+      {0x60, 0x00},                    // [APPLICATION 0] {}
+      {0x80, 0x01, 0x61},              // [0 PRIMITIVE] { "a" }
+  };
 
-  EXPECT_EQ(X509_ALGOR_cmp(absent.get(), absent.get()), 0);
-  EXPECT_LT(X509_ALGOR_cmp(absent.get(), present.get()), 0);
-  EXPECT_GT(X509_ALGOR_cmp(present.get(), absent.get()), 0);
+  auto parse_all = [&](std::vector<bssl::UniquePtr<ASN1_TYPE>> *out) {
+    for (const auto &der : kValues) {
+      SCOPED_TRACE(Bytes(der));
+      const uint8_t *ptr = der.data();
+      bssl::UniquePtr<ASN1_TYPE> value(
+          d2i_ASN1_TYPE(nullptr, &ptr, der.size()));
+      ASSERT_TRUE(value);
+      ASSERT_EQ(ptr, der.data() + der.size());
+      out->push_back(std::move(value));
+    }
+  };
+  std::vector<bssl::UniquePtr<ASN1_TYPE>> a, b;
+  ASSERT_NO_FATAL_FAILURE(parse_all(&a));
+  ASSERT_NO_FATAL_FAILURE(parse_all(&b));
+  ExpectTotalOrder(a, b,
+                   [](const bssl::UniquePtr<ASN1_TYPE> &x,
+                      const bssl::UniquePtr<ASN1_TYPE> &y) {
+                     return ASN1_TYPE_cmp(x.get(), y.get());
+                   });
 }
 
 static std::tuple<int, int, int, int, int, int> TimeToTuple(const tm &t) {
