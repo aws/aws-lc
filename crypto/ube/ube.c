@@ -9,6 +9,15 @@
 #include "internal.h"
 #include "../internal.h"
 
+// The lock-free read path needs 64-bit atomics that are lock free.
+// |OPENSSL_C11_ATOMIC| only checks |long|, which is narrower on some targets.
+#if defined(OPENSSL_C11_ATOMIC)
+#include <stdatomic.h>
+#if ATOMIC_LLONG_LOCK_FREE == 2
+#define AWSLC_UBE_C11_ATOMIC
+#endif
+#endif
+
 // What is a uniqueness-breaking event (UBE)?
 // AWS-LC manages state that must be unique on each usage. For example, the
 // CTR-DRBG state must be unique on each usage, otherwise the generation
@@ -94,12 +103,45 @@ static int get_fork_generation_number(uint64_t *gn) {
 // thread only have visibility on their own per-thread generation number, we
 // could trigger a new randomization of the unique state per-thread. While a
 // single randomization of the global unique state should be sufficient.
+//
+// With C11 atomics, readers access the state without |ube_lock| and validate
+// their snapshot with |seq|, which is odd while |ube_update_state| writes.
+// Writers still serialize on the |ube_lock| write lock.
+#if defined(AWSLC_UBE_C11_ATOMIC)
+#define UBE_ATOMIC _Atomic
+#define UBE_LOAD(field) \
+  atomic_load_explicit(&ube_global_state.field, memory_order_relaxed)
+#define UBE_STORE(field, value) \
+  atomic_store_explicit(&ube_global_state.field, (value), memory_order_relaxed)
+#define UBE_INCREMENT(field) \
+  atomic_fetch_add_explicit(&ube_global_state.field, 1, memory_order_relaxed)
+// |seq| becomes odd. The fence orders that before the field stores.
+#define UBE_WRITE_BEGIN()                                                  \
+  do {                                                                     \
+    atomic_fetch_add_explicit(&ube_global_state.seq, 1,                    \
+                              memory_order_relaxed);                       \
+    atomic_thread_fence(memory_order_release);                             \
+  } while (0)
+// |seq| becomes even and publishes the field stores to readers.
+#define UBE_WRITE_END() \
+  atomic_fetch_add_explicit(&ube_global_state.seq, 1, memory_order_release)
+#else
+#define UBE_ATOMIC
+#define UBE_LOAD(field) (ube_global_state.field)
+#define UBE_STORE(field, value) (ube_global_state.field = (value))
+#define UBE_INCREMENT(field) (ube_global_state.field++)
+#define UBE_WRITE_BEGIN()
+#define UBE_WRITE_END()
+#endif
 struct ube_state {
-  uint64_t generation_number;
-  uint64_t cached_fork_gn;
-  uint32_t cached_vm_ube_gn;
+  UBE_ATOMIC uint64_t generation_number;
+  UBE_ATOMIC uint64_t cached_fork_gn;
+  UBE_ATOMIC uint32_t cached_vm_ube_gn;
+#if defined(AWSLC_UBE_C11_ATOMIC)
+  _Atomic uint64_t seq;
+#endif
 };
-static struct ube_state ube_global_state = { 0, 0, 0 };
+static struct ube_state ube_global_state = { 0 };
 
 // Convenience object that makes it easier to extend the number of detection
 // methods without having to modify function signatures.
@@ -127,10 +169,12 @@ static void ube_failed(void) {
 static void ube_state_initialize(void) {
 
   ube_global_state.generation_number = 0;
-  int ret_fork_gn = get_fork_generation_number(
-                      &(ube_global_state.cached_fork_gn));
-  int ret_vm_ube_gn = get_vm_ube_generation_number(
-                          &(ube_global_state.cached_vm_ube_gn));
+  uint64_t fork_gn = 0;
+  uint32_t vm_ube_gn = 0;
+  int ret_fork_gn = get_fork_generation_number(&fork_gn);
+  int ret_vm_ube_gn = get_vm_ube_generation_number(&vm_ube_gn);
+  UBE_STORE(cached_fork_gn, fork_gn);
+  UBE_STORE(cached_vm_ube_gn, vm_ube_gn);
 
   if (ret_fork_gn == 0 || ret_vm_ube_gn == 0) {
     ube_failed();
@@ -139,16 +183,19 @@ static void ube_state_initialize(void) {
 
 // ube_update_state updates the global state |ube_global_state| with the
 // generation numbers loaded into |current_detection_gn| and increments the UBE
-// generation number.
+// generation number. The caller must hold the |ube_lock| write lock.
 static void ube_update_state(struct detection_gn *current_detection_gn) {
+  UBE_WRITE_BEGIN();
 
-  ube_global_state.generation_number += 1;
+  UBE_INCREMENT(generation_number);
 
   // Make sure we cache all new generation numbers. Otherwise, we might detect
   // a fork UBE but, in fact, both a fork and vm_ube UBE occurred. Then next
   // time we enter, a redundant reseed will be emitted.
-  ube_global_state.cached_fork_gn = current_detection_gn->current_fork_gn;
-  ube_global_state.cached_vm_ube_gn = current_detection_gn->current_vm_ube_gn;
+  UBE_STORE(cached_fork_gn, current_detection_gn->current_fork_gn);
+  UBE_STORE(cached_vm_ube_gn, current_detection_gn->current_vm_ube_gn);
+
+  UBE_WRITE_END();
 }
 
 // ube_get_detection_generation_numbers loads the current detection generation
@@ -187,8 +234,8 @@ static int ube_get_detection_generation_numbers(
 // review P269907867 carefully.
 static int ube_is_detected(struct detection_gn *current_detection_gn) {
 
-  if (ube_global_state.cached_fork_gn != current_detection_gn->current_fork_gn ||
-      ube_global_state.cached_vm_ube_gn != current_detection_gn->current_vm_ube_gn) {
+  if (UBE_LOAD(cached_fork_gn) != current_detection_gn->current_fork_gn ||
+      UBE_LOAD(cached_vm_ube_gn) != current_detection_gn->current_vm_ube_gn) {
     return 1;
   }
   return 0;
@@ -227,6 +274,21 @@ int CRYPTO_get_ube_generation_number(uint64_t *current_generation_number) {
     ube_failed();
     return 0;
   }
+#if defined(AWSLC_UBE_C11_ATOMIC)
+  // The snapshot is valid if |seq| is even and unchanged after the loads. If it
+  // is not, take the write lock below as if an UBE had been detected.
+  uint64_t seq =
+      atomic_load_explicit(&ube_global_state.seq, memory_order_acquire);
+  if ((seq & 1) == 0 && ube_is_detected(&current_detection_gn) == 0) {
+    uint64_t generation_number = UBE_LOAD(generation_number);
+    atomic_thread_fence(memory_order_acquire);
+    if (UBE_LOAD(seq) == seq) {
+      // No UBE detected, so just grab UBE generation number from the state.
+      *current_generation_number = generation_number;
+      return 1;
+    }
+  }
+#else
   CRYPTO_STATIC_MUTEX_lock_read(&ube_lock);
   if (ube_is_detected(&current_detection_gn) == 0) {
     // No UBE detected, so just grab UBE generation number from the state.
@@ -235,6 +297,7 @@ int CRYPTO_get_ube_generation_number(uint64_t *current_generation_number) {
     return 1;
   }
   CRYPTO_STATIC_MUTEX_unlock_read(&ube_lock);
+#endif
 
   // Reaching this point means that an UBE has been detected. We must now
   // synchronize an update to the UBE generation number. To avoid redundant
