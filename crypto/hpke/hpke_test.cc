@@ -542,6 +542,12 @@ TEST(HPKETest, SenderInvalidOpen) {
                                  kMockCiphertextLen, nullptr, 0));
 }
 
+static void ExpectEmptyCtx(const EVP_HPKE_CTX *ctx) {
+  EXPECT_EQ(EVP_HPKE_CTX_kem(ctx), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_kdf(ctx), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_aead(ctx), nullptr);
+}
+
 TEST(HPKETest, SetupSenderBufferTooSmall) {
   uint8_t secret_key_r[X25519_PRIVATE_KEY_LEN];
   uint8_t public_key_r[X25519_PUBLIC_VALUE_LEN];
@@ -557,6 +563,7 @@ TEST(HPKETest, SetupSenderBufferTooSmall) {
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_INVALID_BUFFER_SIZE));
   ERR_clear_error();
+  ExpectEmptyCtx(sender_ctx.get());
 }
 
 TEST(HPKETest, SetupSenderBufferTooLarge) {
@@ -589,6 +596,9 @@ TEST(HPKETest, SetupRecipientWrongLengthEnc) {
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_INVALID_PEER_KEY));
   ERR_clear_error();
+  EXPECT_EQ(EVP_HPKE_CTX_kem(recipient_ctx.get()), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_kdf(recipient_ctx.get()), nullptr);
+  EXPECT_EQ(EVP_HPKE_CTX_aead(recipient_ctx.get()), nullptr);
 }
 
 TEST(HPKETest, SetupSenderWrongLengthPeerPublicValue) {
