@@ -18,7 +18,9 @@
 #include <openssl/ec_key.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#if !defined(BORINGSSL_BENCHMARK)
 #include <openssl/hrss.h>
+#endif
 #include <openssl/mem.h>
 #include <openssl/nid.h>
 #include <openssl/rand.h>
