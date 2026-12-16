@@ -359,10 +359,12 @@ TEST(SHATest, SEHHandlerRestoresCallerState) {
 }
 #endif  // SUPPORTS_ABI_TEST && X86_64 && WINDOWS && _MSC_VER
 
-#if defined(SHA512_ASM_SSE2) || defined(SHA512_ASM_SSSE3)
 // On 32-bit x86 SHA-512 has three implementations, and dispatch reaches only
 // one of them on any given machine. Compare them against each other directly.
-// See sha/asm/sha512-586.pl.
+// See sha/asm/sha512-586.pl. The variants are internal symbols, so a shared
+// libcrypto does not export them.
+#if (defined(SHA512_ASM_SSE2) || defined(SHA512_ASM_SSSE3)) && \
+    !defined(BORINGSSL_SHARED_LIBRARY)
 TEST(SHATest, SHA512X86Variants) {
   uint8_t buf[SHA512_CBLOCK * 3];
   for (size_t i = 0; i < sizeof(buf); i++) {
@@ -395,4 +397,4 @@ TEST(SHATest, SHA512X86Variants) {
 #endif
   }
 }
-#endif  // SHA512_ASM_SSE2 || SHA512_ASM_SSSE3
+#endif  // (SHA512_ASM_SSE2 || SHA512_ASM_SSSE3) && !BORINGSSL_SHARED_LIBRARY

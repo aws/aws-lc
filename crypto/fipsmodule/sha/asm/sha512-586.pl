@@ -455,6 +455,9 @@ sub sha512_load_state_mmx {
 	&emms	();
 &function_end_A();
 
+# The table is a file-scope label inside the first variant emitted, so that the
+# other two reach it by a backwards PIC-relative displacement. Moving it means
+# moving it to the top of whichever variant comes first.
 &set_label("K512",64);	# Yes! I keep it in the code segment!
 	&data_word(0xd728ae22,0x428a2f98);	# u64
 	&data_word(0x23ef65cd,0x71374491);	# u64

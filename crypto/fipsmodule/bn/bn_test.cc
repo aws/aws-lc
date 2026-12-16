@@ -2955,7 +2955,9 @@ TEST_F(BNTest, BNMulMontABI) {
 }
 #endif   // OPENSSL_BN_ASM_MONT && SUPPORTS_ABI_TEST
 
-#if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86)
+// The variants are internal symbols, so a shared libcrypto does not export them.
+#if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86) && \
+    !defined(BORINGSSL_SHARED_LIBRARY)
 TEST_F(BNTest, X86SSE2Variants) {
   if (!CRYPTO_is_SSE2_capable()) {
     GTEST_SKIP() << "SSE2 not available";
@@ -3036,7 +3038,7 @@ TEST_F(BNTest, X86SSE2Variants) {
     EXPECT_EQ(all(nohw.data(), words), all(sse2.data(), words));
   }
 }
-#endif  // !OPENSSL_NO_ASM && OPENSSL_X86
+#endif  // !OPENSSL_NO_ASM && OPENSSL_X86 && !BORINGSSL_SHARED_LIBRARY
 
 #if defined(OPENSSL_BN_ASM_MONT5) && defined(SUPPORTS_ABI_TEST)
 TEST_F(BNTest, BNMulMont5ABI) {
