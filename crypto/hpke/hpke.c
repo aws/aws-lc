@@ -1045,6 +1045,7 @@ void EVP_HPKE_CTX_zero(EVP_HPKE_CTX *ctx) {
 
 void EVP_HPKE_CTX_cleanup(EVP_HPKE_CTX *ctx) {
   EVP_AEAD_CTX_cleanup(&ctx->aead_ctx);
+  EVP_HPKE_CTX_zero(ctx);
 }
 
 EVP_HPKE_CTX *EVP_HPKE_CTX_new(void) {
