@@ -451,8 +451,9 @@ func instructionArgs(node *node32) (argNodes []*node32) {
 
 // Aarch64 support
 
-// gotHelperName returns the name of a synthesised function that returns an
-// address from the GOT.
+// gotHelperName returns the name of a synthesised function that returns the
+// address of |symbol|. The address is loaded from the GOT, except for the
+// module boundary markers, whose helpers compute it directly.
 func gotHelperName(symbol string) string {
 	return ".Lboringssl_loadgot_" + symbol
 }
@@ -643,8 +644,8 @@ func (d *delocation) processAarch64Instruction(statement, instruction *node32) (
 				changed = didChange
 
 				if isFipsScopeMarkers(symbol) {
-					// fips scope markers are known. But they challenge the adr
-					// reach, so go through GOT via an adrp outside the scope.
+					// fips scope markers are known. But they challenge the
+					// branch reach, so go through a redirector outside the scope.
 					redirector := redirectorName(symbol)
 					d.redirectors[symbol] = redirector
 					symbol = redirector
@@ -2317,11 +2318,14 @@ func transform(w stringWriter, includes []string, inputs []inputFile, startEndDe
 		w.WriteString(fmt.Sprintf(".loc %d 1 0\n", maxObservedFileNumber+1))
 	}
 
+	// The module boundary markers (BORINGSSL_bcm_text_hash, _start and _end)
+	// must remain local symbols. Nothing outside this file refers to them, and
+	// a global marker would clash with the markers of any other copy of the
+	// library linked into the same binary. Symbol prefixing cannot rename them
+	// because inject_hash looks them up by these names.
 	if d.processor == aarch64 {
-		// Grab the address of BORINGSSL_bcm_text_hash via a relocation
-		// from a redirector function. For this to work, need to add the markers
-		// to the symbol table.
-		w.WriteString(".global BORINGSSL_bcm_text_hash\n")
+		// On aarch64 the module obtains the marker addresses from helper
+		// functions emitted after BORINGSSL_bcm_text_end.
 		w.WriteString(".type BORINGSSL_bcm_text_hash, @function\n")
 	} else {
 		w.WriteString(".type BORINGSSL_bcm_text_hash, @object\n")
@@ -2333,10 +2337,6 @@ func transform(w stringWriter, includes []string, inputs []inputFile, startEndDe
 	}
 
 	if d.processor == aarch64 {
-		// Grab the address of BORINGSSL_bcm_text_[start,end] via a relocation
-		// from a redirector function. For this to work, need to add the markers
-		// to the symbol table.
-		w.WriteString(fmt.Sprintf(".global BORINGSSL_bcm_text_start\n"))
 		w.WriteString(fmt.Sprintf(".type BORINGSSL_bcm_text_start, @function\n"))
 	}
 	w.WriteString("BORINGSSL_bcm_text_start:\n")
@@ -2351,7 +2351,6 @@ func transform(w stringWriter, includes []string, inputs []inputFile, startEndDe
 	if startEndDebugDirectives {
 		w.WriteString(fmt.Sprintf(".loc %d 2 0\n", maxObservedFileNumber+1))
 		if d.processor == aarch64 {
-			w.WriteString(fmt.Sprintf(".global BORINGSSL_bcm_text_end\n"))
 			w.WriteString(fmt.Sprintf(".type BORINGSSL_bcm_text_end, @function\n"))
 		}
 	}
@@ -2453,8 +2452,19 @@ func transform(w stringWriter, includes []string, inputs []inputFile, startEndDe
 		externalNames := sortedSet(d.gotExternalsNeeded)
 		for _, symbol := range externalNames {
 			writeAarch64Function(w, gotHelperName(symbol), func(w stringWriter) {
-				w.WriteString("\tadrp x0, :got:" + symbol + "\n")
-				w.WriteString("\tldr x0, [x0, :got_lo12:" + symbol + "]\n")
+				if isFipsScopeMarkers(symbol) {
+					// The module boundary markers are local symbols in this
+					// file, so compute their addresses directly instead of
+					// loading them from the GOT. A GOT relocation must not be
+					// used: assemblers may rewrite one against a local symbol
+					// as section plus offset, which linkers resolve to the
+					// wrong address.
+					w.WriteString("\tadrp x0, " + symbol + "\n")
+					w.WriteString("\tadd x0, x0, :lo12:" + symbol + "\n")
+				} else {
+					w.WriteString("\tadrp x0, :got:" + symbol + "\n")
+					w.WriteString("\tldr x0, [x0, :got_lo12:" + symbol + "]\n")
+				}
 				w.WriteString("\tret\n")
 			})
 		}
@@ -2835,7 +2845,7 @@ func isSynthesized(symbol string, processor processorType) bool {
 		symbol == "OPENSSL_ia32cap_get"
 
 	// While BORINGSSL_bcm_text_[start,end] are known symbols, on aarch64 we go
-	// through the GOT because adr doesn't have adequate reach.
+	// through a helper function because adr doesn't have adequate reach.
 	if processor != aarch64 {
 		SymbolisSynthesized = SymbolisSynthesized || strings.HasPrefix(symbol, "BORINGSSL_bcm_text_")
 	}
