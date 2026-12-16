@@ -90,6 +90,52 @@ TEST(ObjTest, CTPrecertSCTs) {
   EXPECT_STREQ(kLongName, buf);
 }
 
+// NID_organizationIdentifier (X.520 id-at-organizationIdentifier, OID
+// 2.5.4.97) is registered so that distinguished names render the attribute by
+// name, matching OpenSSL, instead of falling back to the numeric OID.
+// See https://github.com/aws/aws-lc/issues/3949.
+TEST(ObjTest, OrganizationIdentifier) {
+  static const int kNID = NID_organizationIdentifier;
+  static const char kName[] = "organizationIdentifier";
+  static const char kText[] = "2.5.4.97";
+  static const uint8_t kDER[] = {0x55, 0x04, 0x61};
+
+  CBS cbs;
+  CBS_init(&cbs, kDER, sizeof(kDER));
+  EXPECT_EQ(kNID, OBJ_cbs2nid(&cbs));
+  EXPECT_EQ(kNID, OBJ_sn2nid(kName));
+  EXPECT_EQ(kNID, OBJ_ln2nid(kName));
+  EXPECT_EQ(kNID, OBJ_txt2nid(kName));
+  EXPECT_EQ(kNID, OBJ_txt2nid(kText));
+
+  // The attribute has no separate abbreviation, so both the short and long
+  // names resolve to "organizationIdentifier", as in OpenSSL.
+  EXPECT_STREQ(kName, OBJ_nid2sn(kNID));
+  EXPECT_STREQ(kName, OBJ_nid2ln(kNID));
+
+  bssl::UniquePtr<ASN1_OBJECT> obj(OBJ_txt2obj(kText, /*dont_search_names=*/1));
+  ASSERT_TRUE(obj);
+  EXPECT_EQ(kNID, OBJ_obj2nid(obj.get()));
+
+  // OBJ_obj2txt returns the name unless the numeric form is requested.
+  char buf[32];
+  EXPECT_GT(OBJ_obj2txt(buf, sizeof(buf), obj.get(), /*always_return_oid=*/0),
+            0);
+  EXPECT_STREQ(kName, buf);
+  EXPECT_GT(OBJ_obj2txt(buf, sizeof(buf), obj.get(), /*always_return_oid=*/1),
+            0);
+  EXPECT_STREQ(kText, buf);
+
+  // An unrelated, unregistered OID still formats numerically.
+  bssl::UniquePtr<ASN1_OBJECT> unknown(
+      OBJ_txt2obj("2.5.4.98", /*dont_search_names=*/1));
+  ASSERT_TRUE(unknown);
+  EXPECT_EQ(NID_undef, OBJ_obj2nid(unknown.get()));
+  EXPECT_GT(
+      OBJ_obj2txt(buf, sizeof(buf), unknown.get(), /*always_return_oid=*/0), 0);
+  EXPECT_STREQ("2.5.4.98", buf);
+}
+
 // ML-DSA uses the compact "MLDSAxx" short name but the OpenSSL 3.5 long name
 // "ML-DSA-xx" (see crypto/obj/objects.txt). Both spellings must resolve, so
 // that callers written against OpenSSL 3.5 interoperate while existing callers
