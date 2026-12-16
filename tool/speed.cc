@@ -2697,6 +2697,55 @@ static bool SpeedRefcount(const std::string &selected) {
 
   return true;
 }
+
+// Each thread's first |RAND_bytes| call sets up its thread-local DRBG, so
+// enough calls are made per thread to make that cost small.
+static bool SpeedRandomThreads(size_t num_threads) {
+  const size_t kIterationsPerThread = 10000;
+  const size_t kChunkLen = 32;
+  auto thread_func = [&]() -> bool {
+    uint8_t buf[kChunkLen];
+    for (size_t i = 0; i < kIterationsPerThread; ++i) {
+      RAND_bytes(buf, sizeof(buf));
+    }
+    return true;
+  };
+
+  TimeResults results;
+  if (!TimeFunction(&results, [&num_threads, &thread_func]() -> bool {
+        std::vector<std::thread> threads;
+        for (size_t i = 0; i < num_threads; i++) {
+          threads.emplace_back(thread_func);
+        }
+        for (auto &t : threads) {
+          t.join();
+        }
+        return true;
+      })) {
+    return false;
+  }
+  // Report |RAND_bytes| calls summed over all threads.
+  results.num_calls *= num_threads * kIterationsPerThread;
+
+  std::stringstream ss;
+  ss << "RAND_bytes with " << num_threads << " threads";
+  results.PrintWithBytes(ss.str(), kChunkLen);
+  return true;
+}
+
+static bool SpeedRandomMultithreaded(const std::string &selected) {
+  if (!selected.empty() && selected.find("RAND_bytes") == std::string::npos) {
+    return true;
+  }
+
+  for (size_t num_threads : g_threads) {
+    if (!SpeedRandomThreads(num_threads)) {
+      return false;
+    }
+  }
+
+  return true;
+}
 #endif
 
 static const argument_t kArguments[] = {
@@ -3064,6 +3113,7 @@ bool Speed(const std::vector<std::string> &args) {
        !SpeedECKeyGenerateKey(true, selected) ||
 #if defined(OPENSSL_IS_AWSLC)
        !SpeedRefcount(selected) ||
+       !SpeedRandomMultithreaded(selected) ||
 #endif
 #if defined(INTERNAL_TOOL)
        !SpeedRandom(CRYPTO_sysrand, "CRYPTO_sysrand", selected) ||
