@@ -371,7 +371,8 @@ TEST_F(RsaKeymgmtTest, ImportsEverySupportedShape) {
          OSSL_PKEY_PARAM_RSA_FACTOR2, OSSL_PKEY_PARAM_RSA_EXPONENT1,
          OSSL_PKEY_PARAM_RSA_EXPONENT2, OSSL_PKEY_PARAM_RSA_COEFFICIENT1});
     ASSERT_TRUE(params);
-    PkeyPtr ours = FromData(kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
+    PkeyPtr ours =
+        FromData("RSA", kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
     ASSERT_TRUE(ours);
     EXPECT_EQ(1, EVP_PKEY_eq(ours.get(), decoded.get()));
   }
