@@ -8,6 +8,7 @@
 
 #include <openssl/core.h>
 
+#include "boundary/utils.h"
 #include "frontend/provider.h"
 
 #if defined(__cplusplus)
@@ -27,6 +28,33 @@ int awslc_prov_param_set_utf8_string(const AWSLC_PROV_CTX *ctx,
 int awslc_prov_param_set_utf8_ptr(const AWSLC_PROV_CTX *ctx,
                                   OSSL_PARAM params[], const char *key,
                                   const char *value);
+
+// Read the integer param |key| from |params| into |out|. An absent key
+// succeeds with |out->data| NULL.
+int awslc_prov_param_get_bn(const AWSLC_PROV_CTX *provctx,
+                            const OSSL_PARAM params[], const char *key,
+                            AWSLC_PROV_BN_BYTES *out);
+
+// Answer a request for |key| in |params| with |bn| under OSSL_PARAM_set_BN's
+// contract, including a NULL |data| size probe. Succeeds when |key| is not
+// requested; fails when it is and |bn| is NULL. A buffer short of the value
+// raises AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL and reports the size to retry
+// with.
+int awslc_prov_param_set_bn(const AWSLC_PROV_CTX *provctx,
+                            OSSL_PARAM params[], const char *key,
+                            const void *bn);
+
+typedef struct {
+  const char *key;
+  const void *bn;
+} AWSLC_PROV_PARAM_BN;
+
+// Encode |bn| as |*param| over a new buffer of exactly its length, for an
+// export callback. The caller passes the param on, then wipes the buffer with
+// awslc_prov_clear_free(*buffer, *size).
+int awslc_prov_param_encode_bn(const AWSLC_PROV_CTX *ctx,
+                               const AWSLC_PROV_PARAM_BN *bn, OSSL_PARAM *param,
+                               unsigned char **buffer, size_t *size);
 
 #if defined(__cplusplus)
 }  // extern "C"
