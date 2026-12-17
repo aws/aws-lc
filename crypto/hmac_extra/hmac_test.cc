@@ -322,6 +322,47 @@ TEST(HMACTest, DigestSignWithExternalPkeyCtx) {
   EXPECT_EQ(Bytes(expected), Bytes(hmac, hmac_len));
 }
 
+// |EVP_PKEY_HMAC| keeps its hash state in the key context, leaving |md_data|
+// without a digest state for the plain digest finalizer to finish.
+TEST(HMACTest, DigestFinalRejectsHMACSigningContext) {
+  static const uint8_t kKey[] = "key";
+  static const uint8_t kMessage[] =
+      "HMACTest.DigestFinalRejectsHMACSigningContext";
+
+  bssl::UniquePtr<EVP_PKEY> pkey(
+      EVP_PKEY_new_mac_key(EVP_PKEY_HMAC, nullptr, kKey, sizeof(kKey) - 1));
+  ASSERT_TRUE(pkey);
+
+  for (const EVP_MD *md :
+       {EVP_sha1(), EVP_sha256(), EVP_sha512(), EVP_sha3_256()}) {
+    SCOPED_TRACE(EVP_MD_type(md));
+    uint8_t expected[EVP_MAX_MD_SIZE];
+    unsigned expected_len = 0;
+    ASSERT_TRUE(HMAC(md, kKey, sizeof(kKey) - 1, kMessage, sizeof(kMessage) - 1,
+                     expected, &expected_len));
+
+    bssl::ScopedEVP_MD_CTX ctx;
+    ASSERT_TRUE(
+        EVP_DigestSignInit(ctx.get(), nullptr, md, nullptr, pkey.get()));
+    ASSERT_TRUE(
+        EVP_DigestSignUpdate(ctx.get(), kMessage, sizeof(kMessage) - 1));
+
+    uint8_t digest[EVP_MAX_MD_SIZE];
+    unsigned digest_len = 0;
+    ERR_clear_error();
+    EXPECT_FALSE(EVP_DigestFinal_ex(ctx.get(), digest, &digest_len));
+    EXPECT_EQ(ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED,
+              ERR_GET_REASON(ERR_get_error()));
+    EXPECT_EQ(0u, digest_len);
+
+    // The rejection must not disturb the HMAC operation.
+    uint8_t hmac[EVP_MAX_MD_SIZE];
+    size_t hmac_len = sizeof(hmac);
+    ASSERT_TRUE(EVP_DigestSignFinal(ctx.get(), hmac, &hmac_len));
+    EXPECT_EQ(Bytes(expected, expected_len), Bytes(hmac, hmac_len));
+  }
+}
+
 TEST(HMACTest, TestVectorsPrecomputedKey) {
   FileTestGTest("crypto/hmac_extra/hmac_tests.txt", [](FileTest *t) {
     std::string digest_str;

@@ -63,6 +63,19 @@ static int HMAC_DigestFinal_ex(EVP_MD_CTX *ctx, uint8_t *out_sig,
 static int do_sigver_init(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx,
                           const EVP_MD *type, ENGINE *e, EVP_PKEY *pkey,
                           enum evp_sign_verify_t op) {
+  // An existing |ctx->pctx|, from an earlier call or attached with
+  // |EVP_MD_CTX_set_pkey_ctx|, supplies the key for the operation, so it must
+  // hold one. A NULL |pkey| then restarts the operation with that key. Reject
+  // a missing key before modifying |ctx|.
+  if (ctx->pctx != NULL) {
+    if (ctx->pctx->pkey == NULL) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_NO_KEY_SET);
+      return 0;
+    }
+    if (pkey == NULL) {
+      pkey = ctx->pctx->pkey;
+    }
+  }
   GUARD_PTR(pkey);
   if (ctx->pctx == NULL) {
     ctx->pctx = EVP_PKEY_CTX_new(pkey, e);

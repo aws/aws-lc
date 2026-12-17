@@ -1071,7 +1071,42 @@ TEST(EVPExtraTest, DigestSignInit) {
   ASSERT_TRUE(EVP_DigestVerifyFinal(md_ctx.get(), sig.data(), sig_len));
 }
 
-TEST(EVPExtraTest, DigestSignVerifyInitRejectsNullKey) {
+TEST(EVPExtraTest, DigestSignVerifyInitRejectsMissingKey) {
+  bssl::UniquePtr<EVP_PKEY> rsa_key = LoadExampleRSAKey();
+  ASSERT_TRUE(rsa_key);
+
+  for (bool verify : {false, true}) {
+    SCOPED_TRACE(verify ? "verify" : "sign");
+    auto init = verify ? EVP_DigestVerifyInit : EVP_DigestSignInit;
+
+    // Without a key context, a NULL |pkey| leaves no key to initialize with.
+    bssl::ScopedEVP_MD_CTX fresh_ctx;
+    EXPECT_FALSE(
+        init(fresh_ctx.get(), nullptr, EVP_sha256(), nullptr, nullptr));
+    EXPECT_EQ(ERR_R_PASSED_NULL_PARAMETER, ERR_GET_REASON(ERR_get_error()));
+    EXPECT_EQ(nullptr, EVP_MD_CTX_get_pkey_ctx(fresh_ctx.get()));
+
+    // Rejecting the NULL key must leave the context usable.
+    EXPECT_TRUE(
+        init(fresh_ctx.get(), nullptr, EVP_sha256(), nullptr, rsa_key.get()));
+
+    // The operation uses the key in an existing key context, so a context
+    // without one is rejected whether or not |pkey| is supplied.
+    bssl::UniquePtr<EVP_PKEY_CTX> keyless_ctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, nullptr));
+    ASSERT_TRUE(keyless_ctx);
+    bssl::ScopedEVP_MD_CTX md_ctx;
+    EVP_MD_CTX_set_pkey_ctx(md_ctx.get(), keyless_ctx.get());
+    for (EVP_PKEY *key : {static_cast<EVP_PKEY *>(nullptr), rsa_key.get()}) {
+      SCOPED_TRACE(key != nullptr);
+      EXPECT_FALSE(init(md_ctx.get(), nullptr, EVP_sha256(), nullptr, key));
+      EXPECT_EQ(EVP_R_NO_KEY_SET, ERR_GET_REASON(ERR_get_error()));
+      EXPECT_EQ(keyless_ctx.get(), EVP_MD_CTX_get_pkey_ctx(md_ctx.get()));
+    }
+  }
+}
+
+TEST(EVPExtraTest, DigestSignVerifyInitNullKeyRestarts) {
   bssl::UniquePtr<EVP_PKEY> rsa_key = LoadExampleRSAKey();
   ASSERT_TRUE(rsa_key);
   static const uint8_t kHMACKey[] = "key";
@@ -1079,20 +1114,30 @@ TEST(EVPExtraTest, DigestSignVerifyInitRejectsNullKey) {
       EVP_PKEY_HMAC, nullptr, kHMACKey, sizeof(kHMACKey) - 1));
   ASSERT_TRUE(hmac_key);
 
-  for (bool verify : {false, true}) {
-    SCOPED_TRACE(verify ? "verify" : "sign");
-    auto init = verify ? EVP_DigestVerifyInit : EVP_DigestSignInit;
+  for (EVP_PKEY *key : {rsa_key.get(), hmac_key.get()}) {
+    const bool is_hmac = EVP_PKEY_id(key) == EVP_PKEY_HMAC;
+    SCOPED_TRACE(is_hmac ? "HMAC" : "RSA");
 
-    bssl::ScopedEVP_MD_CTX fresh_ctx;
-    EXPECT_FALSE(
-        init(fresh_ctx.get(), nullptr, EVP_sha256(), nullptr, nullptr));
-    EXPECT_EQ(ERR_R_PASSED_NULL_PARAMETER, ERR_GET_REASON(ERR_get_error()));
-    EXPECT_EQ(nullptr, EVP_MD_CTX_get_pkey_ctx(fresh_ctx.get()));
+    // RSA PKCS#1 v1.5 and HMAC are deterministic, so a restarted signing
+    // operation must reproduce the output of a freshly initialized one.
+    bssl::ScopedEVP_MD_CTX expected_ctx;
+    size_t expected_len = 0;
+    ASSERT_TRUE(EVP_DigestSignInit(expected_ctx.get(), nullptr, EVP_sha256(),
+                                   nullptr, key));
+    ASSERT_TRUE(EVP_DigestSign(expected_ctx.get(), nullptr, &expected_len, kMsg,
+                               sizeof(kMsg)));
+    std::vector<uint8_t> expected(expected_len);
+    ASSERT_TRUE(EVP_DigestSign(expected_ctx.get(), expected.data(),
+                               &expected_len, kMsg, sizeof(kMsg)));
+    expected.resize(expected_len);
 
-    for (EVP_PKEY *key : {rsa_key.get(), hmac_key.get()}) {
-      SCOPED_TRACE(EVP_PKEY_id(key));
+    for (bool verify : {false, true}) {
+      SCOPED_TRACE(verify ? "verify" : "sign");
+      auto init = verify ? EVP_DigestVerifyInit : EVP_DigestSignInit;
+
       for (bool external : {false, true}) {
-        SCOPED_TRACE(external);
+        SCOPED_TRACE(external ? "external key context"
+                              : "internal key context");
         bssl::UniquePtr<EVP_PKEY_CTX> external_ctx;
         bssl::ScopedEVP_MD_CTX md_ctx;
         if (external) {
@@ -1100,21 +1145,41 @@ TEST(EVPExtraTest, DigestSignVerifyInitRejectsNullKey) {
           ASSERT_TRUE(external_ctx);
           EVP_MD_CTX_set_pkey_ctx(md_ctx.get(), external_ctx.get());
         } else {
+          // Leave input in the operation for the restart to discard.
           ASSERT_TRUE(EVP_DigestSignInit(md_ctx.get(), nullptr, EVP_sha256(),
                                          nullptr, key));
+          ASSERT_TRUE(EVP_DigestSignUpdate(md_ctx.get(), kMsg, sizeof(kMsg)));
+        }
+        EVP_PKEY_CTX *original_ctx = EVP_MD_CTX_get_pkey_ctx(md_ctx.get());
+
+        EVP_PKEY_CTX *returned_ctx = nullptr;
+        if (verify && is_hmac) {
+          // The NULL |pkey| selects the existing HMAC key, which cannot
+          // verify.
+          ERR_clear_error();
+          EXPECT_FALSE(init(md_ctx.get(), &returned_ctx, EVP_sha256(), nullptr,
+                            nullptr));
+          EXPECT_EQ(EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE,
+                    ERR_GET_REASON(ERR_get_error()));
+          EXPECT_EQ(original_ctx, EVP_MD_CTX_get_pkey_ctx(md_ctx.get()));
+          continue;
         }
 
-        // An existing key context bypasses |EVP_PKEY_CTX_new|'s NULL check.
-        EVP_PKEY_CTX *original_ctx = EVP_MD_CTX_get_pkey_ctx(md_ctx.get());
-        EXPECT_FALSE(
-            init(md_ctx.get(), nullptr, EVP_sha256(), nullptr, nullptr));
-        EXPECT_EQ(ERR_R_PASSED_NULL_PARAMETER, ERR_GET_REASON(ERR_get_error()));
-        EXPECT_EQ(original_ctx, EVP_MD_CTX_get_pkey_ctx(md_ctx.get()));
-
-        // Rejecting the NULL key must leave the context reusable.
-        ASSERT_TRUE(EVP_DigestSignInit(md_ctx.get(), nullptr, EVP_sha256(),
-                                       nullptr, key));
-        EXPECT_TRUE(EVP_DigestSignUpdate(md_ctx.get(), kMsg, sizeof(kMsg)));
+        // A NULL |pkey| restarts the operation with the key |md_ctx| holds.
+        ASSERT_TRUE(
+            init(md_ctx.get(), &returned_ctx, EVP_sha256(), nullptr, nullptr));
+        EXPECT_EQ(original_ctx, returned_ctx);
+        if (verify) {
+          EXPECT_TRUE(EVP_DigestVerify(md_ctx.get(), expected.data(),
+                                       expected.size(), kMsg, sizeof(kMsg)));
+        } else {
+          std::vector<uint8_t> sig(expected.size());
+          size_t sig_len = sig.size();
+          ASSERT_TRUE(EVP_DigestSign(md_ctx.get(), sig.data(), &sig_len, kMsg,
+                                     sizeof(kMsg)));
+          sig.resize(sig_len);
+          EXPECT_EQ(Bytes(expected), Bytes(sig));
+        }
       }
     }
   }
