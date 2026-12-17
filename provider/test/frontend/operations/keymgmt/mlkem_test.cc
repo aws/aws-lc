@@ -306,8 +306,9 @@ TEST_F(MlKemKeymgmtTest, DuplicatesMatchesAndValidates) {
   EXPECT_EQ(1, EVP_PKEY_public_check(check.get()));
 }
 
-// A public key is imported unchecked; validation is where AWS-LC checks it.
-TEST_F(MlKemKeymgmtTest, ValidationIsAwslcs) {
+// AWS-LC rejects an out-of-range public key at import and at set, under the
+// provider's library.
+TEST_F(MlKemKeymgmtTest, RejectsOutOfRangePublicKey) {
   PkeyPtr peer = Generate(kRequireDefault);
   ASSERT_TRUE(peer);
   // Every coefficient 0xfff, which is not below the modulus q = 3329.
@@ -315,15 +316,20 @@ TEST_F(MlKemKeymgmtTest, ValidationIsAwslcs) {
   std::fill(pub.begin(), pub.end() - 32, 0xff);
   ParamsPtr params = OctetParams({{OSSL_PKEY_PARAM_PUB_KEY, pub}});
   ASSERT_TRUE(params);
-  PkeyPtr key =
-      FromData(kMlKem, kRequireAwslc, EVP_PKEY_PUBLIC_KEY, params.get());
-  ASSERT_TRUE(key);
-
-  PkeyCtxPtr check(
-      EVP_PKEY_CTX_new_from_pkey(libctx(), key.get(), kRequireAwslc));
-  ASSERT_TRUE(check);
   ERR_clear_error();
-  EXPECT_NE(1, EVP_PKEY_public_check(check.get()));
+  EXPECT_FALSE(
+      FromData(kMlKem, kRequireAwslc, EVP_PKEY_PUBLIC_KEY, params.get()));
+  EXPECT_FALSE(ProviderErrors(DrainErrors()).empty());
+
+  PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), kMlKem, kRequireAwslc));
+  EVP_PKEY *raw = nullptr;
+  ASSERT_TRUE(ctx);
+  ASSERT_GT(EVP_PKEY_paramgen_init(ctx.get()), 0);
+  ASSERT_GT(EVP_PKEY_paramgen(ctx.get(), &raw), 0);
+  PkeyPtr server(raw);
+  ERR_clear_error();
+  EXPECT_FALSE(
+      EVP_PKEY_set1_encoded_public_key(server.get(), pub.data(), pub.size()));
   EXPECT_FALSE(ProviderErrors(DrainErrors()).empty());
 }
 

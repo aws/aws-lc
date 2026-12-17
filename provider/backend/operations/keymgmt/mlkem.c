@@ -74,8 +74,7 @@ void *awslc_prov_be_mlkem_new_private(AWSLC_PROV_MLKEM_VARIANT variant,
   if (!CBB_init(&cbb, 0)) {
     return NULL;
   }
-  // RFC 5208 PrivateKeyInfo whose privateKey holds, per
-  // draft-ietf-lamps-kyber-certificates section 6:
+  // RFC 5208 PrivateKeyInfo whose privateKey holds, per RFC 9935 section 6:
   //
   //   ML-KEM-PrivateKey ::= CHOICE {
   //     seed         [0] IMPLICIT OCTET STRING (SIZE (64)),
@@ -122,7 +121,14 @@ void *awslc_prov_be_mlkem_new_public(AWSLC_PROV_MLKEM_VARIANT variant,
     OPENSSL_PUT_ERROR(EVP, EVP_R_UNSUPPORTED_ALGORITHM);
     return NULL;
   }
-  return EVP_PKEY_kem_new_raw_public_key(nid, pub, pub_len);
+  // AWS-LC's constructor checks only the length; the public check runs the
+  // FIPS 203 section 7.2 modulus check.
+  EVP_PKEY *pkey = EVP_PKEY_kem_new_raw_public_key(nid, pub, pub_len);
+  if (pkey != NULL && !awslc_prov_be_mlkem_check(pkey, 0)) {
+    EVP_PKEY_free(pkey);
+    return NULL;
+  }
+  return pkey;
 }
 
 void *awslc_prov_be_mlkem_new_public_copy(const void *key) {
