@@ -72,6 +72,8 @@ static RSA *awslc_prov_rsa_from_bns(
 
 // |rsa| restricted by |pss|. AWS-LC attaches restrictions only while parsing
 // an RSASSA-PSS key, so |rsa| makes a round trip through DER. Consumes |rsa|.
+// The result is limited to what that parser accepts: e of at most 33 bits, and
+// a private key must carry all eight components.
 static RSA *awslc_prov_rsa_restrict(RSA *rsa,
                                     const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
   const EVP_MD *md = awslc_prov_digest_md(pss->digest);
@@ -144,6 +146,8 @@ int awslc_prov_rsa_pss_params_supported(const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
   // a key, hence the placeholder. The parser runs before, and independently of,
   // the key, and never compares the salt length to the modulus, so the
   // placeholder need only pass RSA_check_key to leave the answer unchanged.
+  // The answer covers |pss| alone: awslc_prov_rsa_restrict can still refuse
+  // the real key for a large e or a private key without p and q.
   BIGNUM *n = BN_new();
   BIGNUM *e = BN_new();
   RSA *rsa = NULL;

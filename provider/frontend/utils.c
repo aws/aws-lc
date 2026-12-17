@@ -71,13 +71,14 @@ int awslc_prov_param_set_utf8_ptr(const AWSLC_PROV_CTX *ctx,
 
 int awslc_prov_param_get_digest(const AWSLC_PROV_CTX *ctx, const OSSL_PARAM *p,
                                 const char **out) {
-  const char *name = NULL;
+  char buf[64];
+  char *name = buf;
   const char *canonical = NULL;
 
   if (p == NULL) {
     return 1;
   }
-  if (!OSSL_PARAM_get_utf8_string_ptr(p, &name) ||
+  if (!OSSL_PARAM_get_utf8_string(p, &name, sizeof(buf)) ||
       (canonical = awslc_prov_digest_canonical_name(name)) == NULL) {
     AWSLC_PROV_ERROR_RAISE(ctx, AWSLC_PROV_R_INVALID_PARAMETER, p->key);
     return 0;

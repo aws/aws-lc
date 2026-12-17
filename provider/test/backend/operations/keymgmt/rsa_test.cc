@@ -265,7 +265,7 @@ ProviderRsaPtr ImportPublic(int n_bits, int e_bits) {
                                        AWSLC_PROV_BN_BYTES{nullptr, 0, 0});
   pub[AWSLC_PROV_RSA_N] = View(n_bytes);
   pub[AWSLC_PROV_RSA_E] = View(e_bytes);
-  return ProviderRsaPtr(awslc_prov_rsa_new(pub.data()));
+  return ProviderRsaPtr(awslc_prov_rsa_new(pub.data(), nullptr));
 }
 
 TEST_F(BackendRsaTest, RefusesWideExponentAboveSmallModulus) {

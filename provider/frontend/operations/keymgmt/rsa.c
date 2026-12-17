@@ -217,7 +217,7 @@ static const char *awslc_prov_rsa_key_name(const AWSLC_PROV_RSA_KEY *key) {
 
 // Read the RSA-PSS restrictions in |params| over |*out|, refusing any AWS-LC
 // cannot enforce. The first present one sets |*restricted| and starts every
-// field from its RFC 4055 default.
+// field from its RFC 4055 default. On failure neither output changes.
 static int awslc_prov_rsa_read_pss_params(const AWSLC_PROV_CTX *provctx,
                                           const OSSL_PARAM params[],
                                           int *restricted,
@@ -235,39 +235,46 @@ static int awslc_prov_rsa_read_pss_params(const AWSLC_PROV_CTX *provctx,
       saltlen == NULL) {
     return 1;
   }
+  AWSLC_PROV_RSA_PSS_PARAMS pss = *out;
+
   if (!*restricted) {
-    *restricted = 1;
-    out->digest = AWSLC_PROV_RSA_PSS_DEFAULT_DIGEST;
-    out->mgf1_digest = AWSLC_PROV_RSA_PSS_DEFAULT_DIGEST;
-    out->saltlen = AWSLC_PROV_RSA_PSS_DEFAULT_SALTLEN;
+    pss.digest = AWSLC_PROV_RSA_PSS_DEFAULT_DIGEST;
+    pss.mgf1_digest = AWSLC_PROV_RSA_PSS_DEFAULT_DIGEST;
+    pss.saltlen = AWSLC_PROV_RSA_PSS_DEFAULT_SALTLEN;
   }
   if (mgf != NULL) {
-    const char *name = NULL;
+    char buf[64];
+    char *name = buf;
 
-    if (!OSSL_PARAM_get_utf8_string_ptr(mgf, &name) ||
+    if (!OSSL_PARAM_get_utf8_string(mgf, &name, sizeof(buf)) ||
         strcasecmp(name, AWSLC_PROV_RSA_PSS_MGF) != 0) {
       AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER,
                              mgf->key);
       return 0;
     }
   }
-  if (saltlen != NULL && !OSSL_PARAM_get_int(saltlen, &out->saltlen)) {
+  if (saltlen != NULL && !OSSL_PARAM_get_int(saltlen, &pss.saltlen)) {
     AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER,
                            saltlen->key);
     return 0;
   }
   // OSSL_PKEY_PARAM_RSA_DIGEST_PROPS is accepted and ignored: a restriction
   // records which digest a key signs with, not the implementation computing it.
-  if (!awslc_prov_param_get_digest(provctx, digest, &out->digest) ||
-      !awslc_prov_param_get_digest(provctx, mgf1_digest, &out->mgf1_digest)) {
+  if (!awslc_prov_param_get_digest(provctx, digest, &pss.digest) ||
+      !awslc_prov_param_get_digest(provctx, mgf1_digest, &pss.mgf1_digest)) {
     return 0;
   }
 
   AWSLC_PROV_CALL call;
 
   awslc_prov_call_begin(&call, provctx);
-  int ok = awslc_prov_rsa_pss_params_supported(out);
-  return AWSLC_PROV_CALL_END(&call, ok, AWSLC_PROV_RSA_PSS_NAME);
+  int ok = awslc_prov_rsa_pss_params_supported(&pss);
+  if (!AWSLC_PROV_CALL_END(&call, ok, AWSLC_PROV_RSA_PSS_NAME)) {
+    return 0;
+  }
+  *restricted = 1;
+  *out = pss;
+  return 1;
 }
 
 static int awslc_prov_rsa_is_default_digest(const char *name) {

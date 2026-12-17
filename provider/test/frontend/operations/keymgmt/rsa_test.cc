@@ -687,7 +687,9 @@ TEST_F(RsaKeymgmtTest, RefusesPssRestrictionAwslcCannotEnforce) {
       << ours[0].data;
 }
 
-// default -> awslc -> default, restrictions included.
+// Explicit transfer default -> awslc -> default, restrictions included. A
+// decoded key stays default-origin and makes this transfer when an awslc
+// operation is fetched.
 TEST_F(RsaKeymgmtTest, RsaPssKeysCarryTheirRestrictions) {
   PkeyPtr rsa = Decode();
   ASSERT_TRUE(rsa);
@@ -745,10 +747,23 @@ TEST_F(RsaKeymgmtTest, GeneratesRestrictedRsaPssKey) {
       EVP_PKEY_CTX_new_from_name(libctx(), "RSA-PSS", kRequireAwslc));
   ASSERT_TRUE(ctx);
   ASSERT_GT(EVP_PKEY_keygen_init(ctx.get()), 0);
-  ASSERT_GT(
-      EVP_PKEY_CTX_set_rsa_pss_keygen_md_name(ctx.get(), "SHA2-384", nullptr),
-      0);
+  // The name is data_size bytes, not NUL-terminated within them.
+  char digest_name[] = "SHA2-384XXXX";
+  const OSSL_PARAM digest_param[] = {
+      OSSL_PARAM_construct_utf8_string(OSSL_PKEY_PARAM_RSA_DIGEST, digest_name,
+                                       8),
+      OSSL_PARAM_construct_end()};
+  ASSERT_GT(EVP_PKEY_CTX_set_params(ctx.get(), digest_param), 0);
   ASSERT_GT(EVP_PKEY_CTX_set_rsa_pss_keygen_saltlen(ctx.get(), 48), 0);
+  // A refused restriction leaves the accepted ones in place.
+  ASSERT_LE(
+      EVP_PKEY_CTX_set_rsa_pss_keygen_md_name(ctx.get(), "SHA3-256", nullptr),
+      0);
+  const OSSL_PARAM null_mgf[] = {
+      OSSL_PARAM_utf8_string(OSSL_PKEY_PARAM_RSA_MASKGENFUNC, nullptr, 0),
+      OSSL_PARAM_construct_end()};
+  ASSERT_LE(EVP_PKEY_CTX_set_params(ctx.get(), null_mgf), 0);
+  ERR_clear_error();
   EVP_PKEY *raw = nullptr;
   ASSERT_GT(EVP_PKEY_generate(ctx.get(), &raw), 0);
   PkeyPtr key(raw);

@@ -49,7 +49,7 @@ int awslc_prov_rsa_pss_params_supported(const AWSLC_PROV_RSA_PSS_PARAMS *pss);
 // The present set must be n and e; n, e, and d; or all eight. Any other set,
 // or values AWS-LC rejects, return NULL. A non-NULL |pss| makes AWS-LC enforce
 // those restrictions on every signature the key makes, and requires n and e
-// or all eight components.
+// or all eight components, with e of at most 33 bits.
 void *awslc_prov_rsa_new(
     const AWSLC_PROV_BN_BYTES components[AWSLC_PROV_RSA_COMPONENT_COUNT],
     const AWSLC_PROV_RSA_PSS_PARAMS *pss);
