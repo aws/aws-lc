@@ -14,7 +14,6 @@
 #include <openssl/bytestring.h>
 #include <openssl/mem.h>
 
-#include "../bytestring/internal.h"
 #include "../internal.h"
 #include "internal.h"
 

@@ -19,14 +19,17 @@ const std::vector<unsigned> kStandardKeySizes = {1024, 2048, 3072, 4096};
 struct CipherTestCase {
   const char *cipher_flag;  // "-aes128", "-des3", etc.
   const char *cipher_name;  // "AES-128-CBC", "DES3-CBC", etc.
+  const char *dek_info;     // Cipher name in the PEM DEK-Info header.
 };
 
 static const CipherTestCase kCipherTestCases[] = {
-    {"-des3", "DES3-CBC"},
-    {"-aes128", "AES-128-CBC"},
-    {"-aes192", "AES-192-CBC"},
-    {"-aes256", "AES-256-CBC"},
+    {"-des3", "DES3-CBC", "DES-EDE3-CBC"},
+    {"-aes128", "AES-128-CBC", "AES-128-CBC"},
+    {"-aes192", "AES-192-CBC", "AES-192-CBC"},
+    {"-aes256", "AES-256-CBC", "AES-256-CBC"},
 };
+
+static const char kTraditionalBegin[] = "-----BEGIN RSA PRIVATE KEY-----\n";
 
 
 class GenRSATestBase : public ::testing::Test {
@@ -226,6 +229,23 @@ TEST_P(GenRSACipherParamTest, EncryptedKeyGeneration) {
       << cipher_test.cipher_name << " encrypted key should be valid";
 }
 
+// Like OpenSSL 1.1.1, an encrypted key is written in the traditional PEM form
+// with RFC 1423 encryption headers, not as encrypted PKCS#8.
+TEST_P(GenRSACipherParamTest, EncryptedKeyTraditionalFormat) {
+  const CipherTestCase &cipher_test = GetParam();
+
+  args_list_t args{cipher_test.cipher_flag, "-passout",
+                   "pass:testpassword",     "-out",
+                   out_path_tool,           "2048"};
+  ASSERT_EQ(kToolExitSuccess, genrsaTool(args));
+
+  const std::string expected_prefix = std::string(kTraditionalBegin) +
+                                      "Proc-Type: 4,ENCRYPTED\n" +
+                                      "DEK-Info: " + cipher_test.dek_info + ",";
+  const std::string content = ReadFileToString(out_path_tool);
+  EXPECT_EQ(0u, content.rfind(expected_prefix, 0)) << content;
+}
+
 TEST_P(GenRSACipherParamTest, OpenSSLCompatibility) {
   const CipherTestCase &cipher_test = GetParam();
 
@@ -258,6 +278,17 @@ TEST_F(GenRSATest, DefaultKeyGeneration) {
       << "Default key generation failed";
   EXPECT_TRUE(ValidateKeyFile(out_path_tool))
       << "Default key file validation failed";
+}
+
+// Like OpenSSL 1.1.1, an unencrypted key is written in the traditional PEM
+// form, not as PKCS#8.
+TEST_F(GenRSATest, TraditionalFormat) {
+  args_list_t args{"-out", out_path_tool, "2048"};
+  ASSERT_EQ(kToolExitSuccess, genrsaTool(args));
+
+  const std::string content = ReadFileToString(out_path_tool);
+  EXPECT_EQ(0u, content.rfind(kTraditionalBegin, 0)) << content;
+  EXPECT_EQ(std::string::npos, content.find("Proc-Type")) << content;
 }
 
 TEST_F(GenRSATest, HelpOption) {

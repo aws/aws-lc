@@ -806,11 +806,6 @@ _vpaes_schedule_mangle:
 vpaes_set_encrypt_key:
 .cfi_startproc	
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern	BORINGSSL_function_hit
-.hidden BORINGSSL_function_hit
-	movb	$1,BORINGSSL_function_hit+5(%rip)
-#endif
 
 	movl	%esi,%eax
 	shrl	$5,%eax
@@ -857,11 +852,6 @@ _CET_ENDBR
 vpaes_encrypt:
 .cfi_startproc	
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern	BORINGSSL_function_hit
-.hidden BORINGSSL_function_hit
-	movb	$1,BORINGSSL_function_hit+4(%rip)
-#endif
 	movdqu	(%rdi),%xmm0
 	call	_vpaes_preheat
 	call	_vpaes_encrypt_core

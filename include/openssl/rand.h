@@ -35,6 +35,13 @@ OPENSSL_EXPORT int RAND_public_bytes(uint8_t *out, size_t out_len);
 // resistance material using the argument |user_pred_resistance|.
 // |user_pred_resistance| must not be NULL and |user_pred_resistance| must be
 // filled with |RAND_PRED_RESISTANCE_LEN| bytes.
+//
+// AWS-LC may not detect that an application restored its own process from a
+// snapshot or checkpoint. A call refreshes only the calling thread's
+// |RAND_bytes| state, not |RAND_public_bytes|. After each such restore, every
+// thread should call this function before its next |RAND_bytes| call. It should
+// pass fresh OS entropy and request at least one byte. A zero-length request
+// does not use |user_pred_resistance|.
 OPENSSL_EXPORT int RAND_bytes_with_user_prediction_resistance(uint8_t *out,
   size_t out_len, const uint8_t user_pred_resistance[RAND_PRED_RESISTANCE_LEN]);
 
@@ -88,7 +95,9 @@ OPENSSL_EXPORT OPENSSL_DEPRECATED int RAND_egd(const char *);
 // RAND_egd_bytes returns |bytes|.
 OPENSSL_EXPORT OPENSSL_DEPRECATED int RAND_egd_bytes(const char *, int bytes);
 
-// RAND_poll returns one.
+// RAND_poll does nothing and returns one. It does not reseed. To randomize
+// the randomness generation state after a restore, see
+// |RAND_bytes_with_user_prediction_resistance|.
 OPENSSL_EXPORT OPENSSL_DEPRECATED int RAND_poll(void);
 
 // RAND_status returns one.

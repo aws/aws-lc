@@ -3002,6 +3002,391 @@ static bssl::UniquePtr<NAME_CONSTRAINTS> MakeNameConstraint(
   return nc;
 }
 
+// kUnfoldableAttributeValues are the attribute value types B_ASN1_PRINTABLE
+// admits into a name but ASN1_MASK_CANON does not fold, so they keep their own
+// tag in a name's canonical encoding. The first three are explicit members of
+// the mask; the rest are tags ASN1_tag2bit maps to B_ASN1_UNKNOWN or to zero.
+// SEQUENCE needs a validly-encoded value rather than text, so it alone cannot
+// render identically to a folded value; it is here because the guard must still
+// refuse to compare it.
+static const struct {
+  const char *name;
+  int tag;
+  const char *contents;
+  size_t contents_len;
+} kUnfoldableAttributeValues[] = {
+    {"NumericString", V_ASN1_NUMERICSTRING, "Forbidden Zone", 14},
+    {"BIT STRING", V_ASN1_BIT_STRING, "Forbidden Zone", 14},
+    {"SEQUENCE", V_ASN1_SEQUENCE, "\x30\x00", 2},
+    {"ENUMERATED", V_ASN1_ENUMERATED, "Forbidden Zone", 14},
+    {"NEG_ENUMERATED", V_ASN1_NEG_ENUMERATED, "Forbidden Zone", 14},
+    {"ObjectDescriptor", 7, "Forbidden Zone", 14},
+    {"EXTERNAL", 8, "Forbidden Zone", 14},
+    {"REAL", 9, "Forbidden Zone", 14},
+    {"EMBEDDED PDV", 11, "Forbidden Zone", 14},
+    {"RELATIVE-OID", 13, "Forbidden Zone", 14},
+    {"TIME", 14, "Forbidden Zone", 14},
+    {"reserved tag 15", 15, "Forbidden Zone", 14},
+    {"CHARACTER STRING", 29, "Forbidden Zone", 14},
+};
+
+// kFoldableAttributeValues are in ASN1_MASK_CANON. They are the control for the
+// table above: if these ever stop failing closed, the unfoldable cases prove
+// nothing.
+static const struct {
+  const char *name;
+  int tag;
+} kFoldableAttributeValues[] = {
+    {"UTF8String", V_ASN1_UTF8STRING},
+    {"PrintableString", V_ASN1_PRINTABLESTRING},
+    {"IA5String", V_ASN1_IA5STRING},
+};
+
+// AddAttribute appends an attribute to |name|, in a new RDN when |new_rdn| is
+// true and otherwise joined to the RDN it ends with.
+static bool AddAttribute(X509_NAME *name, int nid, int tag,
+                         const char *contents, size_t len, bool new_rdn) {
+  return X509_NAME_add_entry_by_NID(
+      name, nid, tag, reinterpret_cast<const unsigned char *>(contents),
+      static_cast<int>(len), /*loc=*/-1, /*set=*/new_rdn ? 0 : -1);
+}
+
+// MakeSingleAttributeName returns a name with one RDN holding |nid| with the
+// given value type and contents.
+static bssl::UniquePtr<X509_NAME> MakeSingleAttributeName(int nid, int tag,
+                                                          const char *contents,
+                                                          size_t len) {
+  bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+  if (!name ||
+      !AddAttribute(name.get(), nid, tag, contents, len, /*new_rdn=*/true)) {
+    return nullptr;
+  }
+  return name;
+}
+
+// MakeExcludedDirNameConstraint wraps |name| in a single excluded dirName
+// subtree.
+static bssl::UniquePtr<NAME_CONSTRAINTS> MakeExcludedDirNameConstraint(
+    bssl::UniquePtr<X509_NAME> name) {
+  bssl::UniquePtr<NAME_CONSTRAINTS> nc(NAME_CONSTRAINTS_new());
+  bssl::UniquePtr<GENERAL_SUBTREE> subtree(GENERAL_SUBTREE_new());
+  if (!nc || !subtree || !name) {
+    return nullptr;
+  }
+  GENERAL_NAME_free(subtree->base);
+  subtree->base = GENERAL_NAME_new();
+  if (subtree->base == nullptr) {
+    return nullptr;
+  }
+  GENERAL_NAME_set0_value(subtree->base, GEN_DIRNAME, name.release());
+  nc->excludedSubtrees = sk_GENERAL_SUBTREE_new_null();
+  if (nc->excludedSubtrees == nullptr ||
+      !bssl::PushToStack(nc->excludedSubtrees, std::move(subtree))) {
+    return nullptr;
+  }
+  return nc;
+}
+
+// CheckExcludedDirName runs |subject| against an excluded dirName subtree of
+// |base|.
+static int CheckExcludedDirName(bssl::UniquePtr<X509_NAME> subject,
+                                bssl::UniquePtr<X509_NAME> base) {
+  bssl::UniquePtr<NAME_CONSTRAINTS> nc =
+      MakeExcludedDirNameConstraint(std::move(base));
+  bssl::UniquePtr<X509> cert(X509_new());
+  if (!nc || !cert || !subject ||
+      !X509_set_subject_name(cert.get(), subject.get())) {
+    return -1;
+  }
+  return NAME_CONSTRAINTS_check(cert.get(), nc.get());
+}
+
+// A value whose type name canonicalization cannot fold keeps its own tag in the
+// canonical encoding, so the prefix comparison in nc_dn misses a name that
+// renders inside an excluded subtree. Such a name must fail closed.
+TEST(X509Test, NameConstraintsExcludedUnfoldableValue) {
+  static const char kText[] = "Forbidden Zone";
+
+  // Control: a folded value already matches the excluded subtree.
+  for (const auto &t : kFoldableAttributeValues) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(
+                  MakeSingleAttributeName(NID_commonName, t.tag, kText, 14),
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kText, 14)));
+  }
+
+  // An unfoldable value must not slip past, on either side of the comparison.
+  for (const auto &t : kUnfoldableAttributeValues) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(
+                  MakeSingleAttributeName(NID_commonName, t.tag, t.contents,
+                                          t.contents_len),
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kText, 14)));
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kText, 14),
+                  MakeSingleAttributeName(NID_commonName, t.tag, t.contents,
+                                          t.contents_len)));
+  }
+}
+
+// Failing closed must not reject a name the comparison could never have
+// matched. x500UniqueIdentifier is defined as a BIT STRING and x121Address as a
+// NumericString, so an unfoldable value reaches these cases in a name a CA
+// would really issue.
+TEST(X509Test, NameConstraintsExcludedUnfoldableScope) {
+  static const char kBad[] = "Forbidden";
+  static const char kOk[] = "Allowed";
+  const size_t kBadLen = strlen(kBad), kOkLen = strlen(kOk);
+
+  // A different attribute type in the same RDN cannot match.
+  EXPECT_EQ(X509_V_OK,
+            CheckExcludedDirName(
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "123", 3),
+                MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kBad,
+                                        kBadLen)));
+
+  // Two values of one unfoldable type keep that type in the canonical
+  // encoding, so the comparison already tells them apart exactly.
+  EXPECT_EQ(X509_V_OK,
+            CheckExcludedDirName(
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "456", 3),
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "123", 3)));
+  EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+            CheckExcludedDirName(
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "123", 3),
+                MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                        "123", 3)));
+
+  // An RDN that cannot match rules the name out whatever the rest of the
+  // constraint holds.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "DE", 2);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_x121Address,
+                             V_ASN1_NUMERICSTRING, "123", 3,
+                             /*new_rdn=*/true));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+                             "123", 3, /*new_rdn=*/true));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+
+  // A value in an RDN the constraint does not reach is beyond the comparison.
+  {
+    bssl::UniquePtr<X509_NAME> subject =
+        MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kOk, kOkLen);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_x500UniqueIdentifier,
+                             V_ASN1_BIT_STRING, "abcd", 4, /*new_rdn=*/true));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(
+                  std::move(subject),
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kBad, kBadLen)));
+  }
+
+  // A name with fewer RDNs than the constraint is not inside it.
+  {
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_x121Address, V_ASN1_NUMERICSTRING, "123", 3);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(base.get(), NID_commonName, V_ASN1_UTF8STRING,
+                             kBad, kBadLen, /*new_rdn=*/true));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(
+                  MakeSingleAttributeName(NID_x121Address, V_ASN1_NUMERICSTRING,
+                                          "123", 3),
+                  std::move(base)));
+  }
+
+  // A shared attribute type in a later RDN the comparison does reach must fail
+  // closed.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_commonName, V_ASN1_ENUMERATED,
+                             kBad, kBadLen, /*new_rdn=*/true));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_commonName, V_ASN1_UTF8STRING,
+                             kBad, kBadLen, /*new_rdn=*/true));
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+}
+
+// A multi-valued RDN is a set, so the attribute an unfoldable value sits beside
+// decides the match just as much as the unfoldable one does.
+TEST(X509Test, NameConstraintsExcludedUnfoldableMultiValuedRdn) {
+  static const char kBad[] = "Forbidden";
+  static const char kOk[] = "Allowed";
+  const size_t kBadLen = strlen(kBad), kOkLen = strlen(kOk);
+
+  // An attribute type the constraint does not carry rules the name out, though
+  // the two RDNs share an unfoldable attribute.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "DE", 2);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_organizationName, V_ASN1_PRINTABLESTRING, "DE", 2);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_x121Address,
+                             V_ASN1_NUMERICSTRING, "123", 3,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+                             "123", 3, /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+
+  // So does a foldable value the comparison can tell apart.
+  {
+    bssl::UniquePtr<X509_NAME> subject =
+        MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kOk, kOkLen);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_UTF8STRING, kBad, kBadLen);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_x121Address,
+                             V_ASN1_NUMERICSTRING, "123", 3,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+                             "123", 3, /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+
+  // One unfoldable value cannot account for two attributes that differ, so an
+  // RDN sharing no attribute type with the constraint is ruled out however many
+  // attributes it holds.
+  {
+    bssl::UniquePtr<X509_NAME> subject =
+        MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kOk, kOkLen);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_organizationalUnitName, V_ASN1_UTF8STRING, kBad, kBadLen);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_countryName,
+                             V_ASN1_PRINTABLESTRING, "DE", 2,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_x121Address, V_ASN1_NUMERICSTRING,
+                             "123", 3, /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+
+  // An RDN holding more attributes than the constraint's cannot match it. The
+  // comparison stops once the count passes what the constraint could pair off,
+  // so a name packed with attributes costs no more against one subtree than the
+  // canonical comparison does.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_NUMERICSTRING, kBad, kBadLen);
+    ASSERT_TRUE(subject);
+    for (int i = 0; i < 16; i++) {
+      const char value[] = {'y', static_cast<char>('a' + i)};
+      ASSERT_TRUE(AddAttribute(subject.get(), NID_organizationalUnitName,
+                               V_ASN1_UTF8STRING, value, sizeof(value),
+                               /*new_rdn=*/false));
+    }
+    EXPECT_EQ(X509_V_OK,
+              CheckExcludedDirName(
+                  std::move(subject),
+                  MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING,
+                                          kBad, kBadLen)));
+  }
+
+  // Where the unfoldable values are the only difference left, the RDN must fail
+  // closed.
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_countryName, V_ASN1_PRINTABLESTRING, "US", 2);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_commonName,
+                             V_ASN1_NUMERICSTRING, kBad, kBadLen,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_commonName, V_ASN1_UTF8STRING,
+                             kBad, kBadLen, /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+  {
+    bssl::UniquePtr<X509_NAME> subject = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_NUMERICSTRING, kBad, kBadLen);
+    bssl::UniquePtr<X509_NAME> base = MakeSingleAttributeName(
+        NID_commonName, V_ASN1_UTF8STRING, kBad, kBadLen);
+    ASSERT_TRUE(subject);
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(AddAttribute(subject.get(), NID_organizationalUnitName,
+                             V_ASN1_NUMERICSTRING, kOk, kOkLen,
+                             /*new_rdn=*/false));
+    ASSERT_TRUE(AddAttribute(base.get(), NID_organizationalUnitName,
+                             V_ASN1_UTF8STRING, kOk, kOkLen,
+                             /*new_rdn=*/false));
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              CheckExcludedDirName(std::move(subject), std::move(base)));
+  }
+}
+
+// End-to-end form: a signed chain whose leaf subject carries the excluded name
+// under an unfoldable value type must not verify.
+TEST(X509Test, NameConstraintsExcludedUnfoldableValueChain) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  static const char kText[] = "Forbidden Zone";
+
+  auto verify_with = [&](int tag, const char *contents, size_t len) {
+    bssl::UniquePtr<NAME_CONSTRAINTS> nc = MakeExcludedDirNameConstraint(
+        MakeSingleAttributeName(NID_commonName, V_ASN1_UTF8STRING, kText, 14));
+    bssl::UniquePtr<X509> root =
+        MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+    bssl::UniquePtr<X509> leaf =
+        MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+    bssl::UniquePtr<X509_NAME> subject =
+        MakeSingleAttributeName(NID_commonName, tag, contents, len);
+    if (!nc || !root || !leaf || !subject ||
+        !X509_add1_ext_i2d(root.get(), NID_name_constraints, nc.get(),
+                           /*crit=*/1, /*flags=*/0) ||
+        !X509_sign(root.get(), key.get(), EVP_sha256()) ||
+        !X509_set_subject_name(leaf.get(), subject.get()) ||
+        !X509_sign(leaf.get(), key.get(), EVP_sha256())) {
+      return -1;
+    }
+    return Verify(leaf.get(), {root.get()}, /*intermediates=*/{}, /*crls=*/{},
+                  /*flags=*/0);
+  };
+
+  for (const auto &t : kFoldableAttributeValues) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION, verify_with(t.tag, kText, 14));
+  }
+  for (const auto &t : kUnfoldableAttributeValues) {
+    SCOPED_TRACE(t.name);
+    EXPECT_EQ(X509_V_ERR_EXCLUDED_VIOLATION,
+              verify_with(t.tag, t.contents, t.contents_len));
+  }
+}
+
 TEST(X509Test, NameConstraints) {
   bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
   ASSERT_TRUE(key);
@@ -4743,6 +5128,1028 @@ TEST(X509Test, ReusedCertResetsCachedExtensions) {
   // the reused object compare equal to the certificate it no longer holds.
   EXPECT_EQ(0, X509_cmp(leaf.get(), reused.get()));
   EXPECT_NE(0, X509_cmp(ca.get(), reused.get()));
+}
+
+// CountExtensions returns the number of extensions of type |nid| in |x509|.
+static int CountExtensions(const X509 *x509, int nid) {
+  int count = 0;
+  for (int i = X509_get_ext_by_NID(x509, nid, -1); i >= 0;
+       i = X509_get_ext_by_NID(x509, nid, i)) {
+    count++;
+  }
+  return count;
+}
+
+// MakeExtensionWithData returns an extension of type |obj| with critical bit
+// |critical| and contents |data|, which need not be a valid encoding.
+static bssl::UniquePtr<X509_EXTENSION> MakeExtensionWithData(
+    const ASN1_OBJECT *obj, bool critical, bssl::Span<const uint8_t> data) {
+  bssl::UniquePtr<ASN1_OCTET_STRING> octets(ASN1_OCTET_STRING_new());
+  if (!octets || !ASN1_OCTET_STRING_set(octets.get(), data.data(),
+                                        static_cast<int>(data.size()))) {
+    return nullptr;
+  }
+  return bssl::UniquePtr<X509_EXTENSION>(X509_EXTENSION_create_by_OBJ(
+      nullptr, obj, critical ? 1 : 0, octets.get()));
+}
+
+// MakeUnknownExtension returns an extension of type 1.2.3.4, which the library
+// does not recognize.
+static bssl::UniquePtr<X509_EXTENSION> MakeUnknownExtension(bool critical) {
+  bssl::UniquePtr<ASN1_OBJECT> obj(
+      OBJ_txt2obj("1.2.3.4", /*dont_search_names=*/1));
+  if (!obj) {
+    return nullptr;
+  }
+  static const uint8_t kNull[] = {0x05, 0x00};
+  return MakeExtensionWithData(obj.get(), critical, kNull);
+}
+
+// Each extension |x509v3_cache_extensions| decodes must appear at most once,
+// decode successfully, and have no trailing data. Otherwise the certificate is
+// invalid.
+TEST(X509Test, InvalidCachedExtensions) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> root =
+      MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(root);
+  // Give |root| a subjectKeyIdentifier for the leaves' authorityKeyIdentifier
+  // to refer to.
+  X509V3_CTX ctx;
+  X509V3_set_ctx(&ctx, root.get(), root.get(), nullptr, nullptr, /*flags=*/0);
+  bssl::UniquePtr<X509_EXTENSION> root_skid(X509V3_EXT_nconf_nid(
+      nullptr, &ctx, NID_subject_key_identifier, "01:02:03:04"));
+  ASSERT_TRUE(root_skid);
+  ASSERT_TRUE(X509_add_ext(root.get(), root_skid.get(), /*loc=*/-1));
+  ASSERT_TRUE(X509_sign(root.get(), key.get(), EVP_sha256()));
+
+  // An extension |x509v3_cache_extensions| does not decode. It separates the
+  // copies of a repeated extension, so that they are not adjacent.
+  bssl::UniquePtr<X509_EXTENSION> other =
+      MakeUnknownExtension(/*critical=*/false);
+  ASSERT_TRUE(other);
+
+  static const uint8_t kUndecodable[] = {0x05, 0x00};  // NULL
+  static const struct {
+    int nid;
+    const char *value;
+  } kExtensions[] = {
+      {NID_basic_constraints, "critical,CA:FALSE"},
+      {NID_key_usage, "critical,digitalSignature"},
+      {NID_ext_key_usage, "serverAuth"},
+      {NID_netscape_cert_type, "server"},
+      {NID_subject_key_identifier, "05:06:07:08"},
+      {NID_authority_key_identifier, "keyid:always"},
+      {NID_subject_alt_name, "DNS:leaf.example.com"},
+      {NID_name_constraints, "permitted;DNS:.example.com"},
+      {NID_crl_distribution_points, "URI:http://example.com/crl"},
+  };
+  enum class Variant { kOnce, kTwice, kUndecodable, kTrailingData };
+  for (const auto &ext : kExtensions) {
+    SCOPED_TRACE(OBJ_nid2sn(ext.nid));
+    bssl::UniquePtr<X509_EXTENSION> valid(
+        X509V3_EXT_nconf_nid(nullptr, &ctx, ext.nid, ext.value));
+    ASSERT_TRUE(valid);
+    const ASN1_OBJECT *obj = X509_EXTENSION_get_object(valid.get());
+    const bool critical = X509_EXTENSION_get_critical(valid.get());
+    const ASN1_OCTET_STRING *der = X509_EXTENSION_get_data(valid.get());
+    std::vector<uint8_t> trailing_data(
+        ASN1_STRING_get0_data(der),
+        ASN1_STRING_get0_data(der) + ASN1_STRING_length(der));
+    trailing_data.push_back(0);
+    bssl::UniquePtr<X509_EXTENSION> undecodable =
+        MakeExtensionWithData(obj, critical, kUndecodable);
+    ASSERT_TRUE(undecodable);
+    bssl::UniquePtr<X509_EXTENSION> trailing =
+        MakeExtensionWithData(obj, critical, trailing_data);
+    ASSERT_TRUE(trailing);
+
+    for (Variant variant : {Variant::kOnce, Variant::kTwice,
+                            Variant::kUndecodable, Variant::kTrailingData}) {
+      SCOPED_TRACE(static_cast<int>(variant));
+      bssl::UniquePtr<X509> leaf =
+          MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+      ASSERT_TRUE(leaf);
+      // |MakeTestCert| adds a basicConstraints extension. Remove it so the
+      // variant determines how many there are.
+      if (ext.nid == NID_basic_constraints) {
+        X509_EXTENSION_free(X509_delete_ext(
+            leaf.get(),
+            X509_get_ext_by_NID(leaf.get(), NID_basic_constraints, -1)));
+      }
+      const X509_EXTENSION *first = valid.get();
+      if (variant == Variant::kUndecodable) {
+        first = undecodable.get();
+      } else if (variant == Variant::kTrailingData) {
+        first = trailing.get();
+      }
+      ASSERT_TRUE(X509_add_ext(leaf.get(), first, /*loc=*/-1));
+      ASSERT_TRUE(X509_add_ext(leaf.get(), other.get(), /*loc=*/-1));
+      if (variant == Variant::kTwice) {
+        ASSERT_TRUE(X509_add_ext(leaf.get(), valid.get(), /*loc=*/-1));
+      }
+      ASSERT_EQ(variant == Variant::kTwice ? 2 : 1,
+                CountExtensions(leaf.get(), ext.nid));
+      ASSERT_TRUE(X509_sign(leaf.get(), key.get(), EVP_sha256()));
+
+      const bool ok = variant == Variant::kOnce;
+      EXPECT_EQ(ok ? X509_V_OK : X509_V_ERR_INVALID_EXTENSION,
+                Verify(leaf.get(), {root.get()}, {}, {}));
+      EXPECT_EQ(ok, !(X509_get_extension_flags(leaf.get()) & EXFLAG_INVALID));
+      EXPECT_EQ(ok ? 1 : 0, X509_check_purpose(leaf.get(), -1, 0));
+    }
+  }
+}
+
+// |x509v3_cache_extensions| flags a critical extension that
+// |X509_supported_extension| does not recognize, wherever it is, and the
+// verifier rejects the certificate.
+TEST(X509Test, UnhandledCriticalExtension) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> root =
+      MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(X509_sign(root.get(), key.get(), EVP_sha256()));
+
+  bssl::UniquePtr<X509_EXTENSION> unknown_critical =
+      MakeUnknownExtension(/*critical=*/true);
+  ASSERT_TRUE(unknown_critical);
+  bssl::UniquePtr<X509_EXTENSION> unknown =
+      MakeUnknownExtension(/*critical=*/false);
+  ASSERT_TRUE(unknown);
+  X509V3_CTX ctx;
+  X509V3_set_ctx(&ctx, root.get(), nullptr, nullptr, nullptr, /*flags=*/0);
+  // |x509v3_cache_extensions| decodes subjectKeyIdentifier, but it is not a
+  // supported critical extension.
+  bssl::UniquePtr<X509_EXTENSION> skid_critical(X509V3_EXT_nconf_nid(
+      nullptr, &ctx, NID_subject_key_identifier, "critical,05:06:07:08"));
+  ASSERT_TRUE(skid_critical);
+  // certificatePolicies is a supported critical extension, but
+  // |x509v3_cache_extensions| does not decode it.
+  static const uint8_t kPolicies[] = {
+      0x30, 0x07, 0x30, 0x05, 0x06, 0x03, 0x2a, 0x03, 0x05,  // 1.2.3.5
+  };
+  bssl::UniquePtr<X509_EXTENSION> policies_critical = MakeExtensionWithData(
+      OBJ_nid2obj(NID_certificate_policies), /*critical=*/true, kPolicies);
+  ASSERT_TRUE(policies_critical);
+
+  const struct {
+    const char *name;
+    const X509_EXTENSION *ext;
+    bool unhandled;
+  } kTests[] = {
+      {"unknown, critical", unknown_critical.get(), true},
+      {"unknown, non-critical", unknown.get(), false},
+      {"subjectKeyIdentifier, critical", skid_critical.get(), true},
+      {"certificatePolicies, critical", policies_critical.get(), false},
+  };
+  for (const auto &t : kTests) {
+    SCOPED_TRACE(t.name);
+    // Place the extension before and after the basicConstraints extension that
+    // |MakeTestCert| adds.
+    for (int loc : {0, -1}) {
+      SCOPED_TRACE(loc);
+      bssl::UniquePtr<X509> leaf =
+          MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+      ASSERT_TRUE(leaf);
+      ASSERT_TRUE(X509_add_ext(leaf.get(), t.ext, loc));
+      ASSERT_TRUE(X509_sign(leaf.get(), key.get(), EVP_sha256()));
+
+      EXPECT_EQ(
+          t.unhandled ? X509_V_ERR_UNHANDLED_CRITICAL_EXTENSION : X509_V_OK,
+          Verify(leaf.get(), {root.get()}, {}, {}));
+      EXPECT_EQ(X509_V_OK, Verify(leaf.get(), {root.get()}, {}, {},
+                                  X509_V_FLAG_IGNORE_CRITICAL));
+      const uint32_t flags = X509_get_extension_flags(leaf.get());
+      EXPECT_EQ(t.unhandled, !!(flags & EXFLAG_CRITICAL));
+      EXPECT_FALSE(flags & EXFLAG_INVALID);
+      // With |loc| = 0, basicConstraints comes after |t.ext|. It must still be
+      // cached.
+      EXPECT_TRUE(flags & EXFLAG_BCONS);
+    }
+  }
+
+  // An unhandled critical extension is still flagged when the certificate is
+  // also invalid.
+  bssl::UniquePtr<X509> leaf =
+      MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+  ASSERT_TRUE(leaf);
+  ASSERT_TRUE(X509_add_ext(
+      leaf.get(),
+      X509_get_ext(leaf.get(),
+                   X509_get_ext_by_NID(leaf.get(), NID_basic_constraints, -1)),
+      /*loc=*/-1));
+  ASSERT_TRUE(X509_add_ext(leaf.get(), unknown_critical.get(), /*loc=*/-1));
+  ASSERT_EQ(2, CountExtensions(leaf.get(), NID_basic_constraints));
+  ASSERT_TRUE(X509_sign(leaf.get(), key.get(), EVP_sha256()));
+  EXPECT_EQ(X509_V_ERR_INVALID_EXTENSION,
+            Verify(leaf.get(), {root.get()}, {}, {}));
+  const uint32_t flags = X509_get_extension_flags(leaf.get());
+  EXPECT_TRUE(flags & EXFLAG_CRITICAL);
+  EXPECT_TRUE(flags & EXFLAG_INVALID);
+}
+
+TEST(X509Test, SupportedExtension) {
+  static const int kSupported[] = {
+      NID_netscape_cert_type,   NID_key_usage,
+      NID_subject_alt_name,     NID_basic_constraints,
+      NID_certificate_policies, NID_crl_distribution_points,
+      NID_ext_key_usage,        NID_policy_constraints,
+      NID_name_constraints,     NID_policy_mappings,
+      NID_inhibit_any_policy,
+  };
+  static const int kUnsupported[] = {
+      NID_subject_key_identifier, NID_authority_key_identifier,
+      NID_issuer_alt_name,        NID_info_access,
+      NID_freshest_crl,
+  };
+  static const uint8_t kNull[] = {0x05, 0x00};
+  for (int nid : kSupported) {
+    SCOPED_TRACE(OBJ_nid2sn(nid));
+    bssl::UniquePtr<X509_EXTENSION> ext =
+        MakeExtensionWithData(OBJ_nid2obj(nid), /*critical=*/true, kNull);
+    ASSERT_TRUE(ext);
+    EXPECT_EQ(1, X509_supported_extension(ext.get()));
+  }
+  for (int nid : kUnsupported) {
+    SCOPED_TRACE(OBJ_nid2sn(nid));
+    bssl::UniquePtr<X509_EXTENSION> ext =
+        MakeExtensionWithData(OBJ_nid2obj(nid), /*critical=*/true, kNull);
+    ASSERT_TRUE(ext);
+    EXPECT_EQ(0, X509_supported_extension(ext.get()));
+  }
+  bssl::UniquePtr<X509_EXTENSION> unknown =
+      MakeUnknownExtension(/*critical=*/true);
+  ASSERT_TRUE(unknown);
+  EXPECT_EQ(0, X509_supported_extension(unknown.get()));
+}
+
+// A certificate with each extension |x509v3_cache_extensions| decodes, once
+// each, verifies, and every cached field reflects its extension.
+TEST(X509Test, CachedExtensionFields) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> ca = MakeCachedExtensionsCert(key.get());
+  ASSERT_TRUE(ca);
+  bssl::UniquePtr<X509> leaf =
+      MakeTestCert("Cached CA", "Leaf", key.get(), /*is_ca=*/false);
+  ASSERT_TRUE(leaf);
+  X509V3_CTX ctx;
+  X509V3_set_ctx(&ctx, ca.get(), leaf.get(), nullptr, nullptr, /*flags=*/0);
+  bssl::UniquePtr<X509_EXTENSION> san(X509V3_EXT_nconf_nid(
+      nullptr, &ctx, NID_subject_alt_name, "DNS:leaf.example.com"));
+  ASSERT_TRUE(san);
+  ASSERT_TRUE(X509_add_ext(leaf.get(), san.get(), /*loc=*/-1));
+  ASSERT_TRUE(X509_sign(leaf.get(), key.get(), EVP_sha256()));
+  EXPECT_EQ(X509_V_OK, Verify(leaf.get(), {ca.get()}, {}, {}));
+
+  EXPECT_EQ(static_cast<uint32_t>(EXFLAG_SET | EXFLAG_BCONS | EXFLAG_CA |
+                                  EXFLAG_KUSAGE | EXFLAG_XKUSAGE |
+                                  EXFLAG_NSCERT | EXFLAG_SI | EXFLAG_SS),
+            X509_get_extension_flags(ca.get()));
+  EXPECT_EQ(3, X509_get_pathlen(ca.get()));
+  EXPECT_EQ(static_cast<uint32_t>(X509v3_KU_KEY_CERT_SIGN | X509v3_KU_CRL_SIGN),
+            X509_get_key_usage(ca.get()));
+  EXPECT_EQ(static_cast<uint32_t>(XKU_OCSP_SIGN),
+            X509_get_extended_key_usage(ca.get()));
+  EXPECT_EQ(static_cast<uint32_t>(NS_SSL_CA), ca->ex_nscert);
+  static const uint8_t kKeyID[] = {1, 2, 3, 4};
+  const ASN1_OCTET_STRING *skid = X509_get0_subject_key_id(ca.get());
+  ASSERT_TRUE(skid);
+  EXPECT_EQ(Bytes(kKeyID),
+            Bytes(ASN1_STRING_get0_data(skid), ASN1_STRING_length(skid)));
+  const ASN1_OCTET_STRING *akid = X509_get0_authority_key_id(ca.get());
+  ASSERT_TRUE(akid);
+  EXPECT_EQ(Bytes(kKeyID),
+            Bytes(ASN1_STRING_get0_data(akid), ASN1_STRING_length(akid)));
+
+  // Each cached structure re-encodes to its extension's contents.
+  auto expect_extension_der = [&](int nid, int der_len, uint8_t *der) {
+    SCOPED_TRACE(OBJ_nid2sn(nid));
+    bssl::UniquePtr<uint8_t> free_der(der);
+    ASSERT_GT(der_len, 0);
+    const X509_EXTENSION *ext =
+        X509_get_ext(ca.get(), X509_get_ext_by_NID(ca.get(), nid, -1));
+    ASSERT_TRUE(ext);
+    const ASN1_OCTET_STRING *data = X509_EXTENSION_get_data(ext);
+    EXPECT_EQ(Bytes(ASN1_STRING_get0_data(data), ASN1_STRING_length(data)),
+              Bytes(der, der_len));
+  };
+  uint8_t *der = nullptr;
+  int der_len = i2d_ASN1_OCTET_STRING(ca->skid, &der);
+  expect_extension_der(NID_subject_key_identifier, der_len, der);
+  der = nullptr;
+  der_len = i2d_AUTHORITY_KEYID(ca->akid, &der);
+  expect_extension_der(NID_authority_key_identifier, der_len, der);
+  der = nullptr;
+  der_len = i2d_GENERAL_NAMES(ca->altname, &der);
+  expect_extension_der(NID_subject_alt_name, der_len, der);
+  der = nullptr;
+  der_len = ASN1_item_i2d(reinterpret_cast<ASN1_VALUE *>(ca->nc), &der,
+                          ASN1_ITEM_rptr(NAME_CONSTRAINTS));
+  expect_extension_der(NID_name_constraints, der_len, der);
+  der = nullptr;
+  der_len = i2d_CRL_DIST_POINTS(ca->crldp, &der);
+  expect_extension_der(NID_crl_distribution_points, der_len, der);
+
+  // A certificate with no extensions caches nothing.
+  bssl::UniquePtr<X509> no_exts =
+      MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+  ASSERT_TRUE(no_exts);
+  X509_EXTENSION_free(X509_delete_ext(
+      no_exts.get(),
+      X509_get_ext_by_NID(no_exts.get(), NID_basic_constraints, -1)));
+  ASSERT_EQ(0, X509_get_ext_count(no_exts.get()));
+  ASSERT_TRUE(X509_sign(no_exts.get(), key.get(), EVP_sha256()));
+  EXPECT_EQ(static_cast<uint32_t>(EXFLAG_SET),
+            X509_get_extension_flags(no_exts.get()));
+  EXPECT_EQ(-1, X509_get_pathlen(no_exts.get()));
+  EXPECT_EQ(UINT32_MAX, X509_get_key_usage(no_exts.get()));
+  EXPECT_EQ(UINT32_MAX, X509_get_extended_key_usage(no_exts.get()));
+  EXPECT_EQ(nullptr, X509_get0_subject_key_id(no_exts.get()));
+  EXPECT_EQ(nullptr, X509_get0_authority_key_id(no_exts.get()));
+  EXPECT_EQ(nullptr, no_exts->altname);
+  EXPECT_EQ(nullptr, no_exts->nc);
+  EXPECT_EQ(nullptr, no_exts->crldp);
+
+  // A self-signed v1 certificate is self-issued and self-signed.
+  bssl::UniquePtr<X509> v1 =
+      MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(v1);
+  X509_EXTENSION_free(X509_delete_ext(
+      v1.get(), X509_get_ext_by_NID(v1.get(), NID_basic_constraints, -1)));
+  ASSERT_TRUE(X509_set_version(v1.get(), X509_VERSION_1));
+  ASSERT_TRUE(X509_sign(v1.get(), key.get(), EVP_sha256()));
+  EXPECT_EQ(
+      static_cast<uint32_t>(EXFLAG_SET | EXFLAG_V1 | EXFLAG_SI | EXFLAG_SS),
+      X509_get_extension_flags(v1.get()));
+}
+
+// CachedState is what |x509v3_cache_extensions| leaves in an |X509|.
+struct CachedState {
+  uint32_t flags = EXFLAG_SET;
+  long pathlen = -1;
+  uint32_t kusage = 0;
+  uint32_t xkusage = 0;
+  uint32_t nscert = 0;
+  // Each of these is the encoding of the extension the field was decoded from,
+  // or empty if the field is NULL.
+  std::vector<uint8_t> skid, akid, altname, nc, crldp;
+};
+
+// CachedExtensionType is an extension type |x509v3_cache_extensions| decodes.
+struct CachedExtensionType {
+  int nid;
+  // valid holds two different valid encodings of the extension.
+  std::vector<uint8_t> valid[2];
+  // critical_supported is whether |X509_supported_extension| accepts the type.
+  bool critical_supported;
+  // cache updates |state| with what |x509v3_cache_extensions| caches when the
+  // certificate's only extension of this type is |valid[i]|, which is |der|.
+  void (*cache)(CachedState *state, size_t i, const std::vector<uint8_t> &der);
+};
+
+// CachedExtensionTypes returns the extension types |x509v3_cache_extensions|
+// decodes, in the order it decodes them.
+static const std::vector<CachedExtensionType> &CachedExtensionTypes() {
+  static const std::vector<CachedExtensionType> kTypes = {
+      {NID_basic_constraints,
+       {// CA:TRUE, pathlen:2
+        {0x30, 0x06, 0x01, 0x01, 0xff, 0x02, 0x01, 0x02},
+        // CA:FALSE
+        {0x30, 0x00}},
+       /*critical_supported=*/true,
+       [](CachedState *state, size_t i, const std::vector<uint8_t> &) {
+         state->flags |= EXFLAG_BCONS | (i == 0 ? EXFLAG_CA : 0);
+         state->pathlen = i == 0 ? 2 : -1;
+       }},
+      {NID_key_usage,
+       {// keyCertSign, cRLSign
+        {0x03, 0x02, 0x01, 0x06},
+        // digitalSignature, keyEncipherment
+        {0x03, 0x02, 0x05, 0xa0}},
+       /*critical_supported=*/true,
+       [](CachedState *state, size_t i, const std::vector<uint8_t> &) {
+         state->flags |= EXFLAG_KUSAGE;
+         state->kusage =
+             i == 0
+                 ? (X509v3_KU_KEY_CERT_SIGN | X509v3_KU_CRL_SIGN)
+                 : (X509v3_KU_DIGITAL_SIGNATURE | X509v3_KU_KEY_ENCIPHERMENT);
+       }},
+      {NID_ext_key_usage,
+       {// serverAuth
+        {0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03,
+         0x01},
+        // clientAuth
+        {0x30, 0x0a, 0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03,
+         0x02}},
+       /*critical_supported=*/true,
+       [](CachedState *state, size_t i, const std::vector<uint8_t> &) {
+         state->flags |= EXFLAG_XKUSAGE;
+         state->xkusage = i == 0 ? XKU_SSL_SERVER : XKU_SSL_CLIENT;
+       }},
+      {NID_netscape_cert_type,
+       {// sslClient
+        {0x03, 0x02, 0x07, 0x80},
+        // sslCA
+        {0x03, 0x02, 0x02, 0x04}},
+       /*critical_supported=*/true,
+       [](CachedState *state, size_t i, const std::vector<uint8_t> &) {
+         state->flags |= EXFLAG_NSCERT;
+         state->nscert = i == 0 ? NS_SSL_CLIENT : NS_SSL_CA;
+       }},
+      {NID_subject_key_identifier,
+       {{0x04, 0x04, 0x01, 0x02, 0x03, 0x04},
+        {0x04, 0x04, 0x09, 0x09, 0x09, 0x09}},
+       /*critical_supported=*/false,
+       [](CachedState *state, size_t, const std::vector<uint8_t> &der) {
+         state->skid = der;
+       }},
+      {NID_authority_key_identifier,
+       {// keyIdentifier 01:02:03:04
+        {0x30, 0x06, 0x80, 0x04, 0x01, 0x02, 0x03, 0x04},
+        // keyIdentifier 09:09:09:09
+        {0x30, 0x06, 0x80, 0x04, 0x09, 0x09, 0x09, 0x09}},
+       /*critical_supported=*/false,
+       [](CachedState *state, size_t, const std::vector<uint8_t> &der) {
+         state->akid = der;
+       }},
+      {NID_subject_alt_name,
+       {// DNS:a.example.com
+        {0x30, 0x0f, 0x82, 0x0d, 'a', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+         '.', 'c', 'o', 'm'},
+        // DNS:b.example.com
+        {0x30, 0x0f, 0x82, 0x0d, 'b', '.', 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+         '.', 'c', 'o', 'm'}},
+       /*critical_supported=*/true,
+       [](CachedState *state, size_t, const std::vector<uint8_t> &der) {
+         state->altname = der;
+       }},
+      {NID_name_constraints,
+       {// permitted;DNS:.example.com
+        {0x30, 0x12, 0xa0, 0x10, 0x30, 0x0e, 0x82, 0x0c, '.', 'e',
+         'x',  'a',  'm',  'p',  'l',  'e',  '.',  'c',  'o', 'm'},
+        // permitted;DNS:.example.org
+        {0x30, 0x12, 0xa0, 0x10, 0x30, 0x0e, 0x82, 0x0c, '.', 'e',
+         'x',  'a',  'm',  'p',  'l',  'e',  '.',  'o',  'r', 'g'}},
+       /*critical_supported=*/true,
+       [](CachedState *state, size_t, const std::vector<uint8_t> &der) {
+         state->nc = der;
+       }},
+      {NID_crl_distribution_points,
+       {// URI:http://e/a
+        {0x30, 0x12, 0x30, 0x10, 0xa0, 0x0e, 0xa0, 0x0c, 0x86, 0x0a,
+         'h',  't',  't',  'p',  ':',  '/',  '/',  'e',  '/',  'a'},
+        // URI:http://e/b
+        {0x30, 0x12, 0x30, 0x10, 0xa0, 0x0e, 0xa0, 0x0c, 0x86, 0x0a,
+         'h',  't',  't',  'p',  ':',  '/',  '/',  'e',  '/',  'b'}},
+       /*critical_supported=*/true,
+       [](CachedState *state, size_t, const std::vector<uint8_t> &der) {
+         state->crldp = der;
+       }},
+  };
+  return kTypes;
+}
+
+static const CachedExtensionType *FindCachedExtensionType(int nid) {
+  for (const auto &type : CachedExtensionTypes()) {
+    if (type.nid == nid) {
+      return &type;
+    }
+  }
+  return nullptr;
+}
+
+enum class CachedExtKind {
+  kValid0,
+  kValid1,
+  // A NULL, which no cached type accepts.
+  kUndecodable,
+  // |valid[0]| followed by a zero byte.
+  kTrailingData,
+};
+
+// CachedExtSpec describes one extension of a test certificate. A |nid| of
+// |NID_undef| means a non-critical extension of type 1.2.3.4, which the library
+// does not recognize. It ignores |kind| and |critical|.
+struct CachedExtSpec {
+  int nid;
+  CachedExtKind kind;
+  bool critical;
+};
+
+static const CachedExtSpec kUnknownCachedExtSpec = {
+    NID_undef, CachedExtKind::kValid0, /*critical=*/false};
+
+static bssl::UniquePtr<X509_EXTENSION> MakeCachedExt(
+    const CachedExtSpec &spec) {
+  if (spec.nid == NID_undef) {
+    return MakeUnknownExtension(/*critical=*/false);
+  }
+  const CachedExtensionType *type = FindCachedExtensionType(spec.nid);
+  if (type == nullptr) {
+    return nullptr;
+  }
+  std::vector<uint8_t> data;
+  switch (spec.kind) {
+    case CachedExtKind::kValid0:
+      data = type->valid[0];
+      break;
+    case CachedExtKind::kValid1:
+      data = type->valid[1];
+      break;
+    case CachedExtKind::kUndecodable:
+      data = {0x05, 0x00};
+      break;
+    case CachedExtKind::kTrailingData:
+      data = type->valid[0];
+      data.push_back(0);
+      break;
+  }
+  return MakeExtensionWithData(OBJ_nid2obj(spec.nid), spec.critical, data);
+}
+
+// MakeCertWithCachedExts returns a certificate from "Root" to "Leaf", signed
+// by |key|, whose extensions are |exts| in order. The certificate is freshly
+// parsed, so nothing is cached until it is first used.
+static bssl::UniquePtr<X509> MakeCertWithCachedExts(
+    EVP_PKEY *key, const std::vector<CachedExtSpec> &exts) {
+  bssl::UniquePtr<X509> cert =
+      MakeTestCert("Root", "Leaf", key, /*is_ca=*/false);
+  if (!cert) {
+    return nullptr;
+  }
+  X509_EXTENSION_free(X509_delete_ext(
+      cert.get(), X509_get_ext_by_NID(cert.get(), NID_basic_constraints, -1)));
+  for (const auto &spec : exts) {
+    bssl::UniquePtr<X509_EXTENSION> ext = MakeCachedExt(spec);
+    if (!ext || !X509_add_ext(cert.get(), ext.get(), /*loc=*/-1)) {
+      return nullptr;
+    }
+  }
+  if (!X509_sign(cert.get(), key, EVP_sha256())) {
+    return nullptr;
+  }
+  uint8_t *der = nullptr;
+  int der_len = i2d_X509(cert.get(), &der);
+  if (der_len <= 0) {
+    return nullptr;
+  }
+  bssl::UniquePtr<uint8_t> free_der(der);
+  const uint8_t *inp = der;
+  return bssl::UniquePtr<X509>(d2i_X509(nullptr, &inp, der_len));
+}
+
+using ErrorList = std::vector<std::pair<int, int>>;
+
+// DrainErrors clears the error queue and returns the library and reason code
+// of each error that was on it, oldest first.
+static ErrorList DrainErrors() {
+  ErrorList ret;
+  uint32_t err;
+  while ((err = ERR_get_error()) != 0) {
+    ret.emplace_back(ERR_GET_LIB(err), ERR_GET_REASON(err));
+  }
+  return ret;
+}
+
+// ExpectedCachedState sets |*out| to what |x509v3_cache_extensions| leaves in
+// a certificate whose extensions are |exts|, and |*out_errors| to the errors it
+// leaves on the queue. It returns false if |exts| is not a usable test input.
+//
+// It follows upstream's |x509v3_cache_extensions|, which looks up each type in
+// |CachedExtensionTypes| in turn with |X509_get_ext_d2i|. A type that appears
+// more than once makes the certificate invalid and is not decoded. A type that
+// appears once is decoded with |X509V3_EXT_d2i|, which fails, and pushes
+// errors, if the extension is undecodable or has trailing data.
+static bool ExpectedCachedState(const std::vector<CachedExtSpec> &exts,
+                                CachedState *out, ErrorList *out_errors) {
+  *out = CachedState();
+  out_errors->clear();
+  for (const auto &type : CachedExtensionTypes()) {
+    std::vector<const CachedExtSpec *> found;
+    for (const auto &spec : exts) {
+      if (spec.nid == type.nid) {
+        found.push_back(&spec);
+      }
+    }
+    if (found.empty()) {
+      continue;
+    }
+    if (found.size() > 1) {
+      out->flags |= EXFLAG_INVALID;
+      continue;
+    }
+    const CachedExtSpec &spec = *found[0];
+    bssl::UniquePtr<X509_EXTENSION> ext = MakeCachedExt(spec);
+    if (!ext) {
+      return false;
+    }
+    ERR_clear_error();
+    void *decoded = X509V3_EXT_d2i(ext.get());
+    ErrorList errors = DrainErrors();
+    out_errors->insert(out_errors->end(), errors.begin(), errors.end());
+    if (decoded != nullptr) {
+      X509V3_EXT_free(type.nid, decoded);
+    }
+    switch (spec.kind) {
+      case CachedExtKind::kValid0:
+      case CachedExtKind::kValid1: {
+        if (decoded == nullptr) {
+          return false;
+        }
+        size_t i = spec.kind == CachedExtKind::kValid0 ? 0 : 1;
+        type.cache(out, i, type.valid[i]);
+        break;
+      }
+      case CachedExtKind::kUndecodable:
+      case CachedExtKind::kTrailingData:
+        if (decoded != nullptr || errors.empty()) {
+          return false;
+        }
+        out->flags |= EXFLAG_INVALID;
+        break;
+    }
+  }
+  for (const auto &spec : exts) {
+    if (!spec.critical) {
+      continue;
+    }
+    const CachedExtensionType *type = FindCachedExtensionType(spec.nid);
+    if (type == nullptr || !type->critical_supported) {
+      out->flags |= EXFLAG_CRITICAL;
+    }
+  }
+  return true;
+}
+
+// ExpectCachedState checks that the extension cache of |x509|, which has
+// already been filled, matches |expected|, through the public getters and the
+// cached fields themselves.
+static void ExpectCachedState(X509 *x509, const CachedState &expected) {
+  EXPECT_EQ(expected.flags, X509_get_extension_flags(x509));
+  const bool valid = !(expected.flags & EXFLAG_INVALID);
+  EXPECT_EQ(valid ? 1 : 0, X509_check_purpose(x509, -1, 0));
+
+  // The getters report nothing for an invalid certificate.
+  EXPECT_EQ(valid && (expected.flags & EXFLAG_BCONS) ? expected.pathlen : -1,
+            X509_get_pathlen(x509));
+  uint32_t kusage = 0, xkusage = 0;
+  if (valid) {
+    kusage = (expected.flags & EXFLAG_KUSAGE) ? expected.kusage : UINT32_MAX;
+    xkusage = (expected.flags & EXFLAG_XKUSAGE) ? expected.xkusage : UINT32_MAX;
+  }
+  EXPECT_EQ(kusage, X509_get_key_usage(x509));
+  EXPECT_EQ(xkusage, X509_get_extended_key_usage(x509));
+  const bool is_ca = valid && (expected.flags & EXFLAG_BCONS) &&
+                     (expected.flags & EXFLAG_CA) &&
+                     (!(expected.flags & EXFLAG_KUSAGE) ||
+                      (expected.kusage & X509v3_KU_KEY_CERT_SIGN));
+  EXPECT_EQ(is_ca ? 1 : 0, X509_check_ca(x509));
+  EXPECT_EQ(valid ? x509->skid : nullptr, X509_get0_subject_key_id(x509));
+  EXPECT_EQ(valid && x509->akid != nullptr ? x509->akid->keyid : nullptr,
+            X509_get0_authority_key_id(x509));
+
+  // The cached fields, whether or not the certificate is valid.
+  EXPECT_EQ(expected.pathlen, x509->ex_pathlen);
+  EXPECT_EQ(expected.kusage, x509->ex_kusage);
+  EXPECT_EQ(expected.xkusage, x509->ex_xkusage);
+  EXPECT_EQ(expected.nscert, x509->ex_nscert);
+  auto expect_field = [](const char *name, bool present,
+                         const std::vector<uint8_t> &want,
+                         const std::function<int(uint8_t **)> &i2d) {
+    SCOPED_TRACE(name);
+    if (want.empty()) {
+      EXPECT_FALSE(present);
+      return;
+    }
+    ASSERT_TRUE(present);
+    uint8_t *der = nullptr;
+    int der_len = i2d(&der);
+    bssl::UniquePtr<uint8_t> free_der(der);
+    ASSERT_GT(der_len, 0);
+    EXPECT_EQ(Bytes(want), Bytes(der, der_len));
+  };
+  expect_field(
+      "skid", x509->skid != nullptr, expected.skid,
+      [&](uint8_t **out) { return i2d_ASN1_OCTET_STRING(x509->skid, out); });
+  expect_field(
+      "akid", x509->akid != nullptr, expected.akid,
+      [&](uint8_t **out) { return i2d_AUTHORITY_KEYID(x509->akid, out); });
+  expect_field(
+      "altname", x509->altname != nullptr, expected.altname,
+      [&](uint8_t **out) { return i2d_GENERAL_NAMES(x509->altname, out); });
+  expect_field("nc", x509->nc != nullptr, expected.nc, [&](uint8_t **out) {
+    return ASN1_item_i2d(reinterpret_cast<ASN1_VALUE *>(x509->nc), out,
+                         ASN1_ITEM_rptr(NAME_CONSTRAINTS));
+  });
+  expect_field(
+      "crldp", x509->crldp != nullptr, expected.crldp,
+      [&](uint8_t **out) { return i2d_CRL_DIST_POINTS(x509->crldp, out); });
+}
+
+// When an extension type |x509v3_cache_extensions| decodes appears twice, the
+// certificate is invalid and neither copy is decoded, even when one copy is
+// undecodable. The undecodable copy must not leave a decoding error, and no
+// field may be cached from the valid copy.
+TEST(X509Test, DuplicateCachedExtensionWithUndecodableCopy) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> root =
+      MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(X509_sign(root.get(), key.get(), EVP_sha256()));
+
+  for (const auto &type : CachedExtensionTypes()) {
+    SCOPED_TRACE(OBJ_nid2sn(type.nid));
+    const CachedExtSpec undecodable = {type.nid, CachedExtKind::kUndecodable,
+                                       /*critical=*/false};
+
+    // Alone, the undecodable copy is decoded, which leaves an ASN.1 error. This
+    // shows the first use of a certificate from |MakeCertWithCachedExts| is
+    // what decodes its extensions.
+    {
+      SCOPED_TRACE("undecodable copy alone");
+      const std::vector<CachedExtSpec> exts = {undecodable};
+      CachedState expected;
+      ErrorList expected_errors;
+      ASSERT_TRUE(ExpectedCachedState(exts, &expected, &expected_errors));
+      ASSERT_FALSE(expected_errors.empty());
+      EXPECT_EQ(ERR_LIB_ASN1, expected_errors[0].first);
+      bssl::UniquePtr<X509> cert = MakeCertWithCachedExts(key.get(), exts);
+      ASSERT_TRUE(cert);
+      ERR_clear_error();
+      EXPECT_EQ(0, X509_check_purpose(cert.get(), -1, 0));
+      EXPECT_EQ(expected_errors, DrainErrors());
+      ExpectCachedState(cert.get(), expected);
+    }
+
+    for (bool valid_critical : {false, true}) {
+      SCOPED_TRACE(valid_critical ? "valid copy critical"
+                                  : "valid copy non-critical");
+      const CachedExtSpec valid = {type.nid, CachedExtKind::kValid0,
+                                   valid_critical};
+      for (bool valid_first : {true, false}) {
+        SCOPED_TRACE(valid_first ? "valid copy first" : "valid copy second");
+        for (bool adjacent : {true, false}) {
+          SCOPED_TRACE(adjacent ? "adjacent" : "not adjacent");
+          std::vector<CachedExtSpec> exts;
+          exts.push_back(valid_first ? valid : undecodable);
+          if (!adjacent) {
+            exts.push_back(kUnknownCachedExtSpec);
+          }
+          exts.push_back(valid_first ? undecodable : valid);
+          if (adjacent) {
+            exts.push_back(kUnknownCachedExtSpec);
+          }
+          CachedState expected;
+          ErrorList expected_errors;
+          ASSERT_TRUE(ExpectedCachedState(exts, &expected, &expected_errors));
+          ASSERT_TRUE(expected.flags & EXFLAG_INVALID);
+          ASSERT_EQ(ErrorList(), expected_errors);
+
+          bssl::UniquePtr<X509> cert = MakeCertWithCachedExts(key.get(), exts);
+          ASSERT_TRUE(cert);
+          ASSERT_EQ(2, CountExtensions(cert.get(), type.nid));
+
+          // The first use fills the cache. It must not decode either copy.
+          ERR_clear_error();
+          EXPECT_EQ(0, X509_check_purpose(cert.get(), -1, 0));
+          EXPECT_EQ(ErrorList(), DrainErrors());
+          ExpectCachedState(cert.get(), expected);
+
+          int critical = 0;
+          EXPECT_EQ(nullptr, X509_get_ext_d2i(cert.get(), type.nid, &critical,
+                                              /*out_idx=*/nullptr));
+          EXPECT_EQ(-2, critical);
+          EXPECT_EQ(ErrorList(), DrainErrors());
+          EXPECT_EQ(X509_V_ERR_INVALID_EXTENSION,
+                    Verify(cert.get(), {root.get()}, {}, {}));
+        }
+      }
+    }
+  }
+}
+
+// When one extension type |x509v3_cache_extensions| decodes fails, the
+// certificate is invalid, that type caches nothing, and every other type is
+// cached as usual. In particular, a duplicated type caches no field from
+// either copy.
+TEST(X509Test, CachedExtensionFieldsAfterFailure) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+
+  // With no failure, every type is cached.
+  {
+    std::vector<CachedExtSpec> exts;
+    for (const auto &type : CachedExtensionTypes()) {
+      exts.push_back({type.nid, CachedExtKind::kValid0, /*critical=*/false});
+    }
+    CachedState expected;
+    ErrorList expected_errors;
+    ASSERT_TRUE(ExpectedCachedState(exts, &expected, &expected_errors));
+    EXPECT_EQ(
+        static_cast<uint32_t>(EXFLAG_SET | EXFLAG_BCONS | EXFLAG_CA |
+                              EXFLAG_KUSAGE | EXFLAG_XKUSAGE | EXFLAG_NSCERT),
+        expected.flags);
+    bssl::UniquePtr<X509> cert = MakeCertWithCachedExts(key.get(), exts);
+    ASSERT_TRUE(cert);
+    ERR_clear_error();
+    EXPECT_EQ(1, X509_check_purpose(cert.get(), -1, 0));
+    EXPECT_EQ(ErrorList(), DrainErrors());
+    ExpectCachedState(cert.get(), expected);
+  }
+
+  const struct {
+    const char *name;
+    std::vector<CachedExtKind> copies;
+  } kFailures[] = {
+      {"duplicate, both valid",
+       {CachedExtKind::kValid0, CachedExtKind::kValid1}},
+      {"duplicate, second undecodable",
+       {CachedExtKind::kValid0, CachedExtKind::kUndecodable}},
+      {"duplicate, first undecodable",
+       {CachedExtKind::kUndecodable, CachedExtKind::kValid0}},
+      {"undecodable", {CachedExtKind::kUndecodable}},
+      {"trailing data", {CachedExtKind::kTrailingData}},
+  };
+  for (const auto &failing : CachedExtensionTypes()) {
+    SCOPED_TRACE(OBJ_nid2sn(failing.nid));
+    for (const auto &failure : kFailures) {
+      SCOPED_TRACE(failure.name);
+      // Every type once, valid, in decoding order, except that |failing| is
+      // |failure.copies[0]|. Any second copy comes last.
+      std::vector<CachedExtSpec> exts;
+      for (const auto &type : CachedExtensionTypes()) {
+        exts.push_back({type.nid,
+                        type.nid == failing.nid ? failure.copies[0]
+                                                : CachedExtKind::kValid0,
+                        /*critical=*/false});
+      }
+      exts.push_back(kUnknownCachedExtSpec);
+      for (size_t i = 1; i < failure.copies.size(); i++) {
+        exts.push_back({failing.nid, failure.copies[i], /*critical=*/false});
+      }
+      CachedState expected;
+      ErrorList expected_errors;
+      ASSERT_TRUE(ExpectedCachedState(exts, &expected, &expected_errors));
+      ASSERT_TRUE(expected.flags & EXFLAG_INVALID);
+
+      bssl::UniquePtr<X509> cert = MakeCertWithCachedExts(key.get(), exts);
+      ASSERT_TRUE(cert);
+      ASSERT_EQ(static_cast<int>(failure.copies.size()),
+                CountExtensions(cert.get(), failing.nid));
+      ERR_clear_error();
+      EXPECT_EQ(0, X509_check_purpose(cert.get(), -1, 0));
+      EXPECT_EQ(expected_errors, DrainErrors());
+      ExpectCachedState(cert.get(), expected);
+
+      int critical = 0;
+      EXPECT_EQ(nullptr, X509_get_ext_d2i(cert.get(), failing.nid, &critical,
+                                          /*out_idx=*/nullptr));
+      EXPECT_EQ(failure.copies.size() > 1 ? -2 : 0, critical);
+      ERR_clear_error();
+    }
+  }
+}
+
+// Several extension types |x509v3_cache_extensions| decodes may fail in one
+// certificate, in different ways. Each failure is handled on its own, and the
+// other types are still cached.
+TEST(X509Test, MultipleCachedExtensionFailures) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> root =
+      MakeTestCert("Root", "Root", key.get(), /*is_ca=*/true);
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(X509_sign(root.get(), key.get(), EVP_sha256()));
+
+  using K = CachedExtKind;
+  const CachedExtSpec kUnknown = kUnknownCachedExtSpec;
+  const struct {
+    const char *name;
+    std::vector<CachedExtSpec> exts;
+  } kTests[] = {
+      {"no failure, reverse order",
+       {
+           {NID_crl_distribution_points, K::kValid1, false},
+           {NID_name_constraints, K::kValid1, true},
+           kUnknown,
+           {NID_subject_alt_name, K::kValid1, false},
+           {NID_authority_key_identifier, K::kValid1, false},
+           {NID_subject_key_identifier, K::kValid1, false},
+           {NID_netscape_cert_type, K::kValid1, false},
+           {NID_ext_key_usage, K::kValid1, false},
+           {NID_key_usage, K::kValid1, true},
+           {NID_basic_constraints, K::kValid1, true},
+       }},
+      {"undecodable basicConstraints, duplicate subjectAltName",
+       {
+           {NID_subject_alt_name, K::kValid0, false},
+           {NID_basic_constraints, K::kUndecodable, true},
+           {NID_key_usage, K::kValid0, true},
+           {NID_ext_key_usage, K::kValid0, false},
+           kUnknown,
+           {NID_netscape_cert_type, K::kValid0, false},
+           {NID_subject_key_identifier, K::kValid0, false},
+           {NID_authority_key_identifier, K::kValid0, false},
+           {NID_name_constraints, K::kValid0, true},
+           {NID_crl_distribution_points, K::kValid0, false},
+           {NID_subject_alt_name, K::kValid1, false},
+       }},
+      {"trailing-data keyUsage, undecodable authorityKeyIdentifier, duplicate "
+       "nameConstraints",
+       {
+           {NID_name_constraints, K::kUndecodable, false},
+           {NID_basic_constraints, K::kValid0, true},
+           {NID_key_usage, K::kTrailingData, true},
+           {NID_ext_key_usage, K::kValid0, false},
+           {NID_netscape_cert_type, K::kValid0, false},
+           kUnknown,
+           {NID_subject_key_identifier, K::kValid0, false},
+           {NID_authority_key_identifier, K::kUndecodable, false},
+           {NID_subject_alt_name, K::kValid0, false},
+           {NID_name_constraints, K::kValid0, true},
+           {NID_crl_distribution_points, K::kValid0, false},
+       }},
+      {"duplicate basicConstraints, undecodable extKeyUsage, trailing-data "
+       "cRLDistributionPoints",
+       {
+           {NID_crl_distribution_points, K::kTrailingData, false},
+           {NID_basic_constraints, K::kValid0, true},
+           {NID_key_usage, K::kValid0, false},
+           {NID_ext_key_usage, K::kUndecodable, false},
+           {NID_netscape_cert_type, K::kValid0, false},
+           {NID_subject_key_identifier, K::kValid0, false},
+           kUnknown,
+           {NID_authority_key_identifier, K::kValid0, false},
+           {NID_subject_alt_name, K::kValid0, false},
+           {NID_name_constraints, K::kValid0, false},
+           {NID_basic_constraints, K::kTrailingData, false},
+       }},
+      {"duplicate critical subjectKeyIdentifier, trailing-data nsCertType, "
+       "undecodable subjectAltName",
+       {
+           {NID_subject_alt_name, K::kUndecodable, false},
+           {NID_subject_key_identifier, K::kValid0, true},
+           {NID_basic_constraints, K::kValid1, false},
+           {NID_key_usage, K::kValid1, false},
+           {NID_ext_key_usage, K::kValid1, false},
+           {NID_netscape_cert_type, K::kTrailingData, false},
+           {NID_authority_key_identifier, K::kValid1, false},
+           {NID_name_constraints, K::kValid1, false},
+           {NID_crl_distribution_points, K::kValid1, false},
+           kUnknown,
+           {NID_subject_key_identifier, K::kValid1, false},
+       }},
+      {"duplicate keyUsage, duplicate authorityKeyIdentifier",
+       {
+           {NID_key_usage, K::kValid0, false},
+           {NID_authority_key_identifier, K::kTrailingData, false},
+           {NID_basic_constraints, K::kValid0, false},
+           {NID_ext_key_usage, K::kValid0, false},
+           {NID_netscape_cert_type, K::kValid0, false},
+           {NID_subject_key_identifier, K::kValid0, false},
+           kUnknown,
+           {NID_subject_alt_name, K::kValid0, false},
+           {NID_name_constraints, K::kValid0, false},
+           {NID_crl_distribution_points, K::kValid0, false},
+           {NID_authority_key_identifier, K::kValid0, false},
+           {NID_key_usage, K::kUndecodable, false},
+       }},
+      {"every type fails",
+       {
+           {NID_crl_distribution_points, K::kValid0, false},
+           {NID_basic_constraints, K::kUndecodable, false},
+           {NID_key_usage, K::kTrailingData, false},
+           {NID_ext_key_usage, K::kValid0, false},
+           {NID_netscape_cert_type, K::kUndecodable, false},
+           {NID_subject_key_identifier, K::kTrailingData, false},
+           {NID_authority_key_identifier, K::kUndecodable, false},
+           {NID_subject_alt_name, K::kTrailingData, false},
+           kUnknown,
+           {NID_name_constraints, K::kUndecodable, false},
+           {NID_ext_key_usage, K::kValid1, false},
+           {NID_crl_distribution_points, K::kTrailingData, false},
+       }},
+  };
+  for (const auto &t : kTests) {
+    SCOPED_TRACE(t.name);
+    CachedState expected;
+    ErrorList expected_errors;
+    ASSERT_TRUE(ExpectedCachedState(t.exts, &expected, &expected_errors));
+    bssl::UniquePtr<X509> cert = MakeCertWithCachedExts(key.get(), t.exts);
+    ASSERT_TRUE(cert);
+    const bool valid = !(expected.flags & EXFLAG_INVALID);
+    ERR_clear_error();
+    EXPECT_EQ(valid ? 1 : 0, X509_check_purpose(cert.get(), -1, 0));
+    EXPECT_EQ(expected_errors, DrainErrors());
+    ExpectCachedState(cert.get(), expected);
+    EXPECT_EQ(valid ? X509_V_OK : X509_V_ERR_INVALID_EXTENSION,
+              Verify(cert.get(), {root.get()}, {}, {}));
+  }
 }
 
 // MakeCachedExtensionsCRL returns a CRL carrying every extension |crl_cb|
@@ -10647,4 +12054,19 @@ TEST(X509Test, BlockedSPKIAtDepth) {
                    {sk_X509_value(certs.get(), 1)}, /*crls=*/{},
                    /*flags=*/0, /*configure_callback=*/nullptr, &depth));
   EXPECT_EQ(1, depth);
+}
+
+// In AWS-LC, |X509_PURPOSE_get0| and |X509_PURPOSE_get_by_sname| use zero-based
+// indices, which differ from |X509_PURPOSE_*| IDs. BoringSSL has since merged
+// the two, so pin the index semantics against a silent change in a future
+// sync.
+TEST(X509Test, PurposeIndices) {
+  for (int i = 0; i < X509_PURPOSE_get_count(); i++) {
+    const X509_PURPOSE *purpose = X509_PURPOSE_get0(i);
+    ASSERT_TRUE(purpose);
+    EXPECT_EQ(i, X509_PURPOSE_get_by_id(X509_PURPOSE_get_id(purpose)));
+    EXPECT_EQ(i, X509_PURPOSE_get_by_sname(X509_PURPOSE_get0_sname(purpose)));
+  }
+  EXPECT_FALSE(X509_PURPOSE_get0(-1));
+  EXPECT_FALSE(X509_PURPOSE_get0(X509_PURPOSE_get_count()));
 }

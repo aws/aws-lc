@@ -871,10 +871,6 @@ _vpaes_schedule_mangle:
 ${PREFIX}_set_encrypt_key:
 .cfi_startproc
 	_CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern        BORINGSSL_function_hit
-       movb \$1, BORINGSSL_function_hit+5(%rip)
-#endif
 
 ___
 $code.=<<___ if ($win64);
@@ -983,10 +979,6 @@ $code.=<<___;
 ${PREFIX}_encrypt:
 .cfi_startproc
 	_CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern        BORINGSSL_function_hit
-       movb \$1, BORINGSSL_function_hit+4(%rip)
-#endif
 ___
 $code.=<<___ if ($win64);
 	lea	-0xb8(%rsp),%rsp

@@ -84,9 +84,6 @@ int RSAZ_mod_exp_avx512_x2(uint64_t *res1,
                            uint64_t k0_2,
                            int modlen)
 {
-#ifdef BORINGSSL_DISPATCH_TEST
-    BORINGSSL_function_hit[8] = 1;
-#endif
     typedef void (*AMM)(uint64_t *res, const uint64_t *a,
                         const uint64_t *b, const uint64_t *m, uint64_t k0);
     int ret = 0;

@@ -564,10 +564,6 @@ _aesni_gcm_encrypt:
 
 
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	movb	$1,_BORINGSSL_function_hit+2(%rip)
-#endif
 	xorq	%rax,%rax
 
 
