@@ -1,14 +1,11 @@
 // Copyright Amazon.com Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
-// The FIPS build on macOS/iOS/Windows is different than the build on Linux.
-// Apple's and Windows' linkers don't support linker scripts so we have to build
-// the module in a different way. This file is compiled twice:
+// The FIPS shared builds on macOS, iOS, and Windows use marker objects instead
+// of the ELF linker script. This file is compiled twice:
 //    - with AWSLC_FIPS_SHARED_START flag to generate the start marker object file
 //    - with AWSLC_FIPS_SHARED_END flag to generate the end marker object file
-// The two generated files are used to link with the module bcm.o such that
-// the final module object has start and end markers for  __text and __const
-// sections that are used for the integrity check.
+// The markers bracket the module's code and read-only data for the integrity check.
 
 #include <stdio.h>
 #include <stdint.h>
@@ -50,6 +47,10 @@ const uint8_t BORINGSSL_bcm_rodata_start[16] =
 
 // Dummy but not empty function and array to avoid the compiler completely
 // optimizing out the symbols.
+#if defined(__APPLE__)
+// Apple's linker moves cold functions last, so make the end marker cold too.
+__attribute__((cold))
+#endif
 const uint8_t *BORINGSSL_bcm_text_end(void){
   return NULL;
 }

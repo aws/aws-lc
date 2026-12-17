@@ -1799,10 +1799,6 @@ $L$SEH_begin_sha256_block_data_order_hw:
 
 
 
-%ifdef BORINGSSL_DISPATCH_TEST
-EXTERN	BORINGSSL_function_hit
-	mov	BYTE[((BORINGSSL_function_hit+6))],1
-%endif
 _CET_ENDBR
 	lea	rsp,[((-88))+rsp]
 	movaps	XMMWORD[(-8-80)+rax],xmm6

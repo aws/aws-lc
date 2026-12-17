@@ -82,6 +82,10 @@ OPENSSL_INLINE int CRYPTO_is_MOVBE_capable(void) {
   return (OPENSSL_ia32cap_get()[1] & (1 << 22)) != 0;
 }
 
+OPENSSL_INLINE int CRYPTO_is_POPCNT_capable(void) {
+  return (OPENSSL_ia32cap_get()[1] & (1u << 23)) != 0;
+}
+
 OPENSSL_INLINE int CRYPTO_is_AESNI_capable(void) {
   return (OPENSSL_ia32cap_get()[1] & (1 << 25)) != 0;
 }
@@ -257,6 +261,10 @@ OPENSSL_INLINE int CRYPTO_is_ARMv8_wide_multiplier_capable(void) {
 OPENSSL_INLINE int CRYPTO_is_ARMv8_DIT_capable(void) {
   return (OPENSSL_armcap_P & (ARMV8_DIT | ARMV8_DIT_ALLOWED)) ==
     (ARMV8_DIT | ARMV8_DIT_ALLOWED);
+}
+
+OPENSSL_INLINE int CRYPTO_is_ARMv8_SB_capable(void) {
+  return (OPENSSL_armcap_P & ARMV8_SB) != 0;
 }
 
 OPENSSL_INLINE int CRYPTO_is_ARMv8_RNDR_capable(void) {

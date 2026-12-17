@@ -35,7 +35,7 @@ A build's AWS-LC version can be queried at runtime via the `awslc_version_string
 OPENSSL_EXPORT const char *awslc_version_string(void);
 ```
 
-AWS-LC version numbers are independent of the FIPS version number. A bump in either does not imply a bump in the other. To identify the FIPS submission a build corresponds to, use `FIPS_version` (see [FIPS version number](#fips-version-number)).
+AWS-LC version numbers are independent of the FIPS version number. A bump in either does not imply a bump in the other. To identify the FIPS submission a build corresponds to, use `FIPS_version` on AWS-LC FIPS 5 and later, and `awslc_version_string` on the earlier FIPS branches (see [FIPS version number](#fips-version-number)).
 
 ## FIPS version number
 
@@ -47,7 +47,7 @@ The FIPS version number is decoupled from the AWS-LC version number. A build's F
 OPENSSL_EXPORT uint32_t FIPS_version(void);
 ```
 
-Prior to this scheme, AWS-LC version numbers and FIPS version numbers were coupled (for example, AWS-LC FIPS 3.0 corresponded to the third FIPS submission). That coupling has been removed. Earlier FIPS branches still carry version numbers matching their FIPS version number, and their FIPS version number is documented in the security policy published alongside each validation.
+Prior to this scheme, AWS-LC version numbers and FIPS version numbers were coupled (for example, AWS-LC FIPS 3.0 corresponded to the third FIPS submission). That coupling was removed starting with AWS-LC FIPS 5. The AWS-LC FIPS 2.x, 3.x, and 4.x branches were cut before then, so the major number of their AWS-LC version is still their FIPS version number. On these branches, `FIPS_version` always returns 0. Use `awslc_version_string` to identify the module instead. On a 4.x build, for example, it returns a version such as `4.3.0`.
 
 ## Release types
 
@@ -141,3 +141,5 @@ FIPS branches published before this scheme have the following deprecation timeli
 | AWS-LC FIPS 3.x   | February 2030      |
 
 After a branch reaches end of support, security fixes will no longer be backported. Consumers on these branches should migrate to mainline or to the FIPS 4.x LTS branch before the listed date.
+
+Later releases on the 2.x, 3.x, and 4.x branches are covered by the FIPS validation of the branch they're on, as described under [Validations](crypto/fipsmodule/FIPS.md#validations) in FIPS.md.

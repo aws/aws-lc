@@ -613,10 +613,6 @@ aesni_gcm_encrypt:
 
 $L$SEH_begin_aesni_gcm_encrypt_1:
 _CET_ENDBR
-%ifdef BORINGSSL_DISPATCH_TEST
-EXTERN	BORINGSSL_function_hit
-	mov	BYTE[((BORINGSSL_function_hit+2))],1
-%endif
 	xor	rax,rax
 
 
