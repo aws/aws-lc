@@ -179,7 +179,21 @@ int awslc_prov_rsa_check_private(const void *rsa) {
   return RSA_check_key(key);
 }
 
-void *awslc_prov_rsa_generate(unsigned bits) {
+typedef struct {
+  AWSLC_PROV_GEN_PROGRESS progress;
+  void *arg;
+} AWSLC_PROV_GEN_PROGRESS_ARG;
+
+static int awslc_prov_gen_progress(int event, int n, BN_GENCB *cb) {
+  const AWSLC_PROV_GEN_PROGRESS_ARG *progress = BN_GENCB_get_arg(cb);
+
+  return progress->progress(event, n, progress->arg);
+}
+
+void *awslc_prov_rsa_generate(unsigned bits, AWSLC_PROV_GEN_PROGRESS progress,
+                              void *arg) {
+  AWSLC_PROV_GEN_PROGRESS_ARG progress_arg = {progress, arg};
+  BN_GENCB gencb;
   RSA *rsa = NULL;
 
   if (bits > (unsigned)INT_MAX) {
@@ -189,7 +203,9 @@ void *awslc_prov_rsa_generate(unsigned bits) {
   if (rsa == NULL) {
     return NULL;
   }
-  if (!RSA_generate_key_fips(rsa, (int)bits, NULL)) {
+  BN_GENCB_set(&gencb, awslc_prov_gen_progress, &progress_arg);
+  if (!RSA_generate_key_fips(rsa, (int)bits,
+                             progress == NULL ? NULL : &gencb)) {
     RSA_free(rsa);
     return NULL;
   }

@@ -129,7 +129,7 @@ TEST(BackendBnTest, ProbesSizeAndRefusesUndersizedOutput) {
 class BackendRsaTest : public ::testing::Test {
  protected:
   static void SetUpTestSuite() {
-    key_ = awslc_prov_rsa_generate(2048);
+    key_ = awslc_prov_rsa_generate(2048, nullptr, nullptr);
     if (key_ == nullptr) {
       return;
     }

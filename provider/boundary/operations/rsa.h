@@ -52,9 +52,15 @@ int awslc_prov_rsa_check_keypair(void *rsa);
 int awslc_prov_rsa_check_public(const void *rsa);
 int awslc_prov_rsa_check_private(const void *rsa);
 
+// A key generation progress report, as BN_GENCB_call makes. Returning 0 aborts
+// the generation.
+typedef int (*AWSLC_PROV_GEN_PROGRESS)(int event, int n, void *arg);
+
 // A new two-prime key with e = 65537 by FIPS 186-5 key generation, or NULL.
-// AWS-LC refuses a |bits| under 2048 or not a multiple of 128.
-void *awslc_prov_rsa_generate(unsigned bits);
+// AWS-LC refuses a |bits| under 2048 or not a multiple of 128. A NULL
+// |progress| reports nothing.
+void *awslc_prov_rsa_generate(unsigned bits, AWSLC_PROV_GEN_PROGRESS progress,
+                              void *arg);
 
 #if defined(__cplusplus)
 }  // extern "C"

@@ -265,6 +265,19 @@ static int awslc_prov_rsa_read_components(
   if (!include_private) {
     return 1;
   }
+  // Ahead of the d check: deriving without both factors is refused even when
+  // the key would otherwise import as public.
+  p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_RSA_DERIVE_FROM_PQ);
+  if (p != NULL &&
+      (!OSSL_PARAM_get_int(p, &derive) ||
+       (derive != 0 &&
+        (OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_RSA_FACTOR1) == NULL ||
+         OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_RSA_FACTOR2) ==
+             NULL)))) {
+    AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER,
+                           OSSL_PKEY_PARAM_RSA_DERIVE_FROM_PQ);
+    return 0;
+  }
   if (!awslc_prov_param_get_bn(provctx, params, OSSL_PKEY_PARAM_RSA_D,
                                &components[AWSLC_PROV_RSA_D])) {
     return 0;
@@ -293,9 +306,7 @@ static int awslc_prov_rsa_read_components(
     crt += components[c].data != NULL;
   }
   // Deriving the CRT values from p and q matters only when they are missing.
-  p = OSSL_PARAM_locate_const(params, OSSL_PKEY_PARAM_RSA_DERIVE_FROM_PQ);
-  if (p != NULL && (!OSSL_PARAM_get_int(p, &derive) ||
-                    (derive != 0 && crt != AWSLC_PROV_RSA_CRT_COUNT))) {
+  if (derive != 0 && crt != AWSLC_PROV_RSA_CRT_COUNT) {
     AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER,
                            OSSL_PKEY_PARAM_RSA_DERIVE_FROM_PQ);
     return 0;
@@ -577,15 +588,30 @@ static const OSSL_PARAM *awslc_prov_rsa_gen_gettable_params(void *genctx,
   return awslc_prov_rsa_gen_gettable;
 }
 
+typedef struct {
+  OSSL_CALLBACK *callback;
+  void *cbarg;
+} AWSLC_PROV_RSA_GEN_CALLBACK;
+
+static int awslc_prov_rsa_gen_progress(int event, int n, void *arg) {
+  const AWSLC_PROV_RSA_GEN_CALLBACK *cb =
+      (const AWSLC_PROV_RSA_GEN_CALLBACK *)arg;
+  OSSL_PARAM params[] = {
+      OSSL_PARAM_construct_int(OSSL_GEN_PARAM_POTENTIAL, &event),
+      OSSL_PARAM_construct_int(OSSL_GEN_PARAM_ITERATION, &n),
+      OSSL_PARAM_construct_end()};
+
+  return cb->callback(params, cb->cbarg);
+}
+
 static void *awslc_prov_rsa_gen(void *genctx, OSSL_CALLBACK *callback,
                                 void *cbarg) {
   AWSLC_PROV_RSA_GEN_CTX *gctx = (AWSLC_PROV_RSA_GEN_CTX *)genctx;
+  // Returning 0 from |callback| is how a caller cancels keygen.
+  AWSLC_PROV_RSA_GEN_CALLBACK cb = {callback, cbarg};
   AWSLC_PROV_RSA_KEY *key = NULL;
   AWSLC_PROV_CALL call;
 
-  // This callback is used to report progress, we don't bother.
-  (void)callback;
-  (void)cbarg;
   if (gctx == NULL) {
     return NULL;
   }
@@ -595,7 +621,9 @@ static void *awslc_prov_rsa_gen(void *genctx, OSSL_CALLBACK *callback,
   }
 
   awslc_prov_call_begin(&call, gctx->provctx);
-  key->rsa = awslc_prov_rsa_generate(gctx->bits);
+  // |callback| runs inside this bracket, so it must not re-enter the provider.
+  key->rsa = awslc_prov_rsa_generate(
+      gctx->bits, callback == NULL ? NULL : awslc_prov_rsa_gen_progress, &cb);
   gctx->fips_approved =
       key->rsa != NULL && awslc_prov_ctx_is_fips(gctx->provctx);
   if (!AWSLC_PROV_CALL_END_CHECK_APPROVED(
