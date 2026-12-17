@@ -2443,6 +2443,10 @@ TEST(X509Test, CRLDistributionPointScope) {
     EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
               Verify(leaf.get(), {root.get()}, {root.get()},
                      {crl_a.get(), crl_b.get()}, X509_V_FLAG_CRL_CHECK));
+    // CRL-B matches only DP1. Without the skip, it would be in scope.
+    EXPECT_EQ(X509_V_ERR_DIFFERENT_CRL_SCOPE,
+              Verify(leaf.get(), {root.get()}, {root.get()}, {crl_b.get()},
+                     X509_V_FLAG_CRL_CHECK));
   }
 
   // Scenario 3: Leaf with two clean DPs, kCRLURI and kOtherURI. Check one CRL
