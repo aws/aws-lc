@@ -100,6 +100,11 @@ TEST(SHATest, SHA512ABI) {
       CHECK_ABI(sha512_block_data_order_hw, ctx.h, kBuf, blocks);
     }
 #endif
+#if defined(SHA512_ASM_AVX2) && !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+    if (sha512_avx2_capable()) {
+      CHECK_ABI(sha512_block_data_order_avx2, ctx.h, kBuf, blocks);
+    }
+#endif
 #if defined(SHA512_ASM_AVX) && !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
     if (sha512_avx_capable()) {
       CHECK_ABI(sha512_block_data_order_avx, ctx.h, kBuf, blocks);
@@ -117,3 +122,56 @@ TEST(SHATest, SHA512ABI) {
 }
 
 #endif // defined(SUPPORTS_ABI_TEST) && !defined(SHA1_ALTIVEC)
+
+#if defined(SHA512_ASM_NOHW) && !defined(BORINGSSL_SHARED_LIBRARY)
+// Every SHA-512 block implementation that |SHA512_Update| may dispatch to on
+// this CPU must agree with |sha512_block_data_order_nohw|. The AVX one is
+// checked on any CPU with AVX, so non-Intel CPUs, where the dispatcher skips it
+// for speed, cover it too. The AVX2 implementation processes blocks in pairs,
+// so both odd and even block counts are tested.
+TEST(SHATest, SHA512ImplementationsAgree) {
+  struct Impl {
+    const char *name;
+    void (*block)(uint64_t *state, const uint8_t *data, size_t num);
+  };
+  std::vector<Impl> impls;
+#if defined(SHA512_ASM_HW)
+  if (sha512_hw_capable()) {
+    impls.push_back({"hw", sha512_block_data_order_hw});
+  }
+#endif
+#if defined(SHA512_ASM_AVX2) && !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+  if (sha512_avx2_capable()) {
+    impls.push_back({"avx2", sha512_block_data_order_avx2});
+  }
+#endif
+#if defined(SHA512_ASM_AVX) && !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+  if (CRYPTO_is_AVX_capable() && CRYPTO_is_SSSE3_capable()) {
+    impls.push_back({"avx", sha512_block_data_order_avx});
+  }
+#endif
+#if defined(SHA512_ASM_NEON)
+  if (CRYPTO_is_NEON_capable()) {
+    impls.push_back({"neon", sha512_block_data_order_neon});
+  }
+#endif
+
+  std::vector<uint8_t> buf(SHA512_CBLOCK * 9);
+  for (size_t i = 0; i < buf.size(); i++) {
+    buf[i] = static_cast<uint8_t>(i * 131 + 7);
+  }
+  for (const Impl &impl : impls) {
+    for (size_t blocks = 1; blocks <= 9; blocks++) {
+      SCOPED_TRACE(impl.name);
+      SCOPED_TRACE(blocks);
+      SHA512_CTX want, got;
+      SHA512_Init(&want);
+      SHA512_Init(&got);
+      sha512_block_data_order_nohw(want.h, buf.data(), blocks);
+      impl.block(got.h, buf.data(), blocks);
+      EXPECT_EQ(std::vector<uint64_t>(want.h, want.h + 8),
+                std::vector<uint64_t>(got.h, got.h + 8));
+    }
+  }
+}
+#endif  // SHA512_ASM_NOHW && !BORINGSSL_SHARED_LIBRARY
