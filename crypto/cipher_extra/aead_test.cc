@@ -1380,15 +1380,37 @@ TEST(ChaChaPoly1305Test, ABI) {
   for (size_t len = 0; len <= 1024; len += 5) {
     SCOPED_TRACE(len);
     union chacha20_poly1305_open_data open_ctx = {};
+#if defined(OPENSSL_X86_64)
+    CHECK_ABI(chacha20_poly1305_open_sse41, buf.get(), buf.get(), len,
+              buf.get(), len % 128, &open_ctx);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+    if (chacha20_poly1305_avx2_capable()) {
+      CHECK_ABI(chacha20_poly1305_open_avx2, buf.get(), buf.get(), len,
+                buf.get(), len % 128, &open_ctx);
+    }
+#endif
+#else
     CHECK_ABI(chacha20_poly1305_open, buf.get(), buf.get(), len, buf.get(),
               len % 128, &open_ctx);
+#endif
   }
 
   for (size_t len = 0; len <= 1024; len += 5) {
     SCOPED_TRACE(len);
     union chacha20_poly1305_seal_data seal_ctx = {};
+#if defined(OPENSSL_X86_64)
+    CHECK_ABI(chacha20_poly1305_seal_sse41, buf.get(), buf.get(), len,
+              buf.get(), len % 128, &seal_ctx);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX)
+    if (chacha20_poly1305_avx2_capable()) {
+      CHECK_ABI(chacha20_poly1305_seal_avx2, buf.get(), buf.get(), len,
+                buf.get(), len % 128, &seal_ctx);
+    }
+#endif
+#else
     CHECK_ABI(chacha20_poly1305_seal, buf.get(), buf.get(), len, buf.get(),
               len % 128, &seal_ctx);
+#endif
   }
 }
 #endif  // SUPPORTS_ABI_TEST
