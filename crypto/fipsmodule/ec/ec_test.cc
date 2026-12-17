@@ -2029,6 +2029,32 @@ TEST_P(ECCurveTest, EncodeInfinity) {
                              nullptr, 0, nullptr));
 }
 
+// An invalid conversion form must fail without writing to |buf|, whatever
+// |len| is.
+TEST_P(ECCurveTest, EncodeInvalidForm) {
+  const EC_POINT *g = EC_GROUP_get0_generator(group());
+  const point_conversion_form_t kInvalidForm =
+      static_cast<point_conversion_form_t>(0x55);
+
+  uint8_t buf[2 * EC_MAX_BYTES + 1];
+  for (size_t len : {size_t{0}, size_t{8}, sizeof(buf)}) {
+    SCOPED_TRACE(len);
+    OPENSSL_memset(buf, 0xaa, sizeof(buf));
+    EXPECT_EQ(0u, EC_POINT_point2oct(group(), g, kInvalidForm, buf, len,
+                                     nullptr));
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EC, EC_R_INVALID_FORM));
+    ERR_clear_error();
+    for (uint8_t b : buf) {
+      ASSERT_EQ(0xaa, b);
+    }
+  }
+
+  // Measuring the length also fails.
+  EXPECT_EQ(0u, EC_POINT_point2oct(group(), g, kInvalidForm, nullptr, 0,
+                                   nullptr));
+  ERR_clear_error();
+}
+
 TEST_P(ECCurveTest, ECGroupConvForm) {
   bssl::UniquePtr<BIGNUM> one(BN_new());
   ASSERT_TRUE(one);
