@@ -1071,6 +1071,55 @@ TEST(EVPExtraTest, DigestSignInit) {
   ASSERT_TRUE(EVP_DigestVerifyFinal(md_ctx.get(), sig.data(), sig_len));
 }
 
+TEST(EVPExtraTest, DigestSignVerifyInitRejectsNullKey) {
+  bssl::UniquePtr<EVP_PKEY> rsa_key = LoadExampleRSAKey();
+  ASSERT_TRUE(rsa_key);
+  static const uint8_t kHMACKey[] = "key";
+  bssl::UniquePtr<EVP_PKEY> hmac_key(EVP_PKEY_new_mac_key(
+      EVP_PKEY_HMAC, nullptr, kHMACKey, sizeof(kHMACKey) - 1));
+  ASSERT_TRUE(hmac_key);
+
+  for (bool verify : {false, true}) {
+    SCOPED_TRACE(verify ? "verify" : "sign");
+    auto init = verify ? EVP_DigestVerifyInit : EVP_DigestSignInit;
+
+    bssl::ScopedEVP_MD_CTX fresh_ctx;
+    EXPECT_FALSE(
+        init(fresh_ctx.get(), nullptr, EVP_sha256(), nullptr, nullptr));
+    EXPECT_EQ(ERR_R_PASSED_NULL_PARAMETER, ERR_GET_REASON(ERR_get_error()));
+    EXPECT_EQ(nullptr, EVP_MD_CTX_get_pkey_ctx(fresh_ctx.get()));
+
+    for (EVP_PKEY *key : {rsa_key.get(), hmac_key.get()}) {
+      SCOPED_TRACE(EVP_PKEY_id(key));
+      for (bool external : {false, true}) {
+        SCOPED_TRACE(external);
+        bssl::UniquePtr<EVP_PKEY_CTX> external_ctx;
+        bssl::ScopedEVP_MD_CTX md_ctx;
+        if (external) {
+          external_ctx.reset(EVP_PKEY_CTX_new(key, nullptr));
+          ASSERT_TRUE(external_ctx);
+          EVP_MD_CTX_set_pkey_ctx(md_ctx.get(), external_ctx.get());
+        } else {
+          ASSERT_TRUE(EVP_DigestSignInit(md_ctx.get(), nullptr, EVP_sha256(),
+                                         nullptr, key));
+        }
+
+        // An existing key context bypasses |EVP_PKEY_CTX_new|'s NULL check.
+        EVP_PKEY_CTX *original_ctx = EVP_MD_CTX_get_pkey_ctx(md_ctx.get());
+        EXPECT_FALSE(
+            init(md_ctx.get(), nullptr, EVP_sha256(), nullptr, nullptr));
+        EXPECT_EQ(ERR_R_PASSED_NULL_PARAMETER, ERR_GET_REASON(ERR_get_error()));
+        EXPECT_EQ(original_ctx, EVP_MD_CTX_get_pkey_ctx(md_ctx.get()));
+
+        // Rejecting the NULL key must leave the context reusable.
+        ASSERT_TRUE(EVP_DigestSignInit(md_ctx.get(), nullptr, EVP_sha256(),
+                                       nullptr, key));
+        EXPECT_TRUE(EVP_DigestSignUpdate(md_ctx.get(), kMsg, sizeof(kMsg)));
+      }
+    }
+  }
+}
+
 TEST(EVPExtraTest, DigestSignInitSwitchesFromHMACToExternalRSA) {
   static const uint8_t kHMACKey[] = "key";
   bssl::UniquePtr<EVP_PKEY> hmac_key(EVP_PKEY_new_mac_key(

@@ -63,6 +63,7 @@ static int HMAC_DigestFinal_ex(EVP_MD_CTX *ctx, uint8_t *out_sig,
 static int do_sigver_init(EVP_MD_CTX *ctx, EVP_PKEY_CTX **pctx,
                           const EVP_MD *type, ENGINE *e, EVP_PKEY *pkey,
                           enum evp_sign_verify_t op) {
+  GUARD_PTR(pkey);
   if (ctx->pctx == NULL) {
     ctx->pctx = EVP_PKEY_CTX_new(pkey, e);
   }
