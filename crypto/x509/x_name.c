@@ -216,8 +216,18 @@ err:
 static int x509_name_ex_i2d(ASN1_VALUE **val, unsigned char **out,
                             const ASN1_ITEM *it, int tag, int aclass) {
   X509_NAME *a = (X509_NAME *)*val;
-  if (a->modified && (!x509_name_encode(a) || !x509_name_canon(a))) {
-    return -1;
+  if (a->modified) {
+    if (!x509_name_encode(a)) {
+      return -1;
+    }
+    if (!x509_name_canon(a)) {
+      // |x509_name_encode| cleared |modified|, but |canon_enc| and
+      // |canon_enclen| are not valid. Leave the name marked modified so that
+      // every later call retries and fails, rather than treating the name as
+      // up to date (and, with |canon_enclen| zero, as the empty name).
+      a->modified = 1;
+      return -1;
+    }
   }
   int ret = a->bytes->length;
   if (out != NULL) {

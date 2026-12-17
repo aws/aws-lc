@@ -6839,6 +6839,64 @@ TEST(X509Test, LazyNameCanonicalizationErrors) {
   }
 }
 
+// A name built with |X509_NAME_add_entry| that cannot be canonicalized must
+// keep failing. It must not look like the empty name to |X509_NAME_cmp|,
+// |X509_NAME_hash| or a directoryName name constraint, even though its
+// canonical length is zero.
+TEST(X509Test, LazyNameModifiedCanonicalizationFailure) {
+  bssl::UniquePtr<X509_NAME> bad(X509_NAME_new());
+  ASSERT_TRUE(bad);
+  ASSERT_TRUE(X509_NAME_add_entry_by_txt(
+      bad.get(), "CN", V_ASN1_UTF8STRING,
+      reinterpret_cast<const uint8_t *>("\xff"), 1, -1, 0));
+  bssl::UniquePtr<X509_NAME> empty(X509_NAME_new());
+  ASSERT_TRUE(empty);
+
+  // Every call fails the same way, not just the first.
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(i);
+    EXPECT_LT(i2d_X509_NAME(bad.get(), nullptr), 0);
+    EXPECT_EQ(0, X509_NAME_get0_der(bad.get(), nullptr, nullptr));
+    EXPECT_EQ(-2, X509_NAME_cmp(bad.get(), empty.get()));
+    EXPECT_EQ(-2, X509_NAME_cmp(empty.get(), bad.get()));
+    EXPECT_EQ(0u, X509_NAME_hash(bad.get()));
+  }
+  EXPECT_FALSE(bssl::UniquePtr<X509_NAME>(X509_NAME_dup(bad.get())));
+
+  // A directoryName constraint on the name fails rather than matching every
+  // name, whether the subtree is permitted or excluded.
+  bssl::UniquePtr<X509_NAME> subject(X509_NAME_new());
+  ASSERT_TRUE(subject);
+  ASSERT_TRUE(X509_NAME_add_entry_by_txt(
+      subject.get(), "CN", V_ASN1_UTF8STRING,
+      reinterpret_cast<const uint8_t *>("Subject"), -1, -1, 0));
+  bssl::UniquePtr<X509> cert(X509_new());
+  ASSERT_TRUE(cert);
+  ASSERT_TRUE(X509_set_subject_name(cert.get(), subject.get()));
+  for (bool excluded : {false, true}) {
+    SCOPED_TRACE(excluded);
+    bssl::UniquePtr<NAME_CONSTRAINTS> nc(NAME_CONSTRAINTS_new());
+    ASSERT_TRUE(nc);
+    STACK_OF(GENERAL_SUBTREE) **rule =
+        excluded ? &nc->excludedSubtrees : &nc->permittedSubtrees;
+    *rule = sk_GENERAL_SUBTREE_new_null();
+    ASSERT_TRUE(*rule);
+    bssl::UniquePtr<GENERAL_SUBTREE> subtree(GENERAL_SUBTREE_new());
+    ASSERT_TRUE(subtree);
+    bssl::UniquePtr<X509_NAME> base(X509_NAME_new());
+    ASSERT_TRUE(base);
+    ASSERT_TRUE(X509_NAME_add_entry_by_txt(
+        base.get(), "CN", V_ASN1_UTF8STRING,
+        reinterpret_cast<const uint8_t *>("\xff"), 1, -1, 0));
+    // The failed encoding must not make the name look up to date to the check.
+    EXPECT_LT(i2d_X509_NAME(base.get(), nullptr), 0);
+    GENERAL_NAME_set0_value(subtree->base, GEN_DIRNAME, base.release());
+    ASSERT_TRUE(bssl::PushToStack(*rule, std::move(subtree)));
+    EXPECT_EQ(X509_V_ERR_OUT_OF_MEM,
+              NAME_CONSTRAINTS_check(cert.get(), nc.get()));
+  }
+}
+
 // Modifying a parsed name makes later comparisons use the new contents,
 // whether or not the canonical encoding had been built.
 TEST(X509Test, LazyNameModifiedAfterParse) {
