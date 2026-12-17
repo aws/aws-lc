@@ -6,7 +6,7 @@ A GitHub Action that determines the latest tagged git release following semantic
 
 | Input | Description | Required | Default | Allowed Values |
 |-------|-------------|----------|---------|----------------|
-| `release` | The release type to filter tags by | Yes | `main` | `main`, `fips1`, `fips2`, `fips3` |
+| `release` | The release type to filter tags by | Yes | `main` | `main`, `fips1`, `fips2`, `fips3`, `fips4` |
 | `path` | The path containing the git repository to check | No | `.` | Any valid directory path |
 
 ## Outputs
@@ -19,7 +19,8 @@ A GitHub Action that determines the latest tagged git release following semantic
 ### Tag Formats by Release Type
 
 - For `main` release: Tags in `vX.Y.Z` format (e.g., `v1.2.3`)
-- For `fipsN` releases: Tags in `AWS-LC-FIPS-N.Y.Z` format (e.g., `AWS-LC-FIPS-1.2.3` for `fips1`)
+- For `fips1`, `fips2`, and `fips3`: Tags in `AWS-LC-FIPS-N.Y.Z` format (e.g., `AWS-LC-FIPS-1.2.3` for `fips1`)
+- For `fips4`: Published, non-prerelease GitHub releases tagged exactly `v4.Y.Z`
 
 ## Usage
 
@@ -34,7 +35,7 @@ jobs:
         id: latest-tag
         uses: ./.github/actions/latest-semver-tag
         with:
-          release: 'main'  # Optional: Allowed values: main, fips1, fips2, fips3
+          release: 'main'  # Defaults to main
           path: '.'   # Optional: Directory containing the git repository
       
       - name: Use Latest Tag
@@ -47,19 +48,15 @@ jobs:
 
 This action:
 
-1. Validates the provided `release` input parameter (must be one of: `main`, `fips1`, `fips2`, `fips3`)
-2. Validates that the specified path exists and is a git repository if provided
-3. Fetches all tags from the repository
-4. Based on the release type:
-   - For `main`: Filters tags to only include those that follow the format `vX.Y.Z`
-   - For `fipsN`: Filters tags to only include those that follow the format `AWS-LC-FIPS-N.Y.Z` where N matches the FIPS version
-5. Sorts the tags according to semantic versioning rules
-6. Determines the latest tag (fails if no matching tag is found)
-7. Outputs the latest tag and version (without the prefix)
+1. Validates the `release` input and the repository at `path`.
+2. For `fips4`, queries all pages of GitHub releases for that repository and filters by the format above. For the other selectors, fetches git tags and matches the corresponding tag format.
+3. Sorts matching tags by version and outputs the highest tag and its version without the prefix. Fails if there is no matching tag.
 
 ## Requirements
 
-- The repository must use semantic versioning tags in the appropriate format:
-  - For `main` release: Tags in `vX.Y.Z` format
-  - For `fipsN` releases: Tags in `AWS-LC-FIPS-N.Y.Z` format
-- The checkout action must be configured with `fetch-depth: 0` to fetch all tags
+- `fips4` requires `gh` and an authenticated GitHub CLI environment. In Actions, set `GH_TOKEN: ${{ github.token }}` on the step that uses this action (`contents: read` is sufficient).
+- The other selectors require a checkout that can fetch tags from its git remote.
+
+## Tests
+
+Run `bash .github/actions/latest-semver-tag/test-get-latest-tag.sh` from the repository root. The test uses `jq` and a mocked `gh`; it does not contact GitHub.

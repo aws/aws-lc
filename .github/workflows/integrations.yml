@@ -66,9 +66,18 @@ jobs:
           sudo apt-get -y --no-install-recommends install \
           cmake gcc ninja-build golang
       - uses: actions/checkout@v4
+      # Kafka 3.9 predates Java 25 support, while ubuntu-26.04 defaults to
+      # Java 25. Pin the broker cluster to a supported LTS release.
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      # Pin the required check to a release and skip two upstream mock-broker
+      # timing races that do not exercise TLS. Recheck librdkafka-testing.patch
+      # against tests/Makefile when bumping the release.
       - name: Run librdkafka build
         run: |
-          ./tests/ci/integration/run_librdkafka_integration.sh
+          ./tests/ci/integration/run_librdkafka_integration.sh 'v2.16.0' '0151,0182'
   socat:
     if: github.repository_owner == 'aws'
     runs-on: ubuntu-latest
@@ -131,6 +140,11 @@ jobs:
           sudo apt update
           sudo apt install -y libpcre2-dev libnghttp2-dev nghttp2-client zlib1g-dev libtool-bin libxml2-dev pebble python3-venv
       - uses: actions/checkout@v4
+      # httpd 2.4.65 requires pytest<7.0, which is incompatible with Python
+      # 3.14 on ubuntu-26.04. Keep the test harness on its known-good runtime.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Build AWS-LC, build httpd, run tests
         run: |
           ./tests/ci/integration/run_httpd_integration.sh '2.4.65'

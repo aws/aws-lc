@@ -9,7 +9,7 @@ echo "Building with CMake Version: $(cmake --version)"
 
 BUILD_DIR=$(mktemp -d)
 SRC_DIR="${SRC_DIR:-/awslc}"
-CMAKE_CONFIGURE_ARGS=("${argv[@]}")
+CMAKE_CONFIGURE_ARGS=("$@")
 
 pushd "${BUILD_DIR}"
 

@@ -36,11 +36,25 @@ class Listener {
   ~Listener();
 
   // Init initializes the listener to listen on |port|, which should be of the
-  // form "123".
-  bool Init(const std::string &port);
+  // form "123". A port of "0" binds an ephemeral port chosen by the OS, which
+  // can then be retrieved with |GetLocalPort|. If |loopback| is true, bind
+  // IPv4 loopback only, so local tests do not require IPv6 support.
+  bool Init(const std::string &port, bool loopback = false);
 
-  // Accept sets |*out_sock| to be a socket connected to the listener.
-  bool Accept(int *out_sock);
+  // GetLocalPort returns the TCP port the listener is bound to in host byte
+  // order, or -1 on error. This is primarily useful after binding an ephemeral
+  // port via Init("0").
+  int GetLocalPort() const;
+
+  // Accept sets |*out_sock| to a connected socket and returns true, or returns
+  // false on timeout or error. A positive |timeout_ms| bounds the accept wait
+  // and each blocking read or write on the accepted socket. Otherwise, there
+  // is no timeout.
+  bool Accept(int *out_sock, int timeout_ms = 0);
+
+  // Close stops listening without affecting accepted sockets. It may be called
+  // more than once, but not concurrently with other listener operations.
+  void Close();
 
  private:
   int server_sock_ = -1;

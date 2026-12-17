@@ -39,12 +39,19 @@ jobs:
         with:
           toolchain: ${{ env.RUST_SCRIPT_NIGHTLY_TOOLCHAIN }}
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: 'rustfmt'
       - uses: actions/setup-go@v4
         with:
           go-version: '>=1.20'
-      - name: Install current Bash on macOS
+      - name: Install current Bash and ripgrep on macOS
         if: runner.os == 'macOS'
-        run: brew install bash coreutils
+        run: |
+          brew install bash coreutils ripgrep
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
+      - name: Install ripgrep with PCRE2 on Linux
+        if: runner.os == 'Linux'
+        run: cargo install --force --locked ripgrep --features pcre2
       - uses: ilammy/setup-nasm@72793074d3c8cdda771dba85f6deafe00623038b # v1
         if: runner.os == 'Windows'
       - name: No-prefix build for ${{ matrix.os }}
@@ -74,6 +81,17 @@ jobs:
         working-directory: ./aws-lc-rs
         shell: bash
         run: ./scripts/ci/update_sys_crate_metadata.sh aws-lc-sys
+      - name: Update cc-builder source configuration
+        if: runner.os != 'Windows'
+        working-directory: ./aws-lc-rs
+        shell: bash
+        run: |
+          ./aws-lc-sys/scripts/cc_builder/universal.sh
+          if [[ "$RUNNER_OS" == 'macOS' ]]; then
+            ./aws-lc-sys/scripts/cc_builder/apple_aarch64.sh
+          else
+            ./aws-lc-sys/scripts/cc_builder/linux_x86_64.sh
+          fi
       - name: Clean
         working-directory: ./aws-lc-rs
         run: |
@@ -84,10 +102,21 @@ jobs:
         working-directory: ./aws-lc-rs
         run: |
           cargo test -p aws-lc-sys --features bindgen
-      - name: Collect source from ${{ matrix.os }}
+      - name: Generate universal bindings
         if: runner.os != 'Windows'
         working-directory: ./aws-lc-rs
-        run: ./scripts/build/collect_build_src.sh
+        shell: bash
+        run: AWS_LC_SYS_PREGENERATING_BINDINGS=1 cargo test -p aws-lc-sys --no-default-features --features bindgen
+      - name: Test with cc-builder
+        if: runner.os != 'Windows'
+        working-directory: ./aws-lc-rs
+        env:
+          AWS_LC_SYS_CMAKE_BUILDER: "0"
+        run: |
+          cargo clean
+          # Keep separate invocations so the consumer tests the universal bindings.
+          cargo test -p aws-lc-sys
+          cargo test -p aws-lc-rs
 
   # CMake Rust bindings generation tests
   cmake-rust-bindings:

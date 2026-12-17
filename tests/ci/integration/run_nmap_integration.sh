@@ -11,7 +11,7 @@ source tests/ci/common_posix_setup.sh
 # SYS_ROOT
 #  - SRC_ROOT(aws-lc)
 #    - SCRATCH_FOLDER
-#      - OPENVPN_SRC_FOLDER
+#      - NMAP_SRC_FOLDER
 #      - AWS_LC_BUILD_FOLDER
 #      - AWS_LC_INSTALL_FOLDER
 
@@ -20,7 +20,10 @@ SCRATCH_FOLDER="${SRC_ROOT}/NMAP_BUILD_ROOT"
 NMAP_SRC_FOLDER="${SCRATCH_FOLDER}/nmap"
 NMAP_BUILD_PREFIX="${NMAP_SRC_FOLDER}/build/install"
 NMAP_BUILD_EPREFIX="${NMAP_SRC_FOLDER}/build/exec-install"
-NMAP_PATCH_FOLDER="${SRC_ROOT}/tests/ci/integration/nmap_patch"
+# Use main's Nmap 7.99 fixture from #3275. Newer Nmap needs SSL security
+# callback APIs absent from this LTS branch; do not track master here.
+NMAP_REF=deb076224e9f138ea29fa4823bcce0030301dc54
+NMAP_PATCH_FOLDER="${SRC_ROOT}/tests/ci/integration/nmap_patch/v7.99"
 
 AWS_LC_BUILD_FOLDER="${SCRATCH_FOLDER}/aws-lc-build"
 AWS_LC_INSTALL_FOLDER="${SCRATCH_FOLDER}/aws-lc-install"
@@ -56,7 +59,10 @@ function nmap_run_tests() {
   make check
 }
 
-git clone --depth 1 https://github.com/nmap/nmap.git ${NMAP_SRC_FOLDER} 
+git init "${NMAP_SRC_FOLDER}"
+git -C "${NMAP_SRC_FOLDER}" fetch --depth 1 https://github.com/nmap/nmap.git "${NMAP_REF}"
+git -C "${NMAP_SRC_FOLDER}" checkout --detach FETCH_HEAD
+[[ "$(git -C "${NMAP_SRC_FOLDER}" rev-parse HEAD)" == "${NMAP_REF}" ]]
 cd ${NMAP_SRC_FOLDER}
 mkdir -p ${AWS_LC_BUILD_FOLDER} ${AWS_LC_INSTALL_FOLDER}
 ls

@@ -1,24 +1,39 @@
 # Android CI for AWS-LC
 AWS-LC wants to ensure that our tests and build work correctly on Android. Insipred from the CRT Team's [`AWSCRTAndroidTestRunner`](https://github.com/awslabs/aws-c-common/tree/main/AWSCRTAndroidTestRunner), this mini Android test harness is intended to be used within our Android CI with AWS Device Farm. The tests will include `crypto_test`, `urandom_test` and `ssl_test`, referenced from regular test dimensions. This app can be tested with the docker image at `tests/ci/docker_images/linux-x86/ubuntu-20.04_android`.
 
-Our android CI cross-compiles AWS-LC using AWSLCAndroidTestRunner and the NDK toolchains in Codebuild. The current cross-compilation types are `x86_64`,`armeabi-v7a`, `arm64-v8a` for non-FIPS and `arm64-v8a` for FIPS. After cross-compilation is complete, we kick off real time device testing in AWS Device Farm from Codebuild using `tests/ci/kickoff_devicefarm_job.sh`, `boto3`, and the apk artifacts created.
+Android CI cross-compiles AWS-LC using AWSLCAndroidTestRunner and the NDK in either legacy CodeBuild or GitHub Actions. The current cross-compilation types are `x86_64`,`armeabi-v7a`, `arm64-v8a` for non-FIPS and `arm64-v8a` for FIPS. CI then runs tests on real devices in AWS Device Farm using `tests/ci/kickoff_devicefarm_job.sh`, `boto3`, and the apk artifacts created.
 
-## Setup
-The commands below help build the app within our Android CI's docker image. The docker image is only made to support cross-compiling AWS-LC with Android toolchains, building the `AWSLCAndroidTestRunner` apks, and uploading and kicking off the tests in AWS Device Farm. Running and testing on connected Android devices or emulators via `./gradlew cC` isn't configured within the docker image.
-1. Assuming all the commands are being run from this folder: `cd tests/ci/android`
-2. `docker build -t ubuntu-20.04:android ../docker_images/linux-x86/ubuntu-20.04_android/`
-3. Run the docker image from root of aws-lc. The container needs access to aws-lc's source code to build.
-   ```
-   cd ../../../
-   docker run -it -v `pwd`:`pwd` -w `pwd` ubuntu-20.04:android
-   ```
-4. `cd tests/ci/android/AWSLCAndroidTestRunner`
-5. Run `./gradlew assembleDebug assembleAndroidTest` to build both the app and test apks with the AWS-LC non-FIPS debug build.
-6. Run `./gradlew assembleDebug assembleAndroidTest -PRelease` to build both the app and test apks with the AWS-LC non-FIPS release build.
-7. Run `./gradlew assembleDebug assembleAndroidTest -PFIPS` to build both the app and test apks with the AWS-LC FIPS build (only armv8 is supported).
+## Build profiles
+Run these commands from `tests/ci/android/AWSLCAndroidTestRunner`:
+
+* Legacy CodeBuild (`ubuntu-20.04_android_latest`, JDK 8, Gradle 5.6.4): `./gradlew assembleDebug assembleAndroidTest --offline`
+* GitHub Actions (`aws-lc/android:latest`, JDK 17, Gradle 7.6.4): `./gradlew-modern assembleDebug assembleAndroidTest --offline`
+
+Both profiles build the same app and test APKs under `app/build/outputs/apk`. Add `-PRelease` for a native release build, `-PShared` for shared libraries, or `-PFIPS` for an ARM64 FIPS release build. Use separate checkouts or clean the build outputs before switching profiles.
+
+The containers are for cross-compiling and packaging APKs, not running `connectedCheck` on an emulator or connected device. To build the legacy image locally, run this from the repository root and mount the checkout into the resulting container:
+
+```sh
+docker build -t ubuntu-20.04:android -f tests/ci/docker_images/linux-x86/ubuntu-20.04_android/Dockerfile tests/ci/docker_images
+```
+
+## CI entry points
+
+Run `kickoff_devicefarm_job.sh` from `tests/ci`. `--action start-job` retains the legacy toolchain and ARN defaults. GitHub Actions uses `--action build` for the modern toolchain, then `--action run-job` to upload the APKs to the `aws-lc-ci` project and its `android` or `android-fips` pool. Explicit `--devicefarm-*-arn` or `--devicefarm-*-name` options override these defaults and the corresponding environment settings; explicit ARNs avoid list APIs.
+
+The split run supports `--max-wait-minutes 50 --resumable`. While a run is pending, `devicefarm-run.json` records it for `python3 devicefarm_job.py wait` or `stop` with fresh credentials. Legacy `start-job` remains synchronous, with 30 minutes for each upload to process and a separate 60-minute run budget. HTTP uploads have a five-minute timeout in both modes.
+
+Offline helper regressions require only Python's standard library and Bash; they do not contact AWS:
+
+```sh
+python3 -m unittest discover -s tests/ci -p 'test_*devicefarm*.py'
+python3 -m unittest discover -s tests/ci -p 'test_android_ci_helpers.py'
+```
+
+Run these test commands from the repository root. The general CI sanity job also runs them.
 
 ## Local testing
-Alternatively run `./gradlew cC` to build both apks, then run the tests locally on a connected Android device/emulator right after. Add the `-PRelease` or `-PFIPS` as needed.\
+Alternatively run `./gradlew cC` (or `./gradlew-modern cC` with the modern toolchain) to build both apks, then run the tests locally on a connected Android device/emulator right after. Add the `-PRelease` or `-PFIPS` as needed.\
 Emulators are not easily configurable out of the box on Linux, and it would be better to run `./gradlew cC` on a connected Android phone or an emulator running on MacOS. It's also worth noting that accessing your connected Android phone from a docker container will require extra `adb` permission configurations. You could consider using the docker image to build the apks, `chown` on the build output files, and then running `./gradlew cC` to upload the apks on to your external device/emulator.
 
 ### Emulator
