@@ -456,7 +456,7 @@ endif()
 if("${CMAKE_SYSTEM_NAME}" STREQUAL "Linux" AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   find_package(PkgConfig QUIET)
   if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
-     CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "9" AND
+     NOT CMAKE_C_COMPILER_VERSION VERSION_LESS "9" AND
      CMAKE_C_COMPILER_VERSION VERSION_LESS "10")
     # Clang 9 can emit the CFI for a pushed call argument one instruction late.
     message("Clang 9 emits incorrect CFI. Disabling unwind tests.")
