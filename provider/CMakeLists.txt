@@ -62,6 +62,7 @@ add_library(awslc_provider_back OBJECT
   backend/mem.c
   backend/info.c
   backend/errors.c
+  backend/rand.c
   backend/utils.c
   backend/operations/rsa.c
   backend/operations/ciphers/aes.c
@@ -135,6 +136,7 @@ if(BUILD_TESTING AND NOT ANDROID)
   add_executable(awslc_provider_test
     test/test_main.cc
     test/frontend/provider_test.cc
+    test/frontend/rand_test.cc
     test/frontend/reachability_test.cc
     test/frontend/operations/ciphers/aes_test.cc
     test/frontend/operations/ciphers/ciphers_test.cc
