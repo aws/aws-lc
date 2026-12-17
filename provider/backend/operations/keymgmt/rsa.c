@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 #include <openssl/bn.h>
+#include <openssl/err.h>
 #include <openssl/rsa.h>
 
 #include <limits.h>
@@ -13,6 +14,10 @@
 // AWS-LC refuses a public exponent wider than this unless the key is built by
 // a _large_e constructor.
 #define AWSLC_PROV_RSA_MAX_SMALL_E_BITS 33
+// Above this modulus size e may be at most this wide, matching OpenSSL
+// default's OPENSSL_RSA_SMALL_MODULUS_BITS and OPENSSL_RSA_MAX_PUBEXP_BITS.
+#define AWSLC_PROV_RSA_SMALL_MODULUS_BITS 3072
+#define AWSLC_PROV_RSA_MAX_PUBEXP_BITS 64
 
 static RSA *awslc_prov_rsa_from_bns(
     const BIGNUM *const bn[AWSLC_PROV_RSA_COMPONENT_COUNT]) {
@@ -23,6 +28,12 @@ static RSA *awslc_prov_rsa_from_bns(
   int crt = 0;
 
   if (n == NULL || e == NULL) {
+    return NULL;
+  }
+  // Align with OpenSSL DoS protection bounds
+  if (BN_num_bits(n) > AWSLC_PROV_RSA_SMALL_MODULUS_BITS &&
+      BN_num_bits(e) > AWSLC_PROV_RSA_MAX_PUBEXP_BITS) {
+    OPENSSL_PUT_ERROR(RSA, RSA_R_BAD_E_VALUE);
     return NULL;
   }
   large_e = BN_num_bits(e) > AWSLC_PROV_RSA_MAX_SMALL_E_BITS;

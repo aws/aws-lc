@@ -244,6 +244,38 @@ TEST_F(BackendRsaTest, AcceptsLargePublicExponentWhereAwslcCan) {
   EXPECT_TRUE(public_copy);
 }
 
+// A public (n, e) import with odd n and e of exactly the given widths. Only
+// RSA_check_key's public checks apply, so n need not be a real modulus.
+ProviderRsaPtr ImportPublic(int n_bits, int e_bits) {
+  BnPtr n(BN_new());
+  BnPtr e(BN_new());
+  if (!n || !e || !BN_set_bit(n.get(), n_bits - 1) || !BN_set_bit(n.get(), 0) ||
+      !BN_set_bit(e.get(), e_bits - 1) || !BN_set_bit(e.get(), 0)) {
+    ADD_FAILURE() << "could not build n and e";
+    return nullptr;
+  }
+  const std::vector<unsigned char> n_bytes = Encode(n.get());
+  const std::vector<unsigned char> e_bytes = Encode(e.get());
+  std::vector<AWSLC_PROV_BN_BYTES> pub(AWSLC_PROV_RSA_COMPONENT_COUNT,
+                                       AWSLC_PROV_BN_BYTES{nullptr, 0, 0});
+  pub[AWSLC_PROV_RSA_N] = View(n_bytes);
+  pub[AWSLC_PROV_RSA_E] = View(e_bytes);
+  return ProviderRsaPtr(awslc_prov_rsa_new(pub.data()));
+}
+
+TEST_F(BackendRsaTest, RefusesWideExponentAboveSmallModulus) {
+  EXPECT_FALSE(ImportPublic(4096, 65));
+  AWSLC_PROV_ERROR record;
+  ASSERT_TRUE(awslc_prov_error_shift(&record));
+  EXPECT_EQ(AWSLC_PROV_ERROR_REASON(ERR_LIB_RSA, RSA_R_BAD_E_VALUE),
+            record.reason);
+}
+
+TEST_F(BackendRsaTest, AcceptsExponentWithinSmallModulusBounds) {
+  EXPECT_TRUE(ImportPublic(4096, 64));
+  EXPECT_TRUE(ImportPublic(3072, 3071));
+}
+
 TEST_F(BackendRsaTest, TranslatesAwslcImportFailure) {
   // The frontend suite matches on these values without AWS-LC's headers.
   EXPECT_EQ(4, ERR_LIB_RSA);
