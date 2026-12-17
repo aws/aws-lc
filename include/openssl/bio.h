@@ -362,7 +362,7 @@ OPENSSL_EXPORT void BIO_free_all(BIO *bio);
 OPENSSL_EXPORT BIO *BIO_find_type(BIO *bio, int type);
 
 // BIO_copy_next_retry sets the retry flags and |retry_reason| of |bio| from
-// the next BIO in the chain.
+// the next BIO in the chain, or clears them if there is no next BIO.
 OPENSSL_EXPORT void BIO_copy_next_retry(BIO *bio);
 
 

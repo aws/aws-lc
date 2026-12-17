@@ -82,6 +82,50 @@ TEST(BIOTest, HandshakeControl) {
   EXPECT_EQ(0, handshake(nullptr));
 }
 
+TEST(BIOTest, FilterHandshake) {
+  bssl::UniquePtr<BIO_METHOD> method(
+      BIO_meth_new(BIO_TYPE_SOURCE_SINK, "handshake transport"));
+  ASSERT_TRUE(method);
+  ASSERT_TRUE(BIO_meth_set_ctrl(method.get(),
+                                [](BIO *bio, int cmd, long, void *) -> long {
+                                  if (cmd != BIO_C_DO_STATE_MACHINE) {
+                                    return 0;
+                                  }
+                                  return BIO_should_retry(bio) ? -1 : 1;
+                                }));
+
+  for (const BIO_METHOD *filter :
+       {BIO_f_base64(), BIO_f_md(), BIO_f_cipher()}) {
+    bssl::UniquePtr<BIO> head(BIO_new(filter));
+    bssl::UniquePtr<BIO> transport(BIO_new(method.get()));
+    ASSERT_TRUE(head);
+    ASSERT_TRUE(transport);
+    SCOPED_TRACE(BIO_method_name(head.get()));
+    BIO *next = transport.get();
+    ASSERT_EQ(head.get(), BIO_push(head.get(), transport.release()));
+
+    BIO_set_retry_special(next);
+    BIO_set_retry_reason(next, BIO_RR_CONNECT);
+    EXPECT_EQ(-1, BIO_do_handshake(head.get()));
+    EXPECT_EQ(BIO_FLAGS_IO_SPECIAL | BIO_FLAGS_SHOULD_RETRY,
+              BIO_get_retry_flags(head.get()));
+    EXPECT_EQ(BIO_RR_CONNECT, BIO_get_retry_reason(head.get()));
+
+    BIO_clear_retry_flags(next);
+    EXPECT_EQ(1, BIO_do_handshake(head.get()));
+    EXPECT_EQ(0, BIO_get_retry_flags(head.get()));
+    EXPECT_EQ(0, BIO_get_retry_reason(head.get()));
+
+    transport.reset(BIO_pop(head.get()));
+    BIO_set_retry_special(head.get());
+    BIO_set_retry_reason(head.get(), BIO_RR_CONNECT);
+    EXPECT_EQ(0, BIO_do_handshake(head.get()));
+    EXPECT_EQ(0, BIO_get_retry_flags(head.get()));
+    EXPECT_EQ(0, BIO_get_retry_reason(head.get()));
+    EXPECT_EQ(0u, ERR_peek_error());
+  }
+}
+
 static void CheckBase64ChainIO() {
   for (bool no_newline : {false, true}) {
     SCOPED_TRACE(no_newline);

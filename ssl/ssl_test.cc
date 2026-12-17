@@ -2879,6 +2879,35 @@ TEST(SSLTest, BIOChainHandshake) {
   }
 }
 
+TEST(SSLTest, BIOFreeAfterPop) {
+  bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
+  bssl::UniquePtr<SSL_CTX> server_ctx(
+      CreateContextWithTestCertificate(TLS_method()));
+  ASSERT_TRUE(client_ctx);
+  ASSERT_TRUE(server_ctx);
+
+  // Complete the handshake so shutdown would try to send close_notify.
+  bssl::UniquePtr<SSL> client, server;
+  ASSERT_TRUE(ConnectClientAndServer(&client, &server, client_ctx.get(),
+                                     server_ctx.get()));
+
+  bssl::UniquePtr<BIO> client_bio(BIO_new(BIO_f_ssl()));
+  ASSERT_TRUE(client_bio);
+  ASSERT_EQ(1, BIO_set_ssl(client_bio.get(), client.get(), BIO_NOCLOSE));
+  BIO *transport = SSL_get_wbio(client.get());
+  ASSERT_TRUE(transport);
+  ASSERT_EQ(client_bio.get(),
+            BIO_push(client_bio.get(), bssl::UpRef(transport).release()));
+  bssl::UniquePtr<BIO> detached(BIO_pop(client_bio.get()));
+  ASSERT_EQ(transport, detached.get());
+  ASSERT_EQ(nullptr, SSL_get_wbio(client.get()));
+
+  ERR_clear_error();
+  client_bio.reset();
+  EXPECT_EQ(0u, ERR_get_error());
+  EXPECT_EQ(0, SSL_get_shutdown(client.get()));
+}
+
 static bssl::UniquePtr<BIO> NewBIOWithFreeCount(int *count) {
   bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
   if (bio) {

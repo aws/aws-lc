@@ -221,7 +221,9 @@ static int ssl_free(BIO *bio) {
     return 1;
   }
 
-  SSL_shutdown(ssl);
+  if (SSL_get_wbio(ssl) != nullptr) {
+    SSL_shutdown(ssl);
+  }
   if (bio->shutdown) {
     SSL_free(ssl);
   }

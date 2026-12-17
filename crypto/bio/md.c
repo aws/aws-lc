@@ -129,16 +129,16 @@ static long md_ctrl(BIO *b, int cmd, long num, void *ptr) {
         ret = 0;
       }
       break;
+    case BIO_C_DO_STATE_MACHINE:
+      ret = BIO_ctrl(next, cmd, num, ptr);
+      BIO_copy_next_retry(b);
+      break;
     // |BIO_C_SET_MD_CTX| and |BIO_set_md_ctx| are not implemented due to
     // complexity with |BIO_f_md|'s automatic |EVP_MD_CTX| allocation.
     // OpenSSL users would need to manually free the existing |EVP_MD_CTX|
     // before setting a new one.
     // Open an issue to AWS-LC if this functionality is ever needed.
     case BIO_C_SET_MD_CTX:
-    // |BIO_C_DO_STATE_MACHINE| is used by |BIO_do_handshake| for most |BIO|s in
-    // OpenSSL. This functionality is only properly supported by |BIO_s_connect|
-    // and |BIO_f_ssl| within AWS-LC.
-    case BIO_C_DO_STATE_MACHINE:
     // |BIO_CTRL_DUP| is used by |BIO_dup_state| for most |BIO|s in OpenSSL,
     // which AWS-LC doesn't have support for. We can implement support here (or
     // with a direct function call) if we ever have the need to do so.
