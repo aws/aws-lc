@@ -12,40 +12,6 @@ default	rel
 section	.text code align=64
 
 
-EXTERN	OPENSSL_ia32cap_P
-global	aesni_cbc_sha256_enc
-
-ALIGN	16
-aesni_cbc_sha256_enc:
-
-	lea	r11,[OPENSSL_ia32cap_P]
-	mov	eax,1
-	cmp	rcx,0
-	je	NEAR $L$probe
-	mov	eax,DWORD[r11]
-	mov	r10,QWORD[4+r11]
-	bt	r10,61
-	jc	NEAR aesni_cbc_sha256_enc_shaext
-	mov	r11,r10
-	shr	r11,32
-
-	test	r10d,2048
-	jnz	NEAR aesni_cbc_sha256_enc_xop
-	and	r11d,296
-	cmp	r11d,296
-	je	NEAR aesni_cbc_sha256_enc_avx2
-	and	r10d,268435456
-	jnz	NEAR aesni_cbc_sha256_enc_avx
-	ud2
-	xor	eax,eax
-	cmp	rcx,0
-	je	NEAR $L$probe
-	ud2
-$L$probe:
-	DB	0F3h,0C3h		;repret
-
-
-
 section	.rdata rdata align=8
 ALIGN	64
 
@@ -95,6 +61,7 @@ K256:
 section	.text
 
 ALIGN	64
+global	aesni_cbc_sha256_enc_xop
 
 ALIGN	64
 aesni_cbc_sha256_enc_xop:
@@ -1293,6 +1260,7 @@ $L$epilogue_xop:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha256_enc_xop:
+global	aesni_cbc_sha256_enc_avx
 
 ALIGN	64
 aesni_cbc_sha256_enc_avx:
@@ -2522,6 +2490,7 @@ $L$epilogue_avx:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha256_enc_avx:
+global	aesni_cbc_sha256_enc_avx2
 
 ALIGN	64
 aesni_cbc_sha256_enc_avx2:
@@ -4179,6 +4148,7 @@ $L$epilogue_avx2:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha256_enc_avx2:
+global	aesni_cbc_sha256_enc_shaext
 
 ALIGN	32
 aesni_cbc_sha256_enc_shaext:
