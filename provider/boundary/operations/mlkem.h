@@ -28,15 +28,16 @@ size_t awslc_prov_be_mlkem_ciphertext_len(AWSLC_PROV_MLKEM_VARIANT variant);
 
 // A new private key that AWS-LC parses and validates from the 64-byte |seed|,
 // the FIPS 203 decapsulation key |priv|, or both, wrapped as the matching
-// draft-ietf-lamps-kyber-certificates PKCS#8 private key. A NULL pointer is an
-// absent value. The key keeps any seed it was given.
+// RFC 9935 PKCS#8 private key. A NULL pointer is an absent value. The key keeps
+// any seed it was given.
 void *awslc_prov_be_mlkem_new_private(AWSLC_PROV_MLKEM_VARIANT variant,
                                       const unsigned char *seed,
                                       size_t seed_len,
                                       const unsigned char *priv,
                                       size_t priv_len);
 
-// A new public key from the FIPS 203 encapsulation key |pub|.
+// A new public key that AWS-LC validates from the FIPS 203 encapsulation key
+// |pub|.
 void *awslc_prov_be_mlkem_new_public(AWSLC_PROV_MLKEM_VARIANT variant,
                                      const unsigned char *pub, size_t pub_len);
 
