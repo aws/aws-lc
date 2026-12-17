@@ -20,6 +20,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <libunwind.h>
+#include <link.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -214,6 +215,8 @@ class UnwindCursor {
 
   crypto_word_t starting_ip() const { return starting_ip_; }
 
+  bool IsForeignCode() const { return false; }
+
   // Step unwinds the cursor by one frame. On success, it returns whether there
   // were more frames to unwind.
   UnwindStatusOr<bool> Step() {
@@ -287,6 +290,32 @@ class UnwindCursor {
   bool is_top_ = true;
 };
 #else  // !OPENSSL_WINDOWS
+// g_exe_text_start and g_exe_text_end bound the executable segments of the
+// test binary, which statically links all code under test. They are recorded
+// before unwind tests are enabled because |dl_iterate_phdr| is not
+// async-signal-safe.
+static crypto_word_t g_exe_text_start = 0;
+static crypto_word_t g_exe_text_end = 0;
+
+static int RecordExecutableText(struct dl_phdr_info *info, size_t, void *) {
+  for (size_t i = 0; i < info->dlpi_phnum; i++) {
+    const ElfW(Phdr) *phdr = &info->dlpi_phdr[i];
+    if (phdr->p_type != PT_LOAD || (phdr->p_flags & PF_X) == 0) {
+      continue;
+    }
+    crypto_word_t start = info->dlpi_addr + phdr->p_vaddr;
+    crypto_word_t end = start + phdr->p_memsz;
+    if (g_exe_text_start == 0 || start < g_exe_text_start) {
+      g_exe_text_start = start;
+    }
+    if (end > g_exe_text_end) {
+      g_exe_text_end = end;
+    }
+  }
+  // |dl_iterate_phdr| visits the main program first; stop there.
+  return 1;
+}
+
 class UnwindCursor {
  public:
   explicit UnwindCursor(unw_context_t *ctx) : ctx_(ctx) {
@@ -295,6 +324,13 @@ class UnwindCursor {
       FatalError("Error getting unwind context: ", unw_strerror(ret));
     }
     starting_ip_ = GetIP().ValueOrDie("Error getting instruction pointer");
+  }
+
+  // IsForeignCode returns whether the cursor starts outside the test binary.
+  // Other libraries' unwind tables are not under test and may be incomplete,
+  // e.g. glibc's |__memcpy_chk| falls through alignment padding without CFI.
+  bool IsForeignCode() const {
+    return starting_ip_ < g_exe_text_start || starting_ip_ >= g_exe_text_end;
   }
 
   // Step unwinds the cursor by one frame. On success, it returns whether there
@@ -506,6 +542,8 @@ static void CheckUnwind(UnwindCursor *cursor) {
       // stopping at |kStopAddress|.
       AddUnwindError(cursor, "stack frame is before caller");
       g_in_trampoline = false;
+    } else if (cursor->IsForeignCode()) {
+      // Unwinding is checked again once execution returns to the test binary.
     } else if (g_num_unwind_errors < kMaxUnwindErrors) {
       for (;;) {
         UnwindStatusOr<bool> step_ret = cursor->Step();
@@ -711,6 +749,11 @@ static void EnableUnwindTestsImpl() {
   }
 
   g_main_thread = pthread_self();
+  dl_iterate_phdr(RecordExecutableText, nullptr);
+  if (g_exe_text_start >= g_exe_text_end) {
+    fprintf(stderr, "Could not find executable segments of the test binary.\n");
+    abort();
+  }
 
   struct sigaction trap_action;
   OPENSSL_memset(&trap_action, 0, sizeof(trap_action));
