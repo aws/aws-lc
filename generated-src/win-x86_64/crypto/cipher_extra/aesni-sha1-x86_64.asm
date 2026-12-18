@@ -1418,6 +1418,7 @@ $L$epilogue_ssse3:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha1_enc_ssse3:
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 global	aesni_cbc_sha1_enc_avx
 
 ALIGN	32
@@ -2769,6 +2770,7 @@ $L$epilogue_avx:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha1_enc_avx:
+%endif
 section	.rdata rdata align=8
 ALIGN	64
 K_XX_XX:
@@ -3238,9 +3240,11 @@ ALIGN	4
 	DD	$L$SEH_begin_aesni_cbc_sha1_enc_ssse3 wrt ..imagebase
 	DD	$L$SEH_end_aesni_cbc_sha1_enc_ssse3 wrt ..imagebase
 	DD	$L$SEH_info_aesni_cbc_sha1_enc_ssse3 wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_aesni_cbc_sha1_enc_avx wrt ..imagebase
 	DD	$L$SEH_end_aesni_cbc_sha1_enc_avx wrt ..imagebase
 	DD	$L$SEH_info_aesni_cbc_sha1_enc_avx wrt ..imagebase
+%endif
 	DD	$L$SEH_begin_aesni_cbc_sha1_enc_shaext wrt ..imagebase
 	DD	$L$SEH_end_aesni_cbc_sha1_enc_shaext wrt ..imagebase
 	DD	$L$SEH_info_aesni_cbc_sha1_enc_shaext wrt ..imagebase
@@ -3250,11 +3254,13 @@ $L$SEH_info_aesni_cbc_sha1_enc_ssse3:
 	DB	9,0,0,0
 	DD	ssse3_handler wrt ..imagebase
 	DD	$L$prologue_ssse3 wrt ..imagebase,$L$epilogue_ssse3 wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_aesni_cbc_sha1_enc_avx:
 	DB	9,0,0,0
 	DD	ssse3_handler wrt ..imagebase
 	DD	$L$prologue_avx wrt ..imagebase,$L$epilogue_avx wrt ..imagebase
+%endif
 ALIGN	4
 $L$SEH_info_aesni_cbc_sha1_enc_shaext:
 	DB	9,0,0,0

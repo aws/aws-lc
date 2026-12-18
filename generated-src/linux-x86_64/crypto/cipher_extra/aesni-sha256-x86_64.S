@@ -50,6 +50,7 @@ K256:
 .byte	65,69,83,78,73,45,67,66,67,43,83,72,65,50,53,54,32,115,116,105,116,99,104,32,102,111,114,32,120,56,54,95,54,52,44,32,67,82,89,80,84,79,71,65,77,83,32,98,121,32,60,97,112,112,114,111,64,111,112,101,110,115,115,108,46,111,114,103,62,0
 .text	
 .align	64
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	aesni_cbc_sha256_enc_xop
 .hidden aesni_cbc_sha256_enc_xop
 .type	aesni_cbc_sha256_enc_xop,@function
@@ -4058,6 +4059,7 @@ aesni_cbc_sha256_enc_avx2:
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	aesni_cbc_sha256_enc_avx2,.-aesni_cbc_sha256_enc_avx2
+#endif
 .globl	aesni_cbc_sha256_enc_shaext
 .hidden aesni_cbc_sha256_enc_shaext
 .type	aesni_cbc_sha256_enc_shaext,@function

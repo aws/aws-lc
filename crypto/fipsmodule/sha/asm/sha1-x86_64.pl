@@ -920,6 +920,7 @@ $code.=<<___;
 ___
 
 if ($avx) {
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 $Xi=4;				# reset variables
 @X=map("%xmm$_",(4..7,0..3));
 @Tx=map("%xmm$_",(8..10));
@@ -1788,6 +1789,7 @@ $code.=<<___;
 .size	sha1_block_data_order_avx2,.-sha1_block_data_order_avx2
 ___
 }
+$code.="#endif\n";
 }
 $code.=<<___;
 .section .rodata
@@ -2007,14 +2009,18 @@ $code.=<<___;
 	.rva	.LSEH_info_sha1_block_data_order_ssse3
 ___
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	.rva	.LSEH_begin_sha1_block_data_order_avx
 	.rva	.LSEH_end_sha1_block_data_order_avx
 	.rva	.LSEH_info_sha1_block_data_order_avx
+#endif
 ___
 $code.=<<___ if ($avx>1);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	.rva	.LSEH_begin_sha1_block_data_order_avx2
 	.rva	.LSEH_end_sha1_block_data_order_avx2
 	.rva	.LSEH_info_sha1_block_data_order_avx2
+#endif
 ___
 $code.=<<___;
 .section	.xdata
@@ -2037,18 +2043,22 @@ $code.=<<___;
 	.rva	.Lprologue_ssse3,.Lepilogue_ssse3	# HandlerData[]
 ___
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .align	4
 .LSEH_info_sha1_block_data_order_avx:
 	.byte	9,0,0,0
 	.rva	ssse3_handler
 	.rva	.Lprologue_avx,.Lepilogue_avx		# HandlerData[]
+#endif
 ___
 $code.=<<___ if ($avx>1);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .align	4
 .LSEH_info_sha1_block_data_order_avx2:
 	.byte	9,0,0,0
 	.rva	ssse3_handler
 	.rva	.Lprologue_avx2,.Lepilogue_avx2		# HandlerData[]
+#endif
 ___
 }
 

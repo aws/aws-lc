@@ -1378,6 +1378,7 @@ L$epilogue_ssse3:
 	.byte	0xf3,0xc3
 
 
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	_aesni_cbc_sha1_enc_avx
 .private_extern _aesni_cbc_sha1_enc_avx
 
@@ -2695,6 +2696,7 @@ L$epilogue_avx:
 	.byte	0xf3,0xc3
 
 
+#endif
 .section	__DATA,__const
 .p2align	6
 K_XX_XX:

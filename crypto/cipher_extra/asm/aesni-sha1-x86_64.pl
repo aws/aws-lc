@@ -721,6 +721,7 @@ ___
 $j=$jj=$r=$rx=0;
 
 if ($avx) {
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 my ($in0,$out,$len,$key,$ivp,$ctx,$inp)=("%rdi","%rsi","%rdx","%rcx","%r8","%r9","%r10");
 
 my $Xi=4;
@@ -1177,6 +1178,7 @@ $code.=<<___;
 .cfi_endproc
 .size	aesni_cbc_sha1_enc_avx,.-aesni_cbc_sha1_enc_avx
 ___
+$code.="#endif\n";
 }
 $code.=<<___;
 .section .rodata
@@ -1489,9 +1491,11 @@ $code.=<<___;
 	.rva	.LSEH_info_aesni_cbc_sha1_enc_ssse3
 ___
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	.rva	.LSEH_begin_aesni_cbc_sha1_enc_avx
 	.rva	.LSEH_end_aesni_cbc_sha1_enc_avx
 	.rva	.LSEH_info_aesni_cbc_sha1_enc_avx
+#endif
 ___
 $code.=<<___ if ($shaext);
 	.rva	.LSEH_begin_aesni_cbc_sha1_enc_shaext
@@ -1507,11 +1511,13 @@ $code.=<<___;
 	.rva	.Lprologue_ssse3,.Lepilogue_ssse3	# HandlerData[]
 ___
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .align	4
 .LSEH_info_aesni_cbc_sha1_enc_avx:
 	.byte	9,0,0,0
 	.rva	ssse3_handler
 	.rva	.Lprologue_avx,.Lepilogue_avx		# HandlerData[]
+#endif
 ___
 $code.=<<___ if ($shaext);
 .align	4

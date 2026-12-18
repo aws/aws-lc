@@ -61,6 +61,7 @@ K256:
 section	.text
 
 ALIGN	64
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 global	aesni_cbc_sha256_enc_xop
 
 ALIGN	64
@@ -4148,6 +4149,7 @@ $L$epilogue_avx2:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha256_enc_avx2:
+%endif
 global	aesni_cbc_sha256_enc_shaext
 
 ALIGN	32
@@ -4542,6 +4544,7 @@ $L$epilogue_shaext:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha256_enc_shaext:
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 EXTERN	__imp_RtlVirtualUnwind
 
 ALIGN	16
@@ -4690,6 +4693,7 @@ $L$SEH_info_aesni_cbc_sha256_enc_shaext:
 	DB	9,0,0,0
 	DD	se_handler wrt ..imagebase
 	DD	$L$prologue_shaext wrt ..imagebase,$L$epilogue_shaext wrt ..imagebase
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

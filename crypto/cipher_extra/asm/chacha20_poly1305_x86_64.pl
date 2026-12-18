@@ -1360,6 +1360,7 @@ $code.="
 }
 
 if ($avx>1) {
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 
 ($A0,$A1,$A2,$A3,$B0,$B1,$B2,$B3,$C0,$C1,$C2,$C3,$D0,$D1,$D2,$D3)=map("%ymm$_",(0..15));
 my ($A0x,$A1x,$A2x,$A3x,$B0x,$B1x,$B2x,$B3x,$C0x,$C1x,$C2x,$C3x,$D0x,$D1x,$D2x,$D3x)=map("%xmm$_",(0..15));
@@ -2598,6 +2599,7 @@ $code.="
     jmp .Lseal_sse_tail_16
 .cfi_endproc
 .size chacha20_poly1305_seal_avx2, .-chacha20_poly1305_seal_avx2
+#endif
 ";
 }
 
