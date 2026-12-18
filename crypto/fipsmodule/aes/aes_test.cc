@@ -23,13 +23,6 @@
 #include "../cpucap/internal.h"
 #include "internal.h"
 
-#if defined(SUPPORTS_ABI_TEST) && defined(OPENSSL_X86_64) && \
-    defined(OPENSSL_WINDOWS) && defined(_MSC_VER)
-OPENSSL_MSVC_PRAGMA(warning(push, 3))
-#include <windows.h>
-OPENSSL_MSVC_PRAGMA(warning(pop))
-#endif
-
 // All test vectors use the default IV, so test both with implicit and
 // explicit IV.
 //
@@ -686,229 +679,18 @@ TEST(AESTest, ABI) {
 }
 #endif  // SUPPORTS_ABI_TEST
 
-#if defined(SUPPORTS_ABI_TEST) && defined(OPENSSL_X86_64) && \
-    defined(OPENSSL_WINDOWS) && defined(_MSC_VER) && defined(HWAES)
-// The AES-NI x86_64 assembly installs Win64 SEH language handlers that restore
+#if defined(SUPPORTS_SEH_HANDLER_TEST) && defined(HWAES)
+// The AES-NI x86_64 assembly registers Win64 SEH language handlers that restore
 // the caller's non-volatile registers when an exception is dispatched through
 // it. Each handler decides what to restore from where in the function the
 // exception was raised, and the epilogues clear their save areas after the
-// restores, so single-step each function and, at every instruction, invoke
-// its language handler as the exception dispatcher would. |CHECK_ABI_SEH| does
-// not cover this, because the unwind tester calls |RtlVirtualUnwind| with
-// |UNW_FLAG_NHANDLER| and never invokes language handlers.
-
-namespace {
-
-// kSEHStepRegisters names the registers that |SEHStepMismatches| compares, in
-// the order of the bits it returns.
-const char *const kSEHStepRegisters[] = {
-    "rip",   "rsp",   "rbx",   "rbp",   "rdi",   "rsi",   "r12",
-    "r13",   "r14",   "r15",   "xmm6",  "xmm7",  "xmm8",  "xmm9",
-    "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15",
-};
-
-struct SEHStepFailure {
-  // offset is the address of the instruction, relative to the function.
-  uintptr_t offset;
-  // mismatched is a bitmask over |kSEHStepRegisters|.
-  uint32_t mismatched;
-};
-
-struct SEHStepCheck {
-  DWORD thread_id;
-  // func is the function under test and func_begin is the start of its
-  // RUNTIME_FUNCTION.
-  uintptr_t func;
-  uintptr_t func_begin;
-  abi_test::internal::CallerState expected;
-  // caller_rsp is the stack pointer that |func| returns with.
-  DWORD64 caller_rsp;
-  size_t handler_calls;
-  size_t missing_handler;
-  size_t num_failures;
-  SEHStepFailure failures[32];
-};
-
-// g_seh_step_check is read by |SEHStepHandler|, a vectored exception handler.
-SEHStepCheck *g_seh_step_check = nullptr;
-
-// SEHStepMismatches returns a bitmask over |kSEHStepRegisters| of the
-// registers in |ctx| that do not match the caller of the function in |check|.
-uint32_t SEHStepMismatches(const CONTEXT &ctx, const SEHStepCheck &check) {
-  const abi_test::internal::CallerState &want = check.expected;
-  const bool matches[] = {
-      ctx.Rip == reinterpret_cast<DWORD64>(&abi_test_unwind_return),
-      ctx.Rsp == check.caller_rsp,
-      ctx.Rbx == want.rbx,
-      ctx.Rbp == want.rbp,
-      ctx.Rdi == want.rdi,
-      ctx.Rsi == want.rsi,
-      ctx.R12 == want.r12,
-      ctx.R13 == want.r13,
-      ctx.R14 == want.r14,
-      ctx.R15 == want.r15,
-      OPENSSL_memcmp(&ctx.Xmm6, &want.xmm6, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm7, &want.xmm7, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm8, &want.xmm8, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm9, &want.xmm9, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm10, &want.xmm10, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm11, &want.xmm11, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm12, &want.xmm12, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm13, &want.xmm13, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm14, &want.xmm14, 16) == 0,
-      OPENSSL_memcmp(&ctx.Xmm15, &want.xmm15, 16) == 0,
-  };
-  static_assert(
-      OPENSSL_ARRAY_SIZE(matches) == OPENSSL_ARRAY_SIZE(kSEHStepRegisters),
-      "register lists do not match");
-  uint32_t ret = 0;
-  for (size_t i = 0; i < OPENSSL_ARRAY_SIZE(matches); i++) {
-    if (!matches[i]) {
-      ret |= uint32_t{1} << i;
-    }
-  }
-  return ret;
-}
-
-// SEHStepHandler is a vectored exception handler. It handles the single-step
-// exceptions raised while |abi_test_trampoline| runs with the trap flag set.
-// At each instruction of the function under test, it invokes the function's
-// language handler on a copy of the context and records whether the unwound
-// context matches the caller. It then continues stepping.
-LONG CALLBACK SEHStepHandler(EXCEPTION_POINTERS *info) {
-  SEHStepCheck *check = g_seh_step_check;
-  if (check == nullptr ||
-      info->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP ||
-      GetCurrentThreadId() != check->thread_id) {
-    return EXCEPTION_CONTINUE_SEARCH;
-  }
-
-  CONTEXT *live = info->ContextRecord;
-  const DWORD64 pc = live->Rip;
-  if (pc == reinterpret_cast<DWORD64>(&abi_test_unwind_start)) {
-    // The call has not run yet, so this is the stack pointer it returns with.
-    check->caller_rsp = live->Rsp;
-  } else if (pc == reinterpret_cast<DWORD64>(&abi_test_unwind_stop)) {
-    // |abi_test_trampoline| has cleared the trap flag.
-    return EXCEPTION_CONTINUE_EXECUTION;
-  }
-
-  DWORD64 image_base = 0;
-  PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(pc, &image_base, nullptr);
-  if (entry != nullptr &&
-      image_base + entry->BeginAddress == check->func_begin) {
-    // Look up the language handler and its HandlerData. This also unwinds
-    // |scratch|, which is discarded.
-    CONTEXT scratch = *live;
-    void *handler_data = nullptr;
-    DWORD64 establisher_frame = 0;
-    PEXCEPTION_ROUTINE handler =
-        RtlVirtualUnwind(UNW_FLAG_EHANDLER, image_base, pc, entry, &scratch,
-                         &handler_data, &establisher_frame, nullptr);
-    if (handler == nullptr) {
-      check->missing_handler++;
-    } else {
-      // The handler fixes up |context|, copies it to |disp.ContextRecord|, and
-      // unwinds that copy to the caller.
-      CONTEXT context = *live;
-      CONTEXT unwound;
-      OPENSSL_memset(&unwound, 0, sizeof(unwound));
-      DISPATCHER_CONTEXT disp;
-      OPENSSL_memset(&disp, 0, sizeof(disp));
-      disp.ControlPc = pc;
-      disp.ImageBase = image_base;
-      disp.FunctionEntry = entry;
-      disp.EstablisherFrame = establisher_frame;
-      disp.ContextRecord = &unwound;
-      disp.LanguageHandler = handler;
-      disp.HandlerData = handler_data;
-      handler(info->ExceptionRecord,
-              reinterpret_cast<void *>(establisher_frame), &context, &disp);
-      check->handler_calls++;
-
-      uint32_t mismatched = SEHStepMismatches(unwound, *check);
-      if (mismatched != 0) {
-        if (check->num_failures < OPENSSL_ARRAY_SIZE(check->failures)) {
-          SEHStepFailure *failure = &check->failures[check->num_failures];
-          failure->offset = static_cast<uintptr_t>(pc) - check->func;
-          failure->mismatched = mismatched;
-        }
-        check->num_failures++;
-      }
-    }
-  }
-
-  // Windows clears the trap flag, so we must restore it.
-  live->EFlags |= 0x100;
-  return EXCEPTION_CONTINUE_EXECUTION;
-}
-
-// CheckSEHAtEachInstruction single-steps |func| on |argv| through
-// |abi_test_trampoline|. At each instruction of |func|, it checks that the
-// language handler of |func| recovers the callee-saved registers, the stack
-// pointer and the return address of the caller.
-void CheckSEHAtEachInstruction(const char *name, crypto_word_t func,
-                               const crypto_word_t *argv, size_t argc) {
-  SCOPED_TRACE(name);
-  SEHStepCheck check;
-  OPENSSL_memset(&check, 0, sizeof(check));
-  check.thread_id = GetCurrentThreadId();
-  check.func = static_cast<uintptr_t>(func);
-
-  // The RUNTIME_FUNCTION starts after the Win64 prologue that perlasm emits to
-  // move the arguments into the SysV registers.
-  DWORD64 image_base = 0;
-  PRUNTIME_FUNCTION entry = nullptr;
-  for (size_t i = 0; i < 32 && entry == nullptr; i++) {
-    entry = RtlLookupFunctionEntry(check.func + i, &image_base, nullptr);
-  }
-  ASSERT_TRUE(entry) << "no unwind information for the function";
-  check.func_begin = static_cast<uintptr_t>(image_base + entry->BeginAddress);
-
-  // Use distinct non-zero values, so that a cleared save slot is caught.
-  abi_test::internal::CallerState state;
-  uint8_t *state_bytes = reinterpret_cast<uint8_t *>(&state);
-  for (size_t i = 0; i < sizeof(state); i++) {
-    state_bytes[i] = static_cast<uint8_t>(0x80 + i);
-  }
-  check.expected = state;
-
-  void *veh = AddVectoredExceptionHandler(/*first=*/1, SEHStepHandler);
-  ASSERT_TRUE(veh);
-  g_seh_step_check = &check;
-  abi_test_trampoline(func, &state, argv, argc, /*unwind=*/1);
-  g_seh_step_check = nullptr;
-  RemoveVectoredExceptionHandler(veh);
-
-  EXPECT_NE(check.caller_rsp, 0u) << "single-stepping did not start";
-  EXPECT_GT(check.handler_calls, 0u);
-  EXPECT_EQ(check.missing_handler, 0u);
-  const size_t recorded =
-      std::min(check.num_failures, OPENSSL_ARRAY_SIZE(check.failures));
-  for (size_t i = 0; i < recorded; i++) {
-    std::string regs;
-    for (size_t j = 0; j < OPENSSL_ARRAY_SIZE(kSEHStepRegisters); j++) {
-      if (check.failures[i].mismatched & (uint32_t{1} << j)) {
-        regs += " ";
-        regs += kSEHStepRegisters[j];
-      }
-    }
-    ADD_FAILURE() << "unwinding at +0x" << std::hex << check.failures[i].offset
-                  << " did not recover:" << regs;
-  }
-  if (check.num_failures > recorded) {
-    ADD_FAILURE() << (check.num_failures - recorded) << " more failures";
-  }
-}
-
-}  // namespace
-
+// restores, so check the handlers at every instruction.
 TEST(AESTest, SEHHandlerRestoresCallerState) {
   if (!hwaes_capable()) {
     GTEST_SKIP() << "AES-NI is not available";
   }
   if (!abi_test::UnwindTestsEnabled()) {
-    // Single-stepping is incompatible with a debugger.
+    // |CHECK_SEH_HANDLER| checks nothing when unwind tests are disabled.
     GTEST_SKIP() << "Unwind tests are disabled";
   }
 
@@ -918,50 +700,27 @@ TEST(AESTest, SEHHandlerRestoresCallerState) {
   ASSERT_EQ(aes_hw_set_decrypt_key(kKey, 128, &dec_key), 0);
   alignas(16) uint8_t buf[AES_BLOCK_SIZE * 16] = {0};
   uint8_t iv[AES_BLOCK_SIZE] = {0};
-  const crypto_word_t in_out = reinterpret_cast<crypto_word_t>(buf);
-  const crypto_word_t enc = reinterpret_cast<crypto_word_t>(&enc_key);
-  const crypto_word_t dec = reinterpret_cast<crypto_word_t>(&dec_key);
-  const crypto_word_t ivec = reinterpret_cast<crypto_word_t>(iv);
 
   // Cover the frameless single-block path and several tails of the bulk path.
   for (size_t blocks : {1, 2, 8, 9, 16}) {
     SCOPED_TRACE(blocks);
-    const crypto_word_t argv[] = {in_out, in_out, blocks, enc, ivec};
-    CheckSEHAtEachInstruction(
-        "aes_hw_ctr32_encrypt_blocks",
-        reinterpret_cast<crypto_word_t>(aes_hw_ctr32_encrypt_blocks), argv,
-        OPENSSL_ARRAY_SIZE(argv));
+    CHECK_SEH_HANDLER(aes_hw_ctr32_encrypt_blocks, buf, buf, blocks, &enc_key,
+                      iv);
   }
 
   for (size_t len : {16, 32, 128, 144}) {
     SCOPED_TRACE(len);
-    const crypto_word_t argv_enc[] = {in_out, in_out, len,
-                                      enc,    ivec,   AES_ENCRYPT};
-    CheckSEHAtEachInstruction(
-        "aes_hw_cbc_encrypt(AES_ENCRYPT)",
-        reinterpret_cast<crypto_word_t>(aes_hw_cbc_encrypt), argv_enc,
-        OPENSSL_ARRAY_SIZE(argv_enc));
-    const crypto_word_t argv_dec[] = {in_out, in_out, len,
-                                      dec,    ivec,   AES_DECRYPT};
-    CheckSEHAtEachInstruction(
-        "aes_hw_cbc_encrypt(AES_DECRYPT)",
-        reinterpret_cast<crypto_word_t>(aes_hw_cbc_encrypt), argv_dec,
-        OPENSSL_ARRAY_SIZE(argv_dec));
+    CHECK_SEH_HANDLER(aes_hw_cbc_encrypt, buf, buf, len, &enc_key, iv,
+                      AES_ENCRYPT);
+    CHECK_SEH_HANDLER(aes_hw_cbc_encrypt, buf, buf, len, &dec_key, iv,
+                      AES_DECRYPT);
   }
 
 #if defined(HWAES_ECB)
   for (size_t len : {16, 128, 144}) {
     SCOPED_TRACE(len);
-    const crypto_word_t argv_enc[] = {in_out, in_out, len, enc, AES_ENCRYPT};
-    CheckSEHAtEachInstruction(
-        "aes_hw_ecb_encrypt(AES_ENCRYPT)",
-        reinterpret_cast<crypto_word_t>(aes_hw_ecb_encrypt), argv_enc,
-        OPENSSL_ARRAY_SIZE(argv_enc));
-    const crypto_word_t argv_dec[] = {in_out, in_out, len, dec, AES_DECRYPT};
-    CheckSEHAtEachInstruction(
-        "aes_hw_ecb_encrypt(AES_DECRYPT)",
-        reinterpret_cast<crypto_word_t>(aes_hw_ecb_encrypt), argv_dec,
-        OPENSSL_ARRAY_SIZE(argv_dec));
+    CHECK_SEH_HANDLER(aes_hw_ecb_encrypt, buf, buf, len, &enc_key, AES_ENCRYPT);
+    CHECK_SEH_HANDLER(aes_hw_ecb_encrypt, buf, buf, len, &dec_key, AES_DECRYPT);
   }
 #endif
 
@@ -970,21 +729,15 @@ TEST(AESTest, SEHHandlerRestoresCallerState) {
     // Cover whole blocks and ciphertext stealing.
     for (size_t len : {16, 128, 133}) {
       SCOPED_TRACE(len);
-      const crypto_word_t argv_enc[] = {in_out, in_out, len, enc, enc, ivec};
-      CheckSEHAtEachInstruction(
-          "aes_hw_xts_encrypt",
-          reinterpret_cast<crypto_word_t>(aes_hw_xts_encrypt), argv_enc,
-          OPENSSL_ARRAY_SIZE(argv_enc));
-      const crypto_word_t argv_dec[] = {in_out, in_out, len, dec, enc, ivec};
-      CheckSEHAtEachInstruction(
-          "aes_hw_xts_decrypt",
-          reinterpret_cast<crypto_word_t>(aes_hw_xts_decrypt), argv_dec,
-          OPENSSL_ARRAY_SIZE(argv_dec));
+      CHECK_SEH_HANDLER(aes_hw_xts_encrypt, buf, buf, len, &enc_key, &enc_key,
+                        iv);
+      CHECK_SEH_HANDLER(aes_hw_xts_decrypt, buf, buf, len, &dec_key, &enc_key,
+                        iv);
     }
   }
 #endif
 }
-#endif  // SUPPORTS_ABI_TEST && X86_64 && WINDOWS && _MSC_VER && HWAES
+#endif  // SUPPORTS_SEH_HANDLER_TEST && HWAES
 
 #if defined(BSAES) && !defined(BORINGSSL_SHARED_LIBRARY)
 static Bytes AESKeyToBytes(const AES_KEY *key) {
