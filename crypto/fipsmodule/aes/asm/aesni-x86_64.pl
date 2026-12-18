@@ -945,12 +945,14 @@ $code.=<<___;
 ___
 $code.=<<___ if ($win64);
 	movaps	(%rsp),%xmm6
-	movaps	%xmm0,(%rsp)		# clear stack
 	movaps	0x10(%rsp),%xmm7
-	movaps	%xmm0,0x10(%rsp)
 	movaps	0x20(%rsp),%xmm8
-	movaps	%xmm0,0x20(%rsp)
 	movaps	0x30(%rsp),%xmm9
+.Lecb_xmm_restored:
+	# Keep every saved register intact until all restores have completed.
+	movaps	%xmm0,(%rsp)		# clear stack
+	movaps	%xmm0,0x10(%rsp)
+	movaps	%xmm0,0x20(%rsp)
 	movaps	%xmm0,0x30(%rsp)
 	lea	0x58(%rsp),%rsp
 .Lecb_enc_ret:
@@ -1620,24 +1622,26 @@ $code.=<<___ if (!$win64);
 ___
 $code.=<<___ if ($win64);
 	movaps	-0xa8($key_),%xmm6
-	movaps	%xmm0,-0xa8($key_)		# clear stack
 	movaps	-0x98($key_),%xmm7
-	movaps	%xmm0,-0x98($key_)
 	movaps	-0x88($key_),%xmm8
-	movaps	%xmm0,-0x88($key_)
 	movaps	-0x78($key_),%xmm9
-	movaps	%xmm0,-0x78($key_)
 	movaps	-0x68($key_),%xmm10
-	movaps	%xmm0,-0x68($key_)
 	movaps	-0x58($key_),%xmm11
-	movaps	%xmm0,-0x58($key_)
 	movaps	-0x48($key_),%xmm12
-	movaps	%xmm0,-0x48($key_)
 	movaps	-0x38($key_),%xmm13
-	movaps	%xmm0,-0x38($key_)
 	movaps	-0x28($key_),%xmm14
-	movaps	%xmm0,-0x28($key_)
 	movaps	-0x18($key_),%xmm15
+.Lctr32_xmm_restored:
+	# Keep every saved register intact until all restores have completed.
+	movaps	%xmm0,-0xa8($key_)		# clear stack
+	movaps	%xmm0,-0x98($key_)
+	movaps	%xmm0,-0x88($key_)
+	movaps	%xmm0,-0x78($key_)
+	movaps	%xmm0,-0x68($key_)
+	movaps	%xmm0,-0x58($key_)
+	movaps	%xmm0,-0x48($key_)
+	movaps	%xmm0,-0x38($key_)
+	movaps	%xmm0,-0x28($key_)
 	movaps	%xmm0,-0x18($key_)
 	movaps	%xmm0,0x00(%rsp)
 	movaps	%xmm0,0x10(%rsp)
@@ -3135,24 +3139,26 @@ $code.=<<___;
 ___
 $code.=<<___ if ($win64);
 	movaps	0x10(%rsp),%xmm6
-	movaps	%xmm0,0x10(%rsp)	# clear stack
 	movaps	0x20(%rsp),%xmm7
-	movaps	%xmm0,0x20(%rsp)
 	movaps	0x30(%rsp),%xmm8
-	movaps	%xmm0,0x30(%rsp)
 	movaps	0x40(%rsp),%xmm9
-	movaps	%xmm0,0x40(%rsp)
 	movaps	0x50(%rsp),%xmm10
-	movaps	%xmm0,0x50(%rsp)
 	movaps	0x60(%rsp),%xmm11
-	movaps	%xmm0,0x60(%rsp)
 	movaps	0x70(%rsp),%xmm12
-	movaps	%xmm0,0x70(%rsp)
 	movaps	0x80(%rsp),%xmm13
-	movaps	%xmm0,0x80(%rsp)
 	movaps	0x90(%rsp),%xmm14
-	movaps	%xmm0,0x90(%rsp)
 	movaps	0xa0(%rsp),%xmm15
+.Lcbc_dec_xmm_restored:
+	# Keep every saved register intact until all restores have completed.
+	movaps	%xmm0,0x10(%rsp)	# clear stack
+	movaps	%xmm0,0x20(%rsp)
+	movaps	%xmm0,0x30(%rsp)
+	movaps	%xmm0,0x40(%rsp)
+	movaps	%xmm0,0x50(%rsp)
+	movaps	%xmm0,0x60(%rsp)
+	movaps	%xmm0,0x70(%rsp)
+	movaps	%xmm0,0x80(%rsp)
+	movaps	%xmm0,0x90(%rsp)
 	movaps	%xmm0,0xa0(%rsp)
 ___
 $code.=<<___;
@@ -3694,6 +3700,9 @@ $code.=<<___;
 .extern	__imp_RtlVirtualUnwind
 ___
 $code.=<<___ if ($PREFIX eq "aes_hw");
+# ECB clears its save area after restoring the non-volatile XMMs. HandlerData
+# distinguishes that cleanup from the body, where all saves remain intact, and
+# from the final epilogue, where Rsp has already been restored.
 .type	ecb_ccm64_se_handler,\@abi-omnipotent
 .align	16
 ecb_ccm64_se_handler:
@@ -3714,77 +3723,40 @@ ecb_ccm64_se_handler:
 	mov	8($disp),%rsi		# disp->ImageBase
 	mov	56($disp),%r11		# disp->HandlerData
 
-	mov	0(%r11),%r10d		# HandlerData[0]
-	lea	(%rsi,%r10),%r10	# prologue label
-	cmp	%r10,%rbx		# context->Rip<prologue label
+	mov	0(%r11),%r10d		# HandlerData[0]: body
+	lea	(%rsi,%r10),%r10
+	cmp	%r10,%rbx		# context->Rip<body label
 	jb	.Lcommon_seh_tail
 
 	mov	152($context),%rax	# pull context->Rsp
 
-	mov	4(%r11),%r10d		# HandlerData[1]
-	lea	(%rsi,%r10),%r10	# epilogue label
+	mov	8(%r11),%r10d		# HandlerData[2]: epilogue
+	lea	(%rsi,%r10),%r10
 	cmp	%r10,%rbx		# context->Rip>=epilogue label
 	jae	.Lcommon_seh_tail
+
+	mov	4(%r11),%r10d		# HandlerData[1]: XMM restores complete
+	lea	(%rsi,%r10),%r10
+	cmp	%r10,%rbx
+	jae	.Lecb_seh_no_xmm	# preserve the already restored registers
 
 	lea	0(%rax),%rsi		# %xmm save area
 	lea	512($context),%rdi	# &context.Xmm6
 	mov	\$8,%ecx		# 4*sizeof(%xmm0)/sizeof(%rax)
 	.long	0xa548f3fc		# cld; rep movsq
+
+.Lecb_seh_no_xmm:
 	lea	0x58(%rax),%rax		# adjust stack pointer
 
 	jmp	.Lcommon_seh_tail
 .size	${PREFIX}_ccm64_se_handler,.-${PREFIX}_ccm64_se_handler
 
+# CTR32 and XTS clear their save areas after restoring the non-volatile XMMs.
+# HandlerData distinguishes that cleanup from the body, where all saves remain
+# intact, and from the final epilogue, where Rsp has already been restored.
 .type	ctr_xts_se_handler,\@abi-omnipotent
 .align	16
 ctr_xts_se_handler:
-	push	%rsi
-	push	%rdi
-	push	%rbx
-	push	%rbp
-	push	%r12
-	push	%r13
-	push	%r14
-	push	%r15
-	pushfq
-	sub	\$64,%rsp
-
-	mov	120($context),%rax	# pull context->Rax
-	mov	248($context),%rbx	# pull context->Rip
-
-	mov	8($disp),%rsi		# disp->ImageBase
-	mov	56($disp),%r11		# disp->HandlerData
-
-	mov	0(%r11),%r10d		# HandlerData[0]
-	lea	(%rsi,%r10),%r10	# prologue lable
-	cmp	%r10,%rbx		# context->Rip<prologue label
-	jb	.Lcommon_seh_tail
-
-	mov	152($context),%rax	# pull context->Rsp
-
-	mov	4(%r11),%r10d		# HandlerData[1]
-	lea	(%rsi,%r10),%r10	# epilogue label
-	cmp	%r10,%rbx		# context->Rip>=epilogue label
-	jae	.Lcommon_seh_tail
-
-	mov	208($context),%rax	# pull context->R11
-
-	lea	-0xa8(%rax),%rsi	# %xmm save area
-	lea	512($context),%rdi	# & context.Xmm6
-	mov	\$20,%ecx		# 10*sizeof(%xmm0)/sizeof(%rax)
-	.long	0xa548f3fc		# cld; rep movsq
-
-	mov	-8(%rax),%rbp		# restore saved %rbp
-	mov	%rbp,160($context)	# restore context->Rbp
-	jmp	.Lcommon_seh_tail
-.size	ctr_xts_se_handler,.-ctr_xts_se_handler
-
-# XTS clears its save area after restoring the non-volatile vector registers.
-# HandlerData distinguishes that cleanup from the body, where all saves remain
-# intact, and from the final epilogue, where Rsp has already been restored.
-.type	xts_se_handler,\@abi-omnipotent
-.align	16
-xts_se_handler:
 	push	%rsi
 	push	%rdi
 	push	%rbx
@@ -3815,18 +3787,18 @@ xts_se_handler:
 	lea	(%rsi,%r10),%r10
 	mov	208($context),%rax	# original Rsp from context->R11
 	cmp	%r10,%rbx
-	jae	.Lxts_seh_no_xmm		# preserve the already restored registers
+	jae	.Lctr_xts_seh_no_xmm		# preserve the already restored registers
 
 	lea	-0xa8(%rax),%rsi	# intact XMM save area
 	lea	512($context),%rdi	# &context.Xmm6
 	mov	\$20,%ecx		# ten 16-byte registers
 	.long	0xa548f3fc		# cld; rep movsq
 
-.Lxts_seh_no_xmm:
+.Lctr_xts_seh_no_xmm:
 	mov	-8(%rax),%rbp
 	mov	%rbp,160($context)
 	jmp	.Lcommon_seh_tail
-.size	xts_se_handler,.-xts_se_handler
+.size	ctr_xts_se_handler,.-ctr_xts_se_handler
 
 ___
 # BoringSSL omits the OCB functions.
@@ -3924,11 +3896,18 @@ cbc_se_handler:
 	cmp	%r10,%rbx		# context->Rip>="epilogue" label
 	jae	.Lcommon_seh_tail
 
+	# The decrypt epilogue clears its save area after restoring the
+	# non-volatile XMMs, so only copy them while the saves are intact.
+	lea	.Lcbc_dec_xmm_restored(%rip),%r10
+	cmp	%r10,%rbx		# context->Rip>=XMM restores complete
+	jae	.Lcbc_seh_no_xmm	# preserve the already restored registers
+
 	lea	16(%rax),%rsi		# %xmm save area
 	lea	512($context),%rdi	# &context.Xmm6
 	mov	\$20,%ecx		# 10*sizeof(%xmm0)/sizeof(%rax)
 	.long	0xa548f3fc		# cld; rep movsq
 
+.Lcbc_seh_no_xmm:
 	mov	208($context),%rax	# pull context->R11
 
 	mov	-8(%rax),%rbp		# restore saved %rbp
@@ -4009,21 +3988,21 @@ $code.=<<___ if ($PREFIX eq "aes_hw");
 .LSEH_info_ecb:
 	.byte	9,0,0,0
 	.rva	ecb_ccm64_se_handler
-	.rva	.Lecb_enc_body,.Lecb_enc_ret		# HandlerData[]
+	.rva	.Lecb_enc_body,.Lecb_xmm_restored,.Lecb_enc_ret
 .align	4
 .LSEH_info_ctr32:
 	.byte	9,0,0,0
 	.rva	ctr_xts_se_handler
-	.rva	.Lctr32_body,.Lctr32_epilogue		# HandlerData[]
+	.rva	.Lctr32_body,.Lctr32_xmm_restored,.Lctr32_epilogue
 .align	4
 .LSEH_info_xts_enc:
 	.byte	9,0,0,0
-	.rva	xts_se_handler
+	.rva	ctr_xts_se_handler
 	.rva	.Lxts_enc_body,.Lxts_enc_xmm_restored,.Lxts_enc_epilogue
 .align	4
 .LSEH_info_xts_dec:
 	.byte	9,0,0,0
-	.rva	xts_se_handler
+	.rva	ctr_xts_se_handler
 	.rva	.Lxts_dec_body,.Lxts_dec_xmm_restored,.Lxts_dec_epilogue
 ___
 $code.=<<___;
