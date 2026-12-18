@@ -33,14 +33,16 @@ function expect_provider {
 }
 
 function run_fips_tests_with {
-  local preload="$1"
-  [[ "$(LD_PRELOAD="${preload}" "${BUILD_ROOT}/tool/bssl" isfips)" == 1 ]]
+  local preload="$1" isfips
+  isfips="$(LD_PRELOAD="${preload}" "${BUILD_ROOT}/tool/bssl" isfips)"
+  [[ "${isfips}" == 1 ]]
   LD_PRELOAD="${preload}" "${BUILD_ROOT}/util/fipstools/test_fips"
 }
 
 echo "Testing a build of AWS-LC that looks for sdallocx."
-run_build -DCMAKE_BUILD_TYPE=Release -DFIPS=1 -DBUILD_SHARED_LIBS=1 \
+configure_build -DCMAKE_BUILD_TYPE=Release -DFIPS=1 -DBUILD_SHARED_LIBS=1 \
   -DCMAKE_C_FLAGS=-DBORINGSSL_DETECT_SDALLOCX
+run_cmake_custom_target bssl test_fips
 
 # No sdallocx: memory is released with free.
 expect_provider malloc "" libc.so.6
@@ -58,7 +60,8 @@ expect_provider sdallocx "${GLIBC_THEN_JEMALLOC}" libjemalloc.so.2
 
 for linkage in -DBUILD_SHARED_LIBS=1 -DBUILD_SHARED_LIBS=0; do
   echo "Testing a default build of AWS-LC (${linkage}) with an unrelated jemalloc loaded."
-  run_build -DCMAKE_BUILD_TYPE=Release -DFIPS=1 "${linkage}"
+  configure_build -DCMAKE_BUILD_TYPE=Release -DFIPS=1 "${linkage}"
+  run_cmake_custom_target bssl test_fips crypto_test
 
   expect_provider malloc "${GLIBC_THEN_JEMALLOC}" libc.so.6
   expect_provider sdallocx "${GLIBC_THEN_JEMALLOC}" ""
