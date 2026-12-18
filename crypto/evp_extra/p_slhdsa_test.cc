@@ -1,17 +1,24 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
+#include <algorithm>
+#include <cstdlib>
 #include <map>
 #include <string>
 #include <vector>
 
 #include <gtest/gtest.h>
 
+#include <openssl/bio.h>
+#include <openssl/bytestring.h>
 #include <openssl/digest.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/nid.h>
+#include <openssl/pem.h>
+#include <openssl/pkcs8.h>
 #include <openssl/service_indicator.h>
+#include <openssl/x509.h>
 
 #include "../fipsmodule/slh_dsa/slh_dsa.h"
 #include "../test/file_test.h"
@@ -1039,6 +1046,678 @@ TEST_P(SLHDSAEVPTest, KeyCheck) {
   EXPECT_TRUE(
       ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_MISSING_PRIVATE_KEY));
   EXPECT_FALSE(EVP_PKEY_public_check(pub_ctx.get()));
+  ERR_clear_error();
+}
+
+// Marshal returns the encoding of |pkey| with |marshal|, or an empty vector on
+// error.
+std::vector<uint8_t> Marshal(EVP_PKEY *pkey,
+                             int (*marshal)(CBB *, const EVP_PKEY *)) {
+  bssl::ScopedCBB cbb;
+  uint8_t *der;
+  size_t der_len;
+  if (!CBB_init(cbb.get(), 0) || !marshal(cbb.get(), pkey) ||
+      !CBB_finish(cbb.get(), &der, &der_len)) {
+    return {};
+  }
+  std::vector<uint8_t> ret(der, der + der_len);
+  OPENSSL_free(der);
+  return ret;
+}
+
+bssl::UniquePtr<EVP_PKEY> ParsePublicKey(const std::vector<uint8_t> &der) {
+  CBS cbs;
+  CBS_init(&cbs, der.data(), der.size());
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_public_key(&cbs));
+  if (pkey == nullptr || CBS_len(&cbs) != 0) {
+    return nullptr;
+  }
+  return pkey;
+}
+
+bssl::UniquePtr<EVP_PKEY> ParsePrivateKey(const std::vector<uint8_t> &der) {
+  CBS cbs;
+  CBS_init(&cbs, der.data(), der.size());
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_private_key(&cbs));
+  if (pkey == nullptr || CBS_len(&cbs) != 0) {
+    return nullptr;
+  }
+  return pkey;
+}
+
+// The DER encoding of the parameter set's OID, 2.16.840.1.101.3.4.3.x.
+std::vector<uint8_t> OIDBytes(int nid) {
+  uint8_t arc;
+  switch (nid) {
+    case NID_SLH_DSA_SHAKE_128s:
+      arc = 26;
+      break;
+    case NID_SLH_DSA_SHAKE_192s:
+      arc = 28;
+      break;
+    case NID_SLH_DSA_SHAKE_256s:
+      arc = 30;
+      break;
+    case NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128:
+      arc = 41;
+      break;
+    case NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256:
+      arc = 43;
+      break;
+    case NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256:
+      arc = 45;
+      break;
+    default:
+      abort();
+  }
+  return {0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, arc};
+}
+
+// RFC 9909, Sections 5 and 7.
+TEST_P(SLHDSAEVPTest, ASN1) {
+  // Both pure SLH-DSA and HashSLH-DSA keys.
+  for (int key_nid : {nid(), hash_nid()}) {
+    SCOPED_TRACE(OBJ_nid2sn(key_nid));
+    bssl::UniquePtr<EVP_PKEY> pkey = CachedKey(key_nid);
+    ASSERT_TRUE(pkey);
+    std::vector<uint8_t> pk(GetParam().public_key_bytes);
+    std::vector<uint8_t> sk(GetParam().private_key_bytes);
+    size_t len = pk.size();
+    ASSERT_TRUE(EVP_PKEY_get_raw_public_key(pkey.get(), pk.data(), &len));
+    len = sk.size();
+    ASSERT_TRUE(EVP_PKEY_get_raw_private_key(pkey.get(), sk.data(), &len));
+
+    // SubjectPublicKeyInfo: the OID with no parameters, then the raw public
+    // key.
+    std::vector<uint8_t> spki = Marshal(pkey.get(), EVP_marshal_public_key);
+    std::vector<uint8_t> expected = {0x30, static_cast<uint8_t>(16 + pk.size()),
+                                     0x30, 0x0b};
+    std::vector<uint8_t> oid = OIDBytes(key_nid);
+    expected.insert(expected.end(), oid.begin(), oid.end());
+    expected.insert(expected.end(),
+                    {0x03, static_cast<uint8_t>(pk.size() + 1), 0x00});
+    expected.insert(expected.end(), pk.begin(), pk.end());
+    EXPECT_EQ(Bytes(spki), Bytes(expected));
+    bssl::UniquePtr<EVP_PKEY> pub = ParsePublicKey(spki);
+    ASSERT_TRUE(pub);
+    EXPECT_EQ(EVP_PKEY_id(pub.get()), EVP_PKEY_PQDSA);
+    EXPECT_EQ(EVP_PKEY_pqdsa_get_type(pub.get()), key_nid);
+    EXPECT_EQ(EVP_PKEY_cmp(pub.get(), pkey.get()), 1);
+
+    // PKCS #8 v1: the raw private key, with no inner OCTET STRING.
+    std::vector<uint8_t> pkcs8 = Marshal(pkey.get(), EVP_marshal_private_key);
+    ASSERT_FALSE(pkcs8.empty());
+    bssl::UniquePtr<EVP_PKEY> priv = ParsePrivateKey(pkcs8);
+    ASSERT_TRUE(priv);
+    std::vector<uint8_t> sk2(sk.size());
+    len = sk2.size();
+    ASSERT_TRUE(EVP_PKEY_get_raw_private_key(priv.get(), sk2.data(), &len));
+    EXPECT_EQ(Bytes(sk2), Bytes(sk));
+    EXPECT_EQ(Bytes(pkcs8.data() + pkcs8.size() - sk.size(), sk.size()),
+              Bytes(sk));
+    EXPECT_EQ(Bytes(Marshal(priv.get(), EVP_marshal_public_key)), Bytes(spki));
+
+    // Parsing does not regenerate PK.root, so a private key whose PK.root does
+    // not match parses, but fails |EVP_PKEY_check|.
+    std::vector<uint8_t> bad_pkcs8 = pkcs8;
+    bad_pkcs8.back() ^= 1;
+    bssl::UniquePtr<EVP_PKEY> bad_priv = ParsePrivateKey(bad_pkcs8);
+    ASSERT_TRUE(bad_priv);
+    bssl::UniquePtr<EVP_PKEY_CTX> check_ctx(
+        EVP_PKEY_CTX_new(bad_priv.get(), nullptr));
+    ASSERT_TRUE(check_ctx);
+    ERR_clear_error();
+    EXPECT_FALSE(EVP_PKEY_check(check_ctx.get()));
+    EXPECT_TRUE(
+        ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_INVALID_PRIVATE_KEY));
+
+    // Only PKCS #8 v1 is written, as for ML-DSA. The private key already
+    // holds the public key. A v2 encoding parses; see |ASN1Errors|.
+    ERR_clear_error();
+    EXPECT_TRUE(Marshal(pkey.get(), EVP_marshal_private_key_v2).empty());
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EVP,
+                            EVP_R_UNSUPPORTED_ALGORITHM));
+
+    // A public key has no private encoding.
+    EXPECT_TRUE(Marshal(pub.get(), EVP_marshal_private_key).empty());
+
+    // Wrong lengths. The SPKI's outer lengths are adjusted to match.
+    std::vector<uint8_t> short_spki(spki.begin(), spki.end() - 1);
+    short_spki[1]--;
+    short_spki[3 + oid.size() + 2]--;
+    EXPECT_FALSE(ParsePublicKey(short_spki));
+
+    // Parameters MUST be absent (RFC 9909, Section 3). Insert a NULL.
+    std::vector<uint8_t> with_params = spki;
+    with_params[1] += 2;
+    with_params[3] += 2;
+    with_params.insert(with_params.begin() + 4 + oid.size(), {0x05, 0x00});
+    EXPECT_FALSE(ParsePublicKey(with_params));
+
+    // Unsupported parameter sets, such as SLH-DSA-SHAKE-128f (sigAlgs 27) and
+    // HashSLH-DSA-SHAKE-128f with SHAKE128 (sigAlgs 42).
+    std::vector<uint8_t> other_oid = spki;
+    for (uint8_t arc : {27, 42}) {
+      other_oid[4 + oid.size() - 1] = arc;
+      EXPECT_FALSE(ParsePublicKey(other_oid));
+    }
+    ERR_clear_error();
+  }
+}
+
+TEST_P(SLHDSAEVPTest, Print) {
+  bssl::UniquePtr<EVP_PKEY> pkey = CachedKey();
+  ASSERT_TRUE(pkey);
+  bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
+  ASSERT_TRUE(bio);
+  ASSERT_TRUE(EVP_PKEY_print_public(bio.get(), pkey.get(), 0, nullptr));
+  ASSERT_TRUE(EVP_PKEY_print_private(bio.get(), pkey.get(), 0, nullptr));
+  const uint8_t *contents;
+  size_t len;
+  ASSERT_TRUE(BIO_mem_contents(bio.get(), &contents, &len));
+  const std::string out(reinterpret_cast<const char *>(contents), len);
+  EXPECT_NE(out.find("Public-Key: (" +
+                     std::to_string(8 * GetParam().public_key_bytes) + " bit)"),
+            std::string::npos);
+  EXPECT_NE(
+      out.find("Private-Key: (" +
+               std::to_string(8 * GetParam().private_key_bytes) + " bit)"),
+      std::string::npos);
+}
+
+// Keys and signatures generated by OpenSSL 3.5.
+TEST_P(SLHDSAEVPTest, OpenSSLInterop) {
+  FileTestGTest(
+      "crypto/evp_extra/slhdsa_ossl_interop_tests.txt", [&](FileTest *t) {
+        std::string algorithm;
+        std::vector<uint8_t> spki, pkcs8, msg, sig, ctx_str, sig_ctx, cert_der;
+        ASSERT_TRUE(t->GetAttribute(&algorithm, "algorithm"));
+        ASSERT_TRUE(t->GetBytes(&spki, "spki"));
+        ASSERT_TRUE(t->GetBytes(&pkcs8, "pkcs8"));
+        ASSERT_TRUE(t->GetBytes(&msg, "msg"));
+        ASSERT_TRUE(t->GetBytes(&sig, "sig"));
+        ASSERT_TRUE(t->GetBytes(&ctx_str, "ctx"));
+        ASSERT_TRUE(t->GetBytes(&sig_ctx, "sig_ctx"));
+        ASSERT_TRUE(t->GetBytes(&cert_der, "cert"));
+        if (OBJ_txt2nid(algorithm.c_str()) != nid()) {
+          return;
+        }
+
+        bssl::UniquePtr<EVP_PKEY> pub = ParsePublicKey(spki);
+        ASSERT_TRUE(pub);
+        bssl::UniquePtr<EVP_PKEY> priv = ParsePrivateKey(pkcs8);
+        ASSERT_TRUE(priv);
+        EXPECT_EQ(EVP_PKEY_pqdsa_get_type(pub.get()), nid());
+        EXPECT_EQ(EVP_PKEY_cmp(pub.get(), priv.get()), 1);
+
+        // AWS-LC's encodings match OpenSSL's byte for byte.
+        EXPECT_EQ(Bytes(Marshal(pub.get(), EVP_marshal_public_key)),
+                  Bytes(spki));
+        EXPECT_EQ(Bytes(Marshal(priv.get(), EVP_marshal_private_key)),
+                  Bytes(pkcs8));
+
+        EXPECT_TRUE(DigestVerify(sig, pub.get(), msg, {}));
+        EXPECT_TRUE(DigestVerify(sig_ctx, pub.get(), msg, ctx_str));
+        EXPECT_FALSE(DigestVerify(sig_ctx, pub.get(), msg, {}));
+
+        // A self-signed certificate made by OpenSSL parses, verifies,
+        // uses the parameter set's OID, and re-encodes byte for
+        // byte.
+        const uint8_t *p = cert_der.data();
+        bssl::UniquePtr<X509> cert(d2i_X509(nullptr, &p, cert_der.size()));
+        ASSERT_TRUE(cert);
+        EXPECT_EQ(p, cert_der.data() + cert_der.size());
+        EXPECT_EQ(X509_get_signature_nid(cert.get()), nid());
+        EXPECT_EQ(X509_verify(cert.get(), X509_get0_pubkey(cert.get())), 1);
+        // It is signed with the vectors' key.
+        EXPECT_EQ(EVP_PKEY_cmp(X509_get0_pubkey(cert.get()), pub.get()), 1);
+        uint8_t *der = nullptr;
+        const int der_len = i2d_X509(cert.get(), &der);
+        ASSERT_GT(der_len, 0);
+        bssl::UniquePtr<uint8_t> der_owner(der);
+        EXPECT_EQ(Bytes(der, der_len), Bytes(cert_der));
+      });
+}
+
+// RFC 9909, Section 4: X.509 signatures.
+TEST_P(DISABLED_SLHDSAEVPSlowTest, X509) {
+  // Both pure SLH-DSA and HashSLH-DSA keys.
+  for (int key_nid : {nid(), hash_nid()}) {
+    SCOPED_TRACE(OBJ_nid2sn(key_nid));
+    bssl::UniquePtr<EVP_PKEY> pkey = GenerateKey(key_nid);
+    ASSERT_TRUE(pkey);
+    bssl::UniquePtr<X509> cert(X509_new());
+    ASSERT_TRUE(cert);
+    bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+    ASSERT_TRUE(name);
+    ASSERT_TRUE(X509_NAME_add_entry_by_txt(
+        name.get(), "CN", MBSTRING_ASC,
+        reinterpret_cast<const uint8_t *>("SLH-DSA"), -1, -1, 0));
+    ASSERT_TRUE(X509_set_version(cert.get(), X509_VERSION_3));
+    ASSERT_TRUE(X509_set_subject_name(cert.get(), name.get()));
+    ASSERT_TRUE(X509_set_issuer_name(cert.get(), name.get()));
+    ASSERT_TRUE(X509_set_pubkey(cert.get(), pkey.get()));
+    ASSERT_TRUE(ASN1_TIME_set(X509_getm_notBefore(cert.get()), 0));
+    ASSERT_TRUE(ASN1_TIME_set(X509_getm_notAfter(cert.get()), 1000));
+    ASSERT_TRUE(X509_sign(cert.get(), pkey.get(), nullptr));
+
+    // The signature algorithm is the key's OID, with no parameters.
+    const X509_ALGOR *sigalg = X509_get0_tbs_sigalg(cert.get());
+    const ASN1_OBJECT *obj;
+    int param_type;
+    X509_ALGOR_get0(&obj, &param_type, nullptr, sigalg);
+    EXPECT_EQ(OBJ_obj2nid(obj), key_nid);
+    EXPECT_EQ(param_type, V_ASN1_UNDEF);
+    EXPECT_EQ(X509_verify(cert.get(), pkey.get()), 1);
+
+    // The certificate survives a round trip and still verifies.
+    uint8_t *der = nullptr;
+    const int der_len = i2d_X509(cert.get(), &der);
+    ASSERT_GT(der_len, 0);
+    bssl::UniquePtr<uint8_t> der_owner(der);
+    const uint8_t *p = der;
+    bssl::UniquePtr<X509> parsed(d2i_X509(nullptr, &p, der_len));
+    ASSERT_TRUE(parsed);
+    bssl::UniquePtr<EVP_PKEY> cert_key(X509_get_pubkey(parsed.get()));
+    ASSERT_TRUE(cert_key);
+    EXPECT_EQ(X509_verify(parsed.get(), cert_key.get()), 1);
+
+    // Another key fails, whether of the same or a different parameter set.
+    bssl::UniquePtr<EVP_PKEY> other = GenerateKey(key_nid);
+    ASSERT_TRUE(other);
+    EXPECT_NE(X509_verify(parsed.get(), other.get()), 1);
+    const int other_nid = nid() == NID_SLH_DSA_SHAKE_128s
+                              ? NID_SLH_DSA_SHAKE_192s
+                              : NID_SLH_DSA_SHAKE_128s;
+    bssl::UniquePtr<EVP_PKEY_CTX> ctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, nullptr));
+    EVP_PKEY *mismatched = nullptr;
+    ASSERT_TRUE(EVP_PKEY_keygen_init(ctx.get()));
+    ASSERT_TRUE(EVP_PKEY_CTX_pqdsa_set_params(ctx.get(), other_nid));
+    ASSERT_TRUE(EVP_PKEY_keygen(ctx.get(), &mismatched));
+    bssl::UniquePtr<EVP_PKEY> mismatched_owner(mismatched);
+    EXPECT_NE(X509_verify(parsed.get(), mismatched), 1);
+
+    // The same key as the other of SLH-DSA and HashSLH-DSA also fails.
+    std::vector<uint8_t> pk(GetParam().public_key_bytes);
+    size_t len = pk.size();
+    ASSERT_TRUE(EVP_PKEY_get_raw_public_key(pkey.get(), pk.data(), &len));
+    bssl::UniquePtr<EVP_PKEY> other_mode(EVP_PKEY_pqdsa_new_raw_public_key(
+        key_nid == nid() ? hash_nid() : nid(), pk.data(), pk.size()));
+    ASSERT_TRUE(other_mode);
+    EXPECT_NE(X509_verify(parsed.get(), other_mode.get()), 1);
+    ERR_clear_error();
+  }
+}
+
+// The DER encoding of an ASN.1 NULL, for AlgorithmIdentifier parameters.
+const uint8_t kASN1Null[] = {0x05, 0x00};
+
+// BuildSPKI returns a SubjectPublicKeyInfo with the given fields.
+std::vector<uint8_t> BuildSPKI(const std::vector<uint8_t> &oid_der,
+                               bool null_params, uint8_t unused_bits,
+                               const std::vector<uint8_t> &key) {
+  bssl::ScopedCBB cbb;
+  CBB spki, alg, bits;
+  uint8_t *der;
+  size_t der_len;
+  if (!CBB_init(cbb.get(), 0) ||
+      !CBB_add_asn1(cbb.get(), &spki, CBS_ASN1_SEQUENCE) ||
+      !CBB_add_asn1(&spki, &alg, CBS_ASN1_SEQUENCE) ||
+      !CBB_add_bytes(&alg, oid_der.data(), oid_der.size()) ||
+      (null_params && !CBB_add_bytes(&alg, kASN1Null, sizeof(kASN1Null))) ||
+      !CBB_add_asn1(&spki, &bits, CBS_ASN1_BITSTRING) ||
+      !CBB_add_u8(&bits, unused_bits) ||
+      !CBB_add_bytes(&bits, key.data(), key.size()) ||
+      !CBB_finish(cbb.get(), &der, &der_len)) {
+    return {};
+  }
+  bssl::UniquePtr<uint8_t> owner(der);
+  return std::vector<uint8_t>(der, der + der_len);
+}
+
+// BuildPKCS8 returns a PKCS #8 PrivateKeyInfo with the given fields, version 1
+// if |public_key| is NULL and version 2 otherwise. |public_key| is the
+// contents of the [1] BIT STRING, including the unused-bits byte.
+std::vector<uint8_t> BuildPKCS8(const std::vector<uint8_t> &oid_der,
+                                bool null_params,
+                                const std::vector<uint8_t> &private_key,
+                                const std::vector<uint8_t> *public_key) {
+  bssl::ScopedCBB cbb;
+  CBB pkcs8, alg, priv, pub;
+  uint8_t *der;
+  size_t der_len;
+  if (!CBB_init(cbb.get(), 0) ||
+      !CBB_add_asn1(cbb.get(), &pkcs8, CBS_ASN1_SEQUENCE) ||
+      !CBB_add_asn1_uint64(&pkcs8, public_key == nullptr ? 0 : 1) ||
+      !CBB_add_asn1(&pkcs8, &alg, CBS_ASN1_SEQUENCE) ||
+      !CBB_add_bytes(&alg, oid_der.data(), oid_der.size()) ||
+      (null_params && !CBB_add_bytes(&alg, kASN1Null, sizeof(kASN1Null))) ||
+      !CBB_add_asn1(&pkcs8, &priv, CBS_ASN1_OCTETSTRING) ||
+      !CBB_add_bytes(&priv, private_key.data(), private_key.size()) ||
+      (public_key != nullptr &&
+       (!CBB_add_asn1(&pkcs8, &pub, CBS_ASN1_CONTEXT_SPECIFIC | 1) ||
+        !CBB_add_bytes(&pub, public_key->data(), public_key->size()))) ||
+      !CBB_finish(cbb.get(), &der, &der_len)) {
+    return {};
+  }
+  bssl::UniquePtr<uint8_t> owner(der);
+  return std::vector<uint8_t>(der, der + der_len);
+}
+
+// Malformed and unsupported encodings fail to parse (RFC 9909, Sections 3, 5
+// and 7), for both kinds of key.
+TEST_P(SLHDSAEVPTest, ASN1Errors) {
+  for (int key_nid : {nid(), hash_nid()}) {
+    SCOPED_TRACE(OBJ_nid2sn(key_nid));
+    bssl::UniquePtr<EVP_PKEY> pkey = CachedKey(key_nid);
+    ASSERT_TRUE(pkey);
+    std::vector<uint8_t> pk(GetParam().public_key_bytes);
+    std::vector<uint8_t> sk(GetParam().private_key_bytes);
+    size_t len = pk.size();
+    ASSERT_TRUE(EVP_PKEY_get_raw_public_key(pkey.get(), pk.data(), &len));
+    len = sk.size();
+    ASSERT_TRUE(EVP_PKEY_get_raw_private_key(pkey.get(), sk.data(), &len));
+    const std::vector<uint8_t> oid = OIDBytes(key_nid);
+
+    // The builders produce the canonical encodings.
+    ASSERT_EQ(Bytes(BuildSPKI(oid, false, 0, pk)),
+              Bytes(Marshal(pkey.get(), EVP_marshal_public_key)));
+    ASSERT_EQ(Bytes(BuildPKCS8(oid, false, sk, nullptr)),
+              Bytes(Marshal(pkey.get(), EVP_marshal_private_key)));
+
+    // PKCS #8 v2, with the matching public key, parses to the same key.
+    // The [1] BIT STRING's contents: no unused bits, then the public key.
+    std::vector<uint8_t> v2_pub(1 + pk.size(), 0x00);
+    std::copy(pk.begin(), pk.end(), v2_pub.begin() + 1);
+    bssl::UniquePtr<EVP_PKEY> priv_v2 =
+        ParsePrivateKey(BuildPKCS8(oid, false, sk, &v2_pub));
+    ASSERT_TRUE(priv_v2);
+    EXPECT_EQ(EVP_PKEY_cmp(priv_v2.get(), pkey.get()), 1);
+
+    // SubjectPublicKeyInfo: parameters, unused bits, and wrong lengths.
+    std::vector<uint8_t> pk_long = pk, pk_short(pk.begin(), pk.end() - 1);
+    pk_long.push_back(0);
+    for (const auto &bad :
+         {BuildSPKI(oid, true, 0, pk), BuildSPKI(oid, false, 1, pk),
+          BuildSPKI(oid, false, 0, pk_long),
+          BuildSPKI(oid, false, 0, pk_short)}) {
+      EXPECT_FALSE(ParsePublicKey(bad));
+    }
+
+    // PKCS #8: parameters, wrong lengths, and an inner OCTET STRING, which
+    // RFC 9909 does not use.
+    std::vector<uint8_t> sk_long = sk, sk_short(sk.begin(), sk.end() - 1);
+    sk_long.push_back(0);
+    std::vector<uint8_t> wrapped(2 + sk.size());
+    wrapped[0] = CBS_ASN1_OCTETSTRING;
+    wrapped[1] = static_cast<uint8_t>(sk.size());
+    std::copy(sk.begin(), sk.end(), wrapped.begin() + 2);
+    for (const auto &bad : {BuildPKCS8(oid, true, sk, nullptr),
+                            BuildPKCS8(oid, false, sk_long, nullptr),
+                            BuildPKCS8(oid, false, sk_short, nullptr),
+                            BuildPKCS8(oid, false, wrapped, nullptr)}) {
+      EXPECT_FALSE(ParsePrivateKey(bad));
+    }
+
+    // PKCS #8 v2: a malformed public key is a decoding error, and a different
+    // one is an invalid private key.
+    std::vector<uint8_t> bad_padding = v2_pub;
+    bad_padding[0] = 1;
+    std::vector<uint8_t> truncated(v2_pub.begin(), v2_pub.end() - 1);
+    std::vector<uint8_t> padding_only = {0x00};
+    for (const auto *bad_pub : {&bad_padding, &truncated, &padding_only}) {
+      ERR_clear_error();
+      EXPECT_FALSE(ParsePrivateKey(BuildPKCS8(oid, false, sk, bad_pub)));
+      EXPECT_TRUE(
+          ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_DECODE_ERROR));
+    }
+    std::vector<uint8_t> other_pub = v2_pub;
+    other_pub.back() ^= 1;
+    ERR_clear_error();
+    EXPECT_FALSE(ParsePrivateKey(BuildPKCS8(oid, false, sk, &other_pub)));
+    EXPECT_TRUE(
+        ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_INVALID_PRIVATE_KEY));
+  }
+
+  // OIDs of the NIST SLH-DSA and HashSLH-DSA algorithms that AWS-LC does not
+  // implement: the "f" sets (27, 29, 31, 42, 44, 46) and the SHA-2 HashSLH-DSA
+  // sets (35-40).
+  bssl::UniquePtr<EVP_PKEY> pkey = CachedKey();
+  ASSERT_TRUE(pkey);
+  std::vector<uint8_t> pk(GetParam().public_key_bytes);
+  size_t len = pk.size();
+  ASSERT_TRUE(EVP_PKEY_get_raw_public_key(pkey.get(), pk.data(), &len));
+  for (uint8_t arc : {27, 29, 31, 35, 36, 37, 38, 39, 40, 42, 44, 46}) {
+    SCOPED_TRACE(static_cast<int>(arc));
+    std::vector<uint8_t> oid = OIDBytes(nid());
+    oid.back() = arc;
+    EXPECT_FALSE(ParsePublicKey(BuildSPKI(oid, false, 0, pk)));
+  }
+  ERR_clear_error();
+}
+
+// The generic DER and PEM functions handle SLH-DSA keys, and keep their NIDs.
+TEST_P(SLHDSAEVPTest, DERAndPEM) {
+  for (int key_nid : {nid(), hash_nid()}) {
+    SCOPED_TRACE(OBJ_nid2sn(key_nid));
+    bssl::UniquePtr<EVP_PKEY> pkey = CachedKey(key_nid);
+    ASSERT_TRUE(pkey);
+    const std::vector<uint8_t> pkcs8 =
+        Marshal(pkey.get(), EVP_marshal_private_key);
+    const std::vector<uint8_t> spki =
+        Marshal(pkey.get(), EVP_marshal_public_key);
+
+    // d2i_PrivateKey, d2i_AutoPrivateKey and i2d_PrivateKey use PKCS #8.
+    const uint8_t *p = pkcs8.data();
+    bssl::UniquePtr<EVP_PKEY> priv(
+        d2i_PrivateKey(EVP_PKEY_PQDSA, nullptr, &p, pkcs8.size()));
+    ASSERT_TRUE(priv);
+    EXPECT_EQ(p, pkcs8.data() + pkcs8.size());
+    EXPECT_EQ(EVP_PKEY_pqdsa_get_type(priv.get()), key_nid);
+    p = pkcs8.data();
+    bssl::UniquePtr<EVP_PKEY> auto_priv(
+        d2i_AutoPrivateKey(nullptr, &p, pkcs8.size()));
+    ASSERT_TRUE(auto_priv);
+    EXPECT_EQ(EVP_PKEY_pqdsa_get_type(auto_priv.get()), key_nid);
+    uint8_t *der = nullptr;
+    int der_len = i2d_PrivateKey(priv.get(), &der);
+    ASSERT_GT(der_len, 0);
+    bssl::UniquePtr<uint8_t> der_owner(der);
+    EXPECT_EQ(Bytes(der, der_len), Bytes(pkcs8));
+    // Option B: the key type is |EVP_PKEY_PQDSA|, so another type fails.
+    p = pkcs8.data();
+    ERR_clear_error();
+    EXPECT_FALSE(bssl::UniquePtr<EVP_PKEY>(
+        d2i_PrivateKey(EVP_PKEY_ED25519, nullptr, &p, pkcs8.size())));
+    ERR_clear_error();
+
+    // d2i_PUBKEY and i2d_PUBKEY use SubjectPublicKeyInfo.
+    p = spki.data();
+    bssl::UniquePtr<EVP_PKEY> pub(d2i_PUBKEY(nullptr, &p, spki.size()));
+    ASSERT_TRUE(pub);
+    EXPECT_EQ(EVP_PKEY_pqdsa_get_type(pub.get()), key_nid);
+    der = nullptr;
+    der_len = i2d_PUBKEY(pub.get(), &der);
+    ASSERT_GT(der_len, 0);
+    bssl::UniquePtr<uint8_t> pub_owner(der);
+    EXPECT_EQ(Bytes(der, der_len), Bytes(spki));
+
+    // EVP_PKEY2PKCS8 and EVP_PKCS82PKEY.
+    bssl::UniquePtr<PKCS8_PRIV_KEY_INFO> p8(EVP_PKEY2PKCS8(pkey.get()));
+    ASSERT_TRUE(p8);
+    bssl::UniquePtr<EVP_PKEY> from_p8(EVP_PKCS82PKEY(p8.get()));
+    ASSERT_TRUE(from_p8);
+    EXPECT_EQ(EVP_PKEY_cmp(from_p8.get(), pkey.get()), 1);
+    EXPECT_EQ(EVP_PKEY_pqdsa_get_type(from_p8.get()), key_nid);
+
+    // PEM, for private and public keys.
+    bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
+    ASSERT_TRUE(bio);
+    ASSERT_TRUE(PEM_write_bio_PrivateKey(bio.get(), pkey.get(), nullptr,
+                                         nullptr, 0, nullptr, nullptr));
+    ASSERT_TRUE(PEM_write_bio_PUBKEY(bio.get(), pkey.get()));
+    bssl::UniquePtr<EVP_PKEY> pem_priv(
+        PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr));
+    ASSERT_TRUE(pem_priv);
+    EXPECT_EQ(EVP_PKEY_pqdsa_get_type(pem_priv.get()), key_nid);
+    EXPECT_EQ(EVP_PKEY_cmp(pem_priv.get(), pkey.get()), 1);
+    bssl::UniquePtr<EVP_PKEY> pem_pub(
+        PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr));
+    ASSERT_TRUE(pem_pub);
+    EXPECT_EQ(EVP_PKEY_pqdsa_get_type(pem_pub.get()), key_nid);
+    EXPECT_EQ(EVP_PKEY_cmp(pem_pub.get(), pkey.get()), 1);
+  }
+}
+
+// MakeCert returns a self-signed certificate for |key|, signed with |md|, or
+// nullptr if signing fails.
+bssl::UniquePtr<X509> MakeCert(EVP_PKEY *key, const EVP_MD *md) {
+  bssl::UniquePtr<X509> cert(X509_new());
+  bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+  if (!cert || !name ||
+      !X509_NAME_add_entry_by_txt(name.get(), "CN", MBSTRING_ASC,
+                                  reinterpret_cast<const uint8_t *>("SLH-DSA"),
+                                  -1, -1, 0) ||
+      !X509_set_version(cert.get(), X509_VERSION_3) ||
+      !X509_set_subject_name(cert.get(), name.get()) ||
+      !X509_set_issuer_name(cert.get(), name.get()) ||
+      !X509_set_pubkey(cert.get(), key) ||
+      !ASN1_TIME_set(X509_getm_notBefore(cert.get()), 0) ||
+      !ASN1_TIME_set(X509_getm_notAfter(cert.get()), 1000) ||
+      !X509_sign(cert.get(), key, md)) {
+    return nullptr;
+  }
+  return cert;
+}
+
+TEST_P(DISABLED_SLHDSAEVPSlowTest, X509Errors) {
+  if (!Is128s()) {
+    GTEST_SKIP() << "Signing is slow; SLH-DSA-SHAKE-128s covers this";
+  }
+  for (int key_nid : {nid(), hash_nid()}) {
+    SCOPED_TRACE(OBJ_nid2sn(key_nid));
+    bssl::UniquePtr<EVP_PKEY> key = GenerateKey(key_nid);
+    ASSERT_TRUE(key);
+
+    // Signing takes no digest, or a HashSLH-DSA key's own pre-hash function.
+    EXPECT_FALSE(MakeCert(key.get(), EVP_sha256()));
+    ERR_clear_error();
+    bssl::UniquePtr<X509> cert =
+        MakeCert(key.get(), key_nid == nid() ? nullptr : HashMD());
+    ASSERT_TRUE(cert);
+    EXPECT_EQ(X509_verify(cert.get(), key.get()), 1);
+
+    // The other kind of key with the same bytes, and keys of other parameter
+    // sets or algorithms, have the wrong type.
+    std::vector<uint8_t> pk(GetParam().public_key_bytes);
+    size_t len = pk.size();
+    ASSERT_TRUE(EVP_PKEY_get_raw_public_key(key.get(), pk.data(), &len));
+    bssl::UniquePtr<EVP_PKEY> other_mode(EVP_PKEY_pqdsa_new_raw_public_key(
+        key_nid == nid() ? hash_nid() : nid(), pk.data(), pk.size()));
+    ASSERT_TRUE(other_mode);
+    bssl::UniquePtr<EVP_PKEY_CTX> mldsa_ctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, nullptr));
+    ASSERT_TRUE(mldsa_ctx);
+    ASSERT_TRUE(EVP_PKEY_keygen_init(mldsa_ctx.get()));
+    ASSERT_TRUE(EVP_PKEY_CTX_pqdsa_set_params(mldsa_ctx.get(), NID_MLDSA44));
+    EVP_PKEY *raw = nullptr;
+    ASSERT_TRUE(EVP_PKEY_keygen(mldsa_ctx.get(), &raw));
+    bssl::UniquePtr<EVP_PKEY> mldsa(raw);
+    for (EVP_PKEY *wrong : {other_mode.get(), mldsa.get()}) {
+      ERR_clear_error();
+      EXPECT_NE(X509_verify(cert.get(), wrong), 1);
+      EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_ASN1,
+                              ASN1_R_WRONG_PUBLIC_KEY_TYPE));
+    }
+
+    // RFC 9909, Section 3: the parameters MUST be absent. The test edits the
+    // parsed algorithm identifiers directly, which keeps the signed encoding.
+    X509_ALGOR *tbs_alg =
+        const_cast<X509_ALGOR *>(X509_get0_tbs_sigalg(cert.get()));
+    const X509_ALGOR *outer_const;
+    X509_get0_signature(nullptr, &outer_const, cert.get());
+    X509_ALGOR *outer = const_cast<X509_ALGOR *>(outer_const);
+    ASSERT_TRUE(
+        X509_ALGOR_set0(outer, OBJ_nid2obj(key_nid), V_ASN1_NULL, nullptr));
+    ERR_clear_error();
+    EXPECT_NE(X509_verify(cert.get(), key.get()), 1);
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_X509,
+                            X509_R_SIGNATURE_ALGORITHM_MISMATCH));
+    ASSERT_TRUE(
+        X509_ALGOR_set0(tbs_alg, OBJ_nid2obj(key_nid), V_ASN1_NULL, nullptr));
+    ERR_clear_error();
+    EXPECT_NE(X509_verify(cert.get(), key.get()), 1);
+    EXPECT_TRUE(
+        ErrorEquals(ERR_get_error(), ERR_LIB_X509, X509_R_INVALID_PARAMETER));
+  }
+
+  // A certificate request.
+  bssl::UniquePtr<EVP_PKEY> key = GenerateKey();
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509_REQ> req(X509_REQ_new());
+  ASSERT_TRUE(req);
+  ASSERT_TRUE(X509_REQ_set_pubkey(req.get(), key.get()));
+  ASSERT_TRUE(X509_REQ_sign(req.get(), key.get(), nullptr));
+  EXPECT_EQ(X509_REQ_verify(req.get(), key.get()), 1);
+  EXPECT_EQ(X509_REQ_get_signature_nid(req.get()), nid());
+  EXPECT_TRUE(X509_REQ_check_private_key(req.get(), key.get()));
+  ERR_clear_error();
+}
+
+TEST_P(SLHDSAEVPTest, PrintErrors) {
+  bssl::UniquePtr<EVP_PKEY> pkey = CachedKey(hash_nid());
+  ASSERT_TRUE(pkey);
+
+  // HashSLH-DSA keys print, and so do their parameters, of which there are
+  // none.
+  bssl::UniquePtr<BIO> mem(BIO_new(BIO_s_mem()));
+  ASSERT_TRUE(mem);
+  ASSERT_TRUE(EVP_PKEY_print_private(mem.get(), pkey.get(), 0, nullptr));
+  EVP_PKEY_print_params(mem.get(), pkey.get(), 0, nullptr);
+  const uint8_t *data = nullptr;
+  size_t len = 0;
+  ASSERT_TRUE(BIO_mem_contents(mem.get(), &data, &len));
+  const uint8_t *newline =
+      static_cast<const uint8_t *>(OPENSSL_memchr(data, '\n', len));
+  ASSERT_TRUE(newline);
+  size_t budget = static_cast<size_t>(newline - data) + 1;
+
+  // A public key has no private key to print.
+  std::vector<uint8_t> pk(GetParam().public_key_bytes);
+  len = pk.size();
+  ASSERT_TRUE(EVP_PKEY_get_raw_public_key(pkey.get(), pk.data(), &len));
+  bssl::UniquePtr<EVP_PKEY> pub(
+      EVP_PKEY_pqdsa_new_raw_public_key(hash_nid(), pk.data(), pk.size()));
+  ASSERT_TRUE(pub);
+  ERR_clear_error();
+  EXPECT_FALSE(EVP_PKEY_print_private(mem.get(), pub.get(), 0, nullptr));
+  // Option B: the PQDSA printer reports |ERR_R_PASSED_NULL_PARAMETER|.
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_EVP, ERR_R_PASSED_NULL_PARAMETER));
+
+  // A failure to write the hex dump is reported. The BIO accepts |budget|
+  // bytes, the header, and then fails every write.
+  bssl::UniquePtr<BIO_METHOD> method(BIO_meth_new(0, nullptr));
+  ASSERT_TRUE(method);
+  ASSERT_TRUE(BIO_meth_set_create(method.get(), [](BIO *b) -> int {
+    BIO_set_init(b, 1);
+    return 1;
+  }));
+  ASSERT_TRUE(BIO_meth_set_write(
+      method.get(), [](BIO *b, const char *in, int len_arg) -> int {
+        size_t *remaining = static_cast<size_t *>(BIO_get_data(b));
+        if (len_arg < 0 || static_cast<size_t>(len_arg) > *remaining) {
+          return -1;
+        }
+        *remaining -= static_cast<size_t>(len_arg);
+        return len_arg;
+      }));
+  bssl::UniquePtr<BIO> bio(BIO_new(method.get()));
+  ASSERT_TRUE(bio);
+  BIO_set_data(bio.get(), &budget);
+  EXPECT_FALSE(EVP_PKEY_print_private(bio.get(), pkey.get(), 0, nullptr));
+  EXPECT_EQ(budget, 0u);
   ERR_clear_error();
 }
 
