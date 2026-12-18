@@ -309,6 +309,12 @@ against later libraries in the same series; the only consumer-visible effect is
 a runtime error such as `symbol version 'AWS_LC_1.1' not found` if you deploy
 against an *older* AWS-LC than the one you built against.
 
+Internal symbols, which are not declared in any installed header, are bound to a
+separate node named after the release, e.g. `AWS_LC_PRIVATE_5.18.0`. Only
+AWS-LC's own libraries and tools use them, and those must come from the same
+release as the libcrypto they load. Code that uses only the public API never
+references this node.
+
 ## Defines
 
 AWS-LC does not present a lot of configurability in order to reduce the

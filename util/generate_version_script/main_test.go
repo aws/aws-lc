@@ -169,7 +169,7 @@ func TestWriteVersionScriptTo_SingleVersion(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := writeVersionScriptTo(&buf, versions, versionSymbols); err != nil {
+	if err := writeVersionScriptTo(&buf, versions, versionSymbols, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	output := buf.String()
@@ -207,7 +207,7 @@ func TestWriteVersionScriptTo_MultipleVersions(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := writeVersionScriptTo(&buf, versions, versionSymbols); err != nil {
+	if err := writeVersionScriptTo(&buf, versions, versionSymbols, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	output := buf.String()
@@ -238,7 +238,7 @@ func TestWriteVersionScriptTo_CxxSymbols(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := writeVersionScriptTo(&buf, versions, versionSymbols); err != nil {
+	if err := writeVersionScriptTo(&buf, versions, versionSymbols, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	output := buf.String()
@@ -263,7 +263,7 @@ func TestWriteVersionScriptTo_CxxSymbols(t *testing.T) {
 
 func TestWriteVersionScriptTo_Empty(t *testing.T) {
 	var buf bytes.Buffer
-	if err := writeVersionScriptTo(&buf, nil, nil); err != nil {
+	if err := writeVersionScriptTo(&buf, nil, nil, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	output := buf.String()
@@ -402,7 +402,7 @@ func TestApplyNamespaceEndToEnd(t *testing.T) {
 	}
 
 	var buf bytes.Buffer
-	if err := writeVersionScriptTo(&buf, versions, versionSymbols); err != nil {
+	if err := writeVersionScriptTo(&buf, versions, versionSymbols, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	output := buf.String()
@@ -443,7 +443,7 @@ bssl::SSLKeyShare AWS_LC_1.0 PRIVATE_CXX_CLASS
 	}
 
 	var buf bytes.Buffer
-	if err := writeVersionScriptTo(&buf, versions, versionSymbols); err != nil {
+	if err := writeVersionScriptTo(&buf, versions, versionSymbols, "", nil); err != nil {
 		t.Fatal(err)
 	}
 	output := buf.String()
@@ -476,5 +476,127 @@ bssl::SSLKeyShare AWS_LC_1.0 PRIVATE_CXX_CLASS
 	}
 	if !foundInherit {
 		t.Error("derived version missing inheritance from AWS_LC_0.0")
+	}
+}
+
+func TestSplitPrivate(t *testing.T) {
+	registry := `AES_encrypt AWS_LC_1.0 PUBLIC
+CRYPTO_once AWS_LC_1.0 PRIVATE
+bssl::ssl_func AWS_LC_1.0 PRIVATE_CXX
+new_api AWS_LC_1.1 PUBLIC
+bssl::SSLKeyShare AWS_LC_1.1 PRIVATE_CXX_CLASS
+only_private AWS_LC_2.0 PRIVATE
+`
+	versionSymbols, versions, err := readRegistryFrom(strings.NewReader(registry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubSymbols, pubVersions, privSymbols := splitPrivate(versionSymbols, versions)
+
+	// AWS_LC_2.0 holds only a private symbol, so it disappears.
+	if strings.Join(pubVersions, ",") != "AWS_LC_1.0,AWS_LC_1.1" {
+		t.Errorf("public versions = %v", pubVersions)
+	}
+	if _, ok := pubSymbols["AWS_LC_2.0"]; ok {
+		t.Error("empty public node AWS_LC_2.0 kept")
+	}
+	for v, syms := range pubSymbols {
+		for _, s := range syms {
+			if isPrivate(s.visibility) {
+				t.Errorf("private symbol %s left in public node %s", s.name, v)
+			}
+		}
+	}
+	var names []string
+	for _, s := range privSymbols {
+		names = append(names, s.name)
+	}
+	want := "CRYPTO_once,bssl::SSLKeyShare,bssl::ssl_func,only_private"
+	if strings.Join(names, ",") != want {
+		t.Errorf("private symbols = %v, want %s", names, want)
+	}
+}
+
+func TestPrivateNodeName(t *testing.T) {
+	tests := []struct{ ns, ver, want string }{
+		{"AWS_LC", "", "AWS_LC_PRIVATE"},
+		{"AWS_LC", "5.18.0", "AWS_LC_PRIVATE_5.18.0"},
+		{"MYCORP", "1.2.3", "MYCORP_PRIVATE_1.2.3"},
+	}
+	for _, tt := range tests {
+		if got := privateNodeName(tt.ns, tt.ver); got != tt.want {
+			t.Errorf("privateNodeName(%q, %q) = %q, want %q", tt.ns, tt.ver, got, tt.want)
+		}
+	}
+	for _, v := range []string{"5.18.0", "1", "10.2"} {
+		if !privateVersionPattern.MatchString(v) {
+			t.Errorf("privateVersionPattern rejects %q", v)
+		}
+	}
+	for _, v := range []string{"", "5.18.0-rc1", "v5", "5..1", "5.18.0 "} {
+		if privateVersionPattern.MatchString(v) {
+			t.Errorf("privateVersionPattern accepts %q", v)
+		}
+	}
+}
+
+func TestWriteVersionScriptTo_PrivateNode(t *testing.T) {
+	registry := `AES_encrypt AWS_LC_1.0 PUBLIC
+CRYPTO_once AWS_LC_1.0 PRIVATE
+new_api AWS_LC_1.1 PUBLIC
+bssl::ssl_func AWS_LC_1.1 PRIVATE_CXX
+`
+	versionSymbols, versions, err := readRegistryFrom(strings.NewReader(registry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubSymbols, pubVersions, privSymbols := splitPrivate(versionSymbols, versions)
+
+	for _, tt := range []struct{ ns, ver, node string }{
+		{"", "", "AWS_LC_PRIVATE"},
+		{"", "5.18.0", "AWS_LC_PRIVATE_5.18.0"},
+		{"MYCORP", "5.18.0", "MYCORP_PRIVATE_5.18.0"},
+	} {
+		syms, vers := pubSymbols, pubVersions
+		ns := defaultNamespace
+		if tt.ns != "" {
+			ns = tt.ns
+			syms, vers, err = applyNamespace(pubSymbols, pubVersions, tt.ns)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		var buf bytes.Buffer
+		if err := writeVersionScriptTo(&buf, vers, syms, privateNodeName(ns, tt.ver), privSymbols); err != nil {
+			t.Fatal(err)
+		}
+		out := buf.String()
+
+		// The private node comes last and inherits from the newest public node.
+		wantTail := tt.node + " {\n  global:\n    CRYPTO_once;\n    extern \"C++\" {\n      bssl::ssl_func*;\n    };\n} " + ns + "_1.1;\n"
+		if !strings.HasSuffix(out, wantTail) {
+			t.Errorf("%s: output does not end with the private node:\n%s", tt.node, out)
+		}
+		if strings.Count(out, "CRYPTO_once") != 1 || strings.Count(out, "bssl::ssl_func") != 1 {
+			t.Errorf("%s: private symbols must appear only in the private node:\n%s", tt.node, out)
+		}
+		if strings.Count(out, "local:") != 1 {
+			t.Errorf("%s: only the base node should have local:", tt.node)
+		}
+		if !strings.Contains(out, "# the placeholder AWS_LC_PRIVATE, which CMake renames to\n") {
+			t.Errorf("%s: missing private node note", tt.node)
+		}
+	}
+}
+
+func TestWriteVersionScriptTo_OnlyPrivate(t *testing.T) {
+	var buf bytes.Buffer
+	priv := []symbolInfo{{name: "CRYPTO_once", visibility: visPrivate}}
+	if err := writeVersionScriptTo(&buf, nil, nil, "AWS_LC_PRIVATE_1.0.0", priv); err != nil {
+		t.Fatal(err)
+	}
+	// With no public node the private node is the base, so it hides the rest.
+	if !strings.Contains(buf.String(), "AWS_LC_PRIVATE_1.0.0 {\n  global:\n    CRYPTO_once;\n  local:\n    *;\n};\n") {
+		t.Errorf("private-only script is not a base node:\n%s", buf.String())
 	}
 }

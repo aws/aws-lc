@@ -20,7 +20,11 @@ Symbol versioning is enabled by default in distribution packaging mode
 AWS-LC assigns every exported symbol to a version node. Both libcrypto and libssl
 share the same symbol version namespace:
 
-- **AWS_LC_1.0** (current baseline - ~3,000 libcrypto symbols, ~640 libssl symbols)
+- **AWS_LC_1.0** (current baseline - ~2,700 libcrypto symbols, ~620 libssl symbols):
+  the public API.
+- **AWS_LC_PRIVATE_\<release version\>**, e.g. `AWS_LC_PRIVATE_5.18.0`:
+  internal symbols (registry visibility `PRIVATE*`, ~380 libcrypto, ~25 libssl
+  entries). See [Private Symbols](#private-symbols).
 
 When you link an application against AWS-LC, the linker records which symbol versions your application uses. At runtime, the dynamic linker ensures your application gets the correct symbol versions.
 
@@ -152,6 +156,41 @@ The `.map` files are **auto-generated from the registry and must not be edited b
 hand.** CMake attaches the `.map` to each library via `apply_version_script()`
 (see [`cmake/GenerateVersionScript.cmake`](../cmake/GenerateVersionScript.cmake)).
 
+### Private Symbols
+
+`PRIVATE*` symbols are internal: they are declared only in headers that are not
+installed, and are exported because AWS-LC's own libraries, tools and tests use
+them (libssl alone calls about 30 internal libcrypto functions). They carry no
+compatibility promise, so they are kept out of the public nodes and put in one
+private node:
+
+- The generator moves every `PRIVATE`, `PRIVATE_CXX` and `PRIVATE_CXX_CLASS`
+  registry entry into that node, whatever node its registry line names. The
+  registry's version field for a private symbol only records when it was added.
+  The private node comes last and inherits from the newest public node.
+- In the checked-in `.map` files the node is named `AWS_LC_PRIVATE`, a
+  placeholder. At configure time `apply_version_script()` writes a copy of the
+  script into the build tree with the node renamed to
+  `<namespace>_PRIVATE_<SOFTWARE_VERSION>`, e.g. `AWS_LC_PRIVATE_5.18.0`. The
+  release process already bumps `SOFTWARE_VERSION` in `CMakeLists.txt`, so the
+  name changes with every release, patch releases included, with no extra step.
+
+Because the node name changes every release, a binary built against one
+release's internals (an `aws-lc-bssl`, a provider module, a libssl) fails to load
+against another release's libcrypto with "version `AWS_LC_PRIVATE_x.y.z' not
+found", instead of silently binding to an internal function whose behaviour or
+signature may have changed. libvirt (`LIBVIRT_PRIVATE_<version>`) and Nettle
+(`NETTLE_INTERNAL_<major>_<minor>`) do the same. Programs that use only public
+API never reference the private node and are unaffected.
+
+For packagers: RPM's dependency generator emits a
+`libcrypto-awslc.so.N(AWS_LC_PRIVATE_x.y.z)(64bit)` Requires for anything that
+uses internal symbols, which enforces lockstep with the library for free. Debian
+symbols files can match the node with a single
+`*@AWS_LC_PRIVATE_<version> <version>` line per release, and libabigail needs a
+`symbol_version_regexp = ^AWS_LC_PRIVATE_` suppression to ignore the per-release
+rename.
+
 ### Tooling
 
 The registry and version scripts are managed by Go tools and shell wrappers in `util/`:
@@ -159,7 +198,7 @@ The registry and version scripts are managed by Go tools and shell wrappers in `
 | Tool | Purpose |
 |------|---------|
 | [`util/read_public_symbols`](../util/read_public_symbols) | Extracts exported symbols from headers and classifies visibility (PUBLIC / PRIVATE / PRIVATE_CXX). |
-| [`util/generate_version_script`](../util/generate_version_script) | Generates a `.map` version script from a registry `.txt`. Deterministic. `-namespace` rewrites the version node prefix. |
+| [`util/generate_version_script`](../util/generate_version_script) | Generates a `.map` version script from a registry `.txt`. Deterministic. `-namespace` rewrites the version node prefix; `-private-version` names the private node as CMake does (the checked-in `.map` files are generated without it). |
 | [`util/generate_initial_version_scripts.sh`](../util/generate_initial_version_scripts.sh) | Bootstraps both registries and `.map` files from scratch (used once to establish the baseline). |
 | [`util/update_symbol_version.sh`](../util/update_symbol_version.sh) | Registers newly introduced API and regenerates the `.map` files. `--current` adds to the open node (the common case); passing a version opens a new node. |
 
@@ -184,7 +223,15 @@ This defines:
 When more than one version node exists, each node inherits from its predecessor
 (e.g. `AWS_LC_1.1 { global: ...; } AWS_LC_1.0;`). `generate_version_script`
 emits this inheritance automatically; only the oldest (base) node carries the
-`local: *;` catch-all.
+`local: *;` catch-all. The private node is always last:
+
+```
+AWS_LC_PRIVATE {
+  global:
+    CRYPTO_once;
+    /* ... all PRIVATE* symbols ... */
+} AWS_LC_1.0;
+```
 
 ## Version Evolution
 
@@ -253,7 +300,8 @@ The `AWS_LC` prefix in the node name is configurable via
 ```bash
 cmake -GNinja -B build -DBUILD_SHARED_LIBS=ON \
   -DENABLE_SYMBOL_VERSIONING=ON -DSYMBOL_VERSION_NAMESPACE=MYCORP
-# => nodes are named MYCORP_1.0 instead of AWS_LC_1.0
+# => nodes are named MYCORP_1.0 and MYCORP_PRIVATE_<release version>
+#    instead of AWS_LC_1.0 and AWS_LC_PRIVATE_<release version>
 ```
 
 The prefix must be a valid linker identifier (`[A-Za-z_][A-Za-z0-9_]*`), and
@@ -273,7 +321,8 @@ The same rename is available from the generator directly:
 
 ```bash
 go run ./util/generate_version_script \
-  -in crypto/libcrypto.txt -out /tmp/libcrypto.map -namespace MYCORP
+  -in crypto/libcrypto.txt -out /tmp/libcrypto.map -namespace MYCORP \
+  -private-version 5.18.0
 ```
 
 ### Relationship to Symbol Prefixing (`BORINGSSL_PREFIX`)
@@ -516,6 +565,16 @@ configure error.
 # Regenerate registries and version scripts
 ./util/generate_initial_version_scripts.sh
 ```
+
+### Runtime Error: "version `AWS_LC_PRIVATE_x.y.z' not found"
+
+**Cause**: A binary that uses AWS-LC internal symbols (a tool, test, provider
+module or libssl) was built against a different AWS-LC release than the
+libcrypto it loaded. This is the private node doing its job: internal symbols
+may change between any two releases.
+
+**Solution**: Install the libcrypto and libssl from the same release as the
+binary, or rebuild the binary against the installed release.
 
 ### Runtime Error: "symbol version `AWS_LC_1.1' not found"
 
