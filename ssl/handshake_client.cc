@@ -1083,6 +1083,7 @@ static enum ssl_hs_wait_t do_read_server_key_exchange(SSL_HANDSHAKE *hs) {
       ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_DECRYPT_ERROR);
       return ssl_hs_error;
     }
+    ssl->s3->peer_handshake_signature = signature_algorithm;
   } else {
     // PSK ciphers are the only supported certificate-less ciphers.
     assert(alg_a == SSL_aPSK);
@@ -1491,6 +1492,8 @@ static enum ssl_hs_wait_t do_send_client_certificate_verify(SSL_HANDSHAKE *hs) {
       !ssl_add_message_cbb(ssl, cbb.get())) {
     return ssl_hs_error;
   }
+
+  ssl->s3->local_handshake_signature = hs->signature_algorithm;
 
   // The handshake buffer is no longer necessary.
   hs->transcript.FreeBuffer();

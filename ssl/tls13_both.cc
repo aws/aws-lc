@@ -341,6 +341,7 @@ bool tls13_process_certificate_verify(SSL_HANDSHAKE *hs, const SSLMessage &msg) 
     return false;
   }
 
+  ssl->s3->peer_handshake_signature = signature_algorithm;
   return true;
 }
 
@@ -597,6 +598,7 @@ enum ssl_private_key_result_t tls13_add_certificate_verify(SSL_HANDSHAKE *hs) {
     return ssl_private_key_failure;
   }
 
+  ssl->s3->local_handshake_signature = hs->signature_algorithm;
   return ssl_private_key_success;
 }
 

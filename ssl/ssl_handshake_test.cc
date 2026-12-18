@@ -785,6 +785,212 @@ TEST(SSLTest, SSLGetSignatureData) {
   ASSERT_EQ(server_digest, NID_sha256);
 }
 
+static void ExpectHandshakeSignatures(const SSL *ssl, const char *local_name,
+                                      const char *peer_name,
+                                      int local_digest = NID_undef) {
+  const char *const kUnchanged = "unchanged";
+  const char *name = kUnchanged;
+  EXPECT_EQ(local_name != nullptr, SSL_get0_signature_name(ssl, &name));
+  if (local_name != nullptr) {
+    EXPECT_STREQ(local_name, name);
+  } else {
+    EXPECT_EQ(kUnchanged, name);
+  }
+
+  name = kUnchanged;
+  EXPECT_EQ(peer_name != nullptr, SSL_get0_peer_signature_name(ssl, &name));
+  if (peer_name != nullptr) {
+    EXPECT_STREQ(peer_name, name);
+  } else {
+    EXPECT_EQ(kUnchanged, name);
+  }
+
+  int nid = NID_sha512;
+  EXPECT_EQ(local_name != nullptr, SSL_get_signature_nid(ssl, &nid));
+  EXPECT_EQ(local_name != nullptr ? local_digest : NID_sha512, nid);
+}
+
+TEST(SSLTest, HandshakeSignatureAccessors) {
+  const struct {
+    uint16_t version;
+    const char *cipher;
+    const char *server_name;
+    int server_digest;
+    const char *client_name;
+    int client_digest;
+  } kTests[] = {
+      {TLS1_1_VERSION, "TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA",
+       "rsa_pkcs1_md5_sha1", NID_md5_sha1, "ecdsa_sha1", NID_sha1},
+      {TLS1_2_VERSION, "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256",
+       "rsa_pss_rsae_sha384", NID_sha384, "ecdsa_secp256r1_sha256", NID_sha256},
+      {TLS1_3_VERSION, nullptr, "rsa_pss_rsae_sha384", NID_sha384,
+       "ecdsa_secp256r1_sha256", NID_sha256},
+  };
+  for (const auto &test : kTests) {
+    SCOPED_TRACE(test.version);
+    UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
+    UniquePtr<SSL_CTX> server_ctx =
+        CreateContextWithTestCertificate(TLS_method());
+    ASSERT_TRUE(client_ctx);
+    ASSERT_TRUE(server_ctx);
+    ASSERT_TRUE(SSL_CTX_use_certificate(client_ctx.get(),
+                                        GetECDSATestCertificate().get()));
+    ASSERT_TRUE(
+        SSL_CTX_use_PrivateKey(client_ctx.get(), GetECDSATestKey().get()));
+    SSL_CTX_set_custom_verify(server_ctx.get(),
+                              SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                              [](SSL *, uint8_t *) { return ssl_verify_ok; });
+    for (SSL_CTX *ctx : {client_ctx.get(), server_ctx.get()}) {
+      ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx, test.version));
+      ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx, test.version));
+      if (test.version >= TLS1_2_VERSION) {
+        ASSERT_TRUE(SSL_CTX_set1_sigalgs_list(
+            ctx, "rsa_pss_rsae_sha384:ecdsa_secp256r1_sha256"));
+      }
+      if (test.cipher != nullptr) {
+        ASSERT_TRUE(SSL_CTX_set_strict_cipher_list(ctx, test.cipher));
+      }
+    }
+
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(CreateClientAndServer(&client, &server, client_ctx.get(),
+                                      server_ctx.get()));
+    ExpectHandshakeSignatures(client.get(), nullptr, nullptr);
+    ExpectHandshakeSignatures(server.get(), nullptr, nullptr);
+    ASSERT_TRUE(CompleteHandshakes(client.get(), server.get()));
+    ExpectHandshakeSignatures(client.get(), test.client_name, test.server_name,
+                              test.client_digest);
+    ExpectHandshakeSignatures(server.get(), test.server_name, test.client_name,
+                              test.server_digest);
+    EXPECT_FALSE(SSL_get0_signature_name(server.get(), nullptr));
+    EXPECT_FALSE(SSL_get0_peer_signature_name(client.get(), nullptr));
+    EXPECT_FALSE(SSL_get_signature_nid(server.get(), nullptr));
+  }
+}
+
+TEST(SSLTest, HandshakeSignatureAccessorsDigestless) {
+  UniquePtr<SSL_CTX> ctx(SSL_CTX_new(TLS_method()));
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx.get(), TLS1_3_VERSION));
+  ASSERT_TRUE(
+      SSL_CTX_use_certificate(ctx.get(), GetED25519TestCertificate().get()));
+  ASSERT_TRUE(SSL_CTX_use_PrivateKey(ctx.get(), GetED25519TestKey().get()));
+  ASSERT_TRUE(SSL_CTX_set1_sigalgs_list(ctx.get(), "ed25519"));
+
+  UniquePtr<SSL> client, server;
+  ASSERT_TRUE(ConnectClientAndServer(&client, &server, ctx.get(), ctx.get()));
+  ExpectHandshakeSignatures(client.get(), nullptr, "ed25519");
+  ExpectHandshakeSignatures(server.get(), "ed25519", nullptr, NID_undef);
+  int digest = NID_sha512;
+  EXPECT_FALSE(SSL_get_peer_signature_nid(client.get(), &digest));
+  EXPECT_EQ(NID_sha512, digest);
+}
+
+TEST(SSLTest, HandshakeSignatureAccessorsUnsigned) {
+  UniquePtr<SSL_CTX> ctx = CreateContextWithTestCertificate(TLS_method());
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION));
+  ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx.get(), TLS1_2_VERSION));
+  SSL_CTX_set_psk_client_callback(
+      ctx.get(),
+      [](SSL *, const char *, char *identity, unsigned max_identity,
+         uint8_t *psk, unsigned max_psk) -> unsigned {
+        if (max_identity < sizeof("test") || max_psk < 16) {
+          return 0;
+        }
+        OPENSSL_memcpy(identity, "test", sizeof("test"));
+        OPENSSL_memset(psk, 42, 16);
+        return 16;
+      });
+  SSL_CTX_set_psk_server_callback(
+      ctx.get(),
+      [](SSL *, const char *identity, uint8_t *psk,
+         unsigned max_psk) -> unsigned {
+        if (strcmp(identity, "test") != 0 || max_psk < 16) {
+          return 0;
+        }
+        OPENSSL_memset(psk, 42, 16);
+        return 16;
+      });
+
+  // RSA key exchange may select an algorithm without signing. ECDHE-PSK
+  // sends a ServerKeyExchange without signing it.
+  for (const char *cipher : {"TLS_RSA_WITH_AES_128_GCM_SHA256",
+                             "TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA"}) {
+    SCOPED_TRACE(cipher);
+    ASSERT_TRUE(SSL_CTX_set_strict_cipher_list(ctx.get(), cipher));
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(ConnectClientAndServer(&client, &server, ctx.get(), ctx.get()));
+    ExpectHandshakeSignatures(client.get(), nullptr, nullptr);
+    ExpectHandshakeSignatures(server.get(), nullptr, nullptr);
+  }
+}
+
+TEST(SSLTest, HandshakeSignatureAccessorsResumption) {
+  for (uint16_t version : {TLS1_2_VERSION, TLS1_3_VERSION}) {
+    SCOPED_TRACE(version);
+    UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
+    UniquePtr<SSL_CTX> server_ctx =
+        CreateContextWithTestCertificate(TLS_method());
+    ASSERT_TRUE(client_ctx);
+    ASSERT_TRUE(server_ctx);
+    SSL_CTX_set_session_cache_mode(client_ctx.get(), SSL_SESS_CACHE_CLIENT);
+    ASSERT_TRUE(SSL_CTX_set_min_proto_version(server_ctx.get(), version));
+    ASSERT_TRUE(SSL_CTX_set_max_proto_version(server_ctx.get(), version));
+    ASSERT_TRUE(SSL_CTX_set_strict_cipher_list(
+        server_ctx.get(), "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"));
+    ASSERT_TRUE(
+        SSL_CTX_set1_sigalgs_list(server_ctx.get(), "rsa_pss_rsae_sha384"));
+    UniquePtr<SSL_SESSION> session =
+        CreateClientSession(client_ctx.get(), server_ctx.get());
+    ASSERT_TRUE(session);
+
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(CreateClientAndServer(&client, &server, client_ctx.get(),
+                                      server_ctx.get()));
+    ASSERT_TRUE(SSL_set_session(client.get(), session.get()));
+    ExpectHandshakeSignatures(client.get(), nullptr, nullptr);
+    ASSERT_TRUE(CompleteHandshakes(client.get(), server.get()));
+    ASSERT_TRUE(SSL_session_reused(client.get()));
+    ASSERT_TRUE(SSL_session_reused(server.get()));
+    EXPECT_EQ(SSL_SIGN_RSA_PSS_RSAE_SHA384,
+              SSL_get_peer_signature_algorithm(client.get()));
+    ExpectHandshakeSignatures(client.get(), nullptr, nullptr);
+    ExpectHandshakeSignatures(server.get(), nullptr, nullptr);
+  }
+}
+
+TEST(SSLTest, HandshakeSignatureAccessorsResetOnRenegotiation) {
+  UniquePtr<SSL_CTX> ctx = CreateContextWithTestCertificate(TLS_method());
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx.get(), TLS1_2_VERSION));
+  ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx.get(), TLS1_2_VERSION));
+  ASSERT_TRUE(SSL_CTX_set_strict_cipher_list(
+      ctx.get(), "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"));
+  ASSERT_TRUE(SSL_CTX_set1_sigalgs_list(ctx.get(), "rsa_pkcs1_sha256"));
+  SSL_CTX_set_custom_verify(ctx.get(),
+                            SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
+                            [](SSL *, uint8_t *) { return ssl_verify_ok; });
+
+  UniquePtr<SSL> client, server;
+  ASSERT_TRUE(CreateClientAndServer(&client, &server, ctx.get(), ctx.get()));
+  SSL_set_renegotiate_mode(client.get(), ssl_renegotiate_freely);
+  ASSERT_TRUE(CompleteHandshakes(client.get(), server.get()));
+  ExpectHandshakeSignatures(client.get(), "rsa_pkcs1_sha256",
+                            "rsa_pkcs1_sha256", NID_sha256);
+
+  // The client reads the HelloRequest, starts renegotiation, and waits for
+  // the server. Neither signature has been sent in this handshake yet.
+  ASSERT_NO_FATAL_FAILURE(WriteHelloRequest(server.get()));
+  uint8_t byte;
+  ASSERT_EQ(-1, SSL_read(client.get(), &byte, 1));
+  ASSERT_EQ(SSL_ERROR_WANT_READ, SSL_get_error(client.get(), -1));
+  ASSERT_TRUE(SSL_renegotiate_pending(client.get()));
+  ExpectHandshakeSignatures(client.get(), nullptr, nullptr);
+  EXPECT_EQ(SSL_SIGN_RSA_PKCS1_SHA256,
+            SSL_get_peer_signature_algorithm(client.get()));
+}
+
 TEST(SSLTest, CopyWithoutEarlyData) {
   bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
   bssl::UniquePtr<SSL_CTX> server_ctx(

@@ -342,10 +342,12 @@ AWS_LC_1.0 {
     SSL_get0_peer_certificate;
     SSL_get0_peer_certificates;
     SSL_get0_peer_delegation_algorithms;
+    SSL_get0_peer_signature_name;
     SSL_get0_peer_verify_algorithms;
     SSL_get0_security_ex_data;
     SSL_get0_server_requested_CAs;
     SSL_get0_session_id_context;
+    SSL_get0_signature_name;
     SSL_get0_signed_cert_timestamp_list;
     SSL_get0_verified_chain;
     SSL_get1_peer_certificate;
@@ -424,6 +426,7 @@ AWS_LC_1.0 {
     SSL_get_signature_algorithm_digest;
     SSL_get_signature_algorithm_key_type;
     SSL_get_signature_algorithm_name;
+    SSL_get_signature_nid;
     SSL_get_srtp_profiles;
     SSL_get_ticket_age_skew;
     SSL_get_tls_channel_id;
