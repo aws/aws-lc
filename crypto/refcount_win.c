@@ -75,4 +75,21 @@ int CRYPTO_refcount_dec_and_test_zero(CRYPTO_refcount_t *in_count) {
   }
 }
 
+void *CRYPTO_atomic_load_ptr(void *const *ptr) {
+  // As in |atomic_load_u32|, use an interlocked function rather than relying
+  // on the semantics of a plain read. Interlocked functions are full barriers.
+  return InterlockedCompareExchangePointer((PVOID volatile *)ptr, NULL, NULL);
+}
+
+int CRYPTO_atomic_compare_exchange_ptr(void **ptr, void **expected,
+                                       void *desired) {
+  void *actual = InterlockedCompareExchangePointer((PVOID volatile *)ptr,
+                                                   desired, *expected);
+  if (actual == *expected) {
+    return 1;
+  }
+  *expected = actual;
+  return 0;
+}
+
 #endif  // OPENSSL_WINDOWS_ATOMIC
