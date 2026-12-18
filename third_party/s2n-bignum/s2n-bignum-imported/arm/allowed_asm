@@ -8,6 +8,7 @@
 : abs.8h$
 : abs.16b$
 : add$
+: add.2d$
 : adds$
 : adr$
 : adrp$
@@ -79,6 +80,7 @@
 : mls.8h$
 : mneg$
 : mov$
+: mov.16b$
 : mov.d$
 : movi$
 : movi.2d$

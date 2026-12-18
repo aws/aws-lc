@@ -4,6 +4,11 @@ This directory includes examples for verifying Arm programs using s2n-bignum
 and HOL Light.
 To verify programs in x86, see `x86/tutorial`.
 
+The tutorials use HOL Light's newer notation: `forall`, `exists`, `true` and
+`false` instead of `!`, `?`, `T` and `F`.
+Other proofs in this repository may still use the older symbols, which mean the same thing.
+For details, see the [HOL Light tutorial](https://hol-light.github.io/tutorial/HTML/tutorial.html).
+
 ### Unary reasoning
 
 1. `simple.ml`: Verifying a simple arithmetic property of a linear program.

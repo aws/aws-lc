@@ -107,6 +107,18 @@ POINT_OBJ = curve25519/curve25519_ladderstep.o \
             p256/p256_scalarmul_alt.o \
             p256/p256_scalarmulbase.o \
             p256/p256_scalarmulbase_alt.o \
+            p384/p384_jadd.o \
+            p384/p384_jadd_alt.o \
+            p384/p384_jdouble.o \
+            p384/p384_jdouble_alt.o \
+            p384/p384_jmixadd.o \
+            p384/p384_jmixadd_alt.o \
+            p384/p384_jscalarmul.o \
+            p384/p384_jscalarmul_alt.o \
+            p384/p384_jscalarmulbase.o \
+            p384/p384_jscalarmulbase_alt.o \
+            p384/p384_jscalarmuldouble_VARIABLE_TIME.o \
+            p384/p384_jscalarmuldouble_VARIABLE_TIME_alt.o \
             p384/p384_montjadd.o \
             p384/p384_montjadd_alt.o \
             p384/p384_montjdouble.o \
@@ -115,6 +127,10 @@ POINT_OBJ = curve25519/curve25519_ladderstep.o \
             p384/p384_montjmixadd_alt.o \
             p384/p384_montjscalarmul.o \
             p384/p384_montjscalarmul_alt.o \
+            p384/p384_montjscalarmulbase.o \
+            p384/p384_montjscalarmulbase_alt.o \
+            p384/p384_montjscalarmuldouble_VARIABLE_TIME.o \
+            p384/p384_montjscalarmuldouble_VARIABLE_TIME_alt.o \
             p521/p521_jadd.o \
             p521/p521_jadd_alt.o \
             p521/p521_jdouble.o \
@@ -322,10 +338,14 @@ BIGNUM_OBJ = curve25519/bignum_add_p25519.o \
              p384/bignum_montmul_p384_alt.o \
              p384/bignum_montsqr_p384.o \
              p384/bignum_montsqr_p384_alt.o \
+             p384/bignum_mul_p384.o \
+             p384/bignum_mul_p384_alt.o \
              p384/bignum_mux_6.o \
              p384/bignum_neg_p384.o \
              p384/bignum_nonzero_6.o \
              p384/bignum_optneg_p384.o \
+             p384/bignum_sqr_p384.o \
+             p384/bignum_sqr_p384_alt.o \
              p384/bignum_sub_p384.o \
              p384/bignum_tomont_p384.o \
              p384/bignum_triple_p384.o \
@@ -505,6 +525,12 @@ proofs/subroutine_signatures.ml: ../include/s2n-bignum.h ; cd .. && python3 tool
 
 # Cases where a proof uses other proofs for lemmas and/or subroutines
 
+# The four P-384 signed-comb fixed-base proofs share the proofs in
+# arm/proofs/utils/p384_scalarmulbase_common.ml, which loads the comb
+# mathematics in common/p384_signed_comb.ml.
+P384_SCALARMULBASE_PROOF_UTILS = proofs/utils/p384_scalarmulbase_common.ml \
+                                 ../common/p384_signed_comb.ml
+
 p256/bignum_montmul_p256.native: p256/unopt/bignum_montmul_p256_base.o
 p384/bignum_montmul_p384.native: p384/unopt/bignum_montmul_p384_base.o
 p521/bignum_montmul_p521.native: p521/unopt/bignum_montmul_p521_base.o
@@ -537,18 +563,66 @@ p256/p256_scalarmul.native: p256/bignum_demont_p256.native p256/bignum_inv_p256.
 p256/p256_scalarmul_alt.native: p256/bignum_demont_p256.native p256/bignum_inv_p256.native p256/p256_montjadd_alt.native p256/p256_montjdouble_alt.native p256/p256_montjmixadd_alt.native
 p256/p256_scalarmulbase.native: p256/bignum_demont_p256.native p256/bignum_inv_p256.native p256/p256_montjmixadd.native
 p256/p256_scalarmulbase_alt.native: p256/bignum_demont_p256.native p256/bignum_inv_p256.native p256/p256_montjmixadd_alt.native
+p384/p384_jadd.native: p384/bignum_sqr_p384.native p384/bignum_mul_p384.native
+p384/p384_jadd_alt.native: p384/bignum_sqr_p384_alt.native p384/bignum_mul_p384_alt.native
+p384/p384_jdouble.native: p384/bignum_sqr_p384.native p384/bignum_mul_p384.native
+p384/p384_jdouble_alt.native: p384/bignum_sqr_p384_alt.native p384/bignum_mul_p384_alt.native
+p384/p384_jmixadd.native: p384/bignum_sqr_p384.native p384/bignum_mul_p384.native
+p384/p384_jmixadd_alt.native: p384/bignum_sqr_p384_alt.native p384/bignum_mul_p384_alt.native
+p384/p384_jscalarmul.native: \
+    p384/p384_jadd.native p384/p384_jdouble.native p384/p384_jmixadd.native \
+    p384/bignum_inv_p384.native p384/bignum_mul_p384.native
+p384/p384_jscalarmul_alt.native: \
+    p384/p384_jadd_alt.native p384/p384_jdouble_alt.native p384/p384_jmixadd_alt.native \
+    p384/bignum_inv_p384.native p384/bignum_mul_p384_alt.native
+p384/p384_jscalarmulbase.native: $(P384_SCALARMULBASE_PROOF_UTILS) \
+    p384/p384_jdouble.native
+p384/p384_jscalarmulbase_alt.native: $(P384_SCALARMULBASE_PROOF_UTILS) \
+    p384/p384_jdouble_alt.native
+p384/p384_jscalarmuldouble_VARIABLE_TIME.native: \
+    p384/p384_jadd.native p384/p384_jdouble.native p384/p384_jmixadd.native \
+    p384/bignum_inv_p384.native p384/bignum_mul_p384.native
+p384/p384_jscalarmuldouble_VARIABLE_TIME_alt.native: \
+    p384/p384_jadd_alt.native p384/p384_jdouble_alt.native p384/p384_jmixadd_alt.native \
+    p384/bignum_inv_p384.native p384/bignum_mul_p384_alt.native
 p384/p384_montjadd.native: p384/unopt/p384_montjadd.o p384/bignum_montsqr_p384.native p384/bignum_montmul_p384.native p384/bignum_sub_p384.native
+p384/p384_montjadd_alt.native: p384/bignum_montsqr_p384_alt.native p384/bignum_montmul_p384_alt.native
 p384/p384_montjdouble.native: p384/unopt/p384_montjdouble.o p384/bignum_montsqr_p384.native p384/bignum_montmul_p384.native p384/bignum_sub_p384.native p384/bignum_add_p384.native
+p384/p384_montjdouble_alt.native: p384/bignum_montsqr_p384_alt.native p384/bignum_montmul_p384_alt.native
+p384/p384_montjmixadd_alt.native: p384/bignum_montsqr_p384_alt.native p384/bignum_montmul_p384_alt.native
 p384/p384_montjscalarmul.native: \
-    p384/p384_montjadd.native p384/p384_montjdouble.native \
+    p384/p384_montjadd.native p384/p384_montjdouble.native p384/p384_montjmixadd.native \
+    p384/bignum_montinv_p384.native p384/bignum_montmul_p384.native \
     p384/bignum_sub_p384.native p384/bignum_add_p384.native
-p384/p384_montjscalarmul_alt.native: p384/p384_montjadd_alt.native p384/p384_montjdouble_alt.native
+p384/p384_montjscalarmul_alt.native: \
+    p384/p384_montjadd_alt.native p384/p384_montjdouble_alt.native p384/p384_montjmixadd_alt.native \
+    p384/bignum_montinv_p384.native p384/bignum_montmul_p384_alt.native
+p384/p384_montjscalarmulbase.native: $(P384_SCALARMULBASE_PROOF_UTILS) \
+    p384/p384_montjdouble.native
+p384/p384_montjscalarmulbase_alt.native: $(P384_SCALARMULBASE_PROOF_UTILS) \
+    p384/p384_montjdouble_alt.native
+p384/p384_montjscalarmuldouble_VARIABLE_TIME.native: \
+    p384/p384_montjadd.native p384/p384_montjdouble.native p384/p384_montjmixadd.native \
+    p384/bignum_montinv_p384.native p384/bignum_montmul_p384.native
+p384/p384_montjscalarmuldouble_VARIABLE_TIME_alt.native: \
+    p384/p384_montjadd_alt.native p384/p384_montjdouble_alt.native p384/p384_montjmixadd_alt.native \
+    p384/bignum_montinv_p384.native p384/bignum_montmul_p384_alt.native
 p521/p521_jadd.native: p521/bignum_mul_p521.native p521/bignum_sqr_p521.native
 p521/p521_jdouble.native: p521/bignum_mul_p521.native p521/bignum_sqr_p521.native
 p521/p521_jscalarmul.native: p521/bignum_mod_n521_9.native p521/p521_jadd.native p521/p521_jdouble.native
 p521/p521_jscalarmul_alt.native: p521/bignum_mod_n521_9.native
 sm2/sm2_montjscalarmul.native: sm2/sm2_montjadd.native sm2/sm2_montjdouble.native
 sm2/sm2_montjscalarmul_alt.native: sm2/sm2_montjadd_alt.native sm2/sm2_montjdouble_alt.native
+
+# The P-384 double scalar multiplications share the proofs in
+# arm/proofs/utils/p384_scalarmuldouble_common.ml and
+# common/p384_scalarmuldouble.ml, which loads common/p384_signed_comb.ml.
+P384_DMUL_UTILS = proofs/utils/p384_scalarmuldouble_common.ml \
+                  ../common/p384_scalarmuldouble.ml ../common/p384_signed_comb.ml
+p384/p384_jscalarmuldouble_VARIABLE_TIME.native: $(P384_DMUL_UTILS)
+p384/p384_jscalarmuldouble_VARIABLE_TIME_alt.native: $(P384_DMUL_UTILS)
+p384/p384_montjscalarmuldouble_VARIABLE_TIME.native: $(P384_DMUL_UTILS)
+p384/p384_montjscalarmuldouble_VARIABLE_TIME_alt.native: $(P384_DMUL_UTILS)
 
 # Tutorial
 

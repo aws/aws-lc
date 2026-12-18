@@ -138,5 +138,20 @@ void ec_nistp_coordinates_to_point(ec_nistp_felem_limb *xyz_out,
                                    const ec_nistp_felem_limb *y_in,
                                    const ec_nistp_felem_limb *z_in,
                                    size_t num_limbs_per_coord);
+
+#if defined(EC_NISTP_USE_S2N_BIGNUM) && !defined(OPENSSL_SMALL)
+// ec_nistp_scalar_inv0_montgomery and
+// ec_nistp_scalar_to_montgomery_inv_vartime implement the
+// |scalar_inv0_montgomery| and |scalar_to_montgomery_inv_vartime| methods of
+// |EC_METHOD| using s2n-bignum's |bignum_modinv|. They work for any group
+// whose order is an odd prime, and are much faster than the Fermat-based
+// |ec_simple_scalar_inv0_montgomery| and
+// |ec_simple_scalar_to_montgomery_inv_vartime|.
+void ec_nistp_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
+                                     const EC_SCALAR *a);
+int ec_nistp_scalar_to_montgomery_inv_vartime(const EC_GROUP *group,
+                                              EC_SCALAR *r, const EC_SCALAR *a);
+#endif
+
 #endif // EC_NISTP_H
 
