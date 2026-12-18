@@ -3097,7 +3097,7 @@ TEST(SSLTest, BIOPopUnchainedTransport) {
   EXPECT_EQ(transport_ptr, SSL_get_rbio(ssl));
   EXPECT_EQ(transport_ptr, SSL_get_wbio(ssl));
   EXPECT_EQ(0, freed);
-  EXPECT_EQ(1, BIO_ctrl(bio.get(), BIO_CTRL_POP, 0, bio.get()));
+  EXPECT_EQ(nullptr, BIO_pop(bio.get()));
   EXPECT_EQ(nullptr, SSL_get_rbio(ssl));
   EXPECT_EQ(nullptr, SSL_get_wbio(ssl));
   EXPECT_EQ(1, freed);

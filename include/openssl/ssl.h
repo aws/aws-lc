@@ -5325,10 +5325,12 @@ OPENSSL_EXPORT int SSL_CTX_sess_cache_full(const SSL_CTX *ctx);
 // |BIO_set_ssl|. |BIO_do_handshake| on this BIO calls |SSL_do_handshake|.
 //
 // Pushing a transport BIO onto this BIO attaches |BIO_next| as the |SSL|'s
-// read and write BIOs. Popping this BIO detaches the |SSL|'s read and write
-// BIOs, including ones set with |SSL_set_bio| rather than pushed. A popped SSL
-// BIO cannot send close_notify when freed, so call |SSL_shutdown| before
-// |BIO_pop| if the peer should receive one.
+// read and write BIOs. Popping this BIO releases the |SSL|'s references to its
+// read and write BIOs, including those set with |SSL_set_bio|. With no next
+// BIO in the chain, |BIO_pop| returns NULL and may free the transport. To use
+// that transport after the pop, retain a separate reference (see |BIO_up_ref|).
+// A popped SSL BIO cannot send close_notify when freed, so call |SSL_shutdown|
+// before |BIO_pop| if the peer should receive one.
 //
 // As in OpenSSL, a push changes nothing if |BIO_next| is already the |SSL|'s
 // read BIO, and the notification is not passed further down the chain. When
