@@ -537,9 +537,15 @@ DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp384_method) {
   out->felem_from_bytes = ec_GFp_nistp384_mont_felem_from_bytes;
   out->felem_reduce = ec_GFp_mont_felem_reduce; // needed for ECTest.HashToCurve
   out->felem_exp = ec_GFp_mont_felem_exp;       // needed for ECTest.HashToCurve
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+  out->scalar_inv0_montgomery = ec_nistp_scalar_inv0_montgomery;
+  out->scalar_to_montgomery_inv_vartime =
+      ec_nistp_scalar_to_montgomery_inv_vartime;
+#else
   out->scalar_inv0_montgomery = ec_simple_scalar_inv0_montgomery;
   out->scalar_to_montgomery_inv_vartime =
       ec_simple_scalar_to_montgomery_inv_vartime;
+#endif
   out->cmp_x_coordinate = ec_GFp_nistp384_cmp_x_coordinate;
 }
 

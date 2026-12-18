@@ -3200,3 +3200,42 @@ TEST(ECTest, MutableCustomECGroup) {
                   sizeof(kP256PublicKey_uncompressed_0x02)),
             Bytes(serialized));
 }
+
+// The P-384 and P-521 scalar inversions must match the generic Fermat
+// inversion, including inv0(0) == 0.
+TEST(ECTest, ScalarInv0MatchesGeneric) {
+  for (int nid : {NID_secp384r1, NID_secp521r1}) {
+    SCOPED_TRACE(nid);
+    bssl::UniquePtr<EC_GROUP> group(EC_GROUP_new_by_curve_name(nid));
+    ASSERT_TRUE(group);
+    const size_t len = group->order.N.width * sizeof(BN_ULONG);
+    auto bytes = [&](const EC_SCALAR &s) {
+      return Bytes(reinterpret_cast<const uint8_t *>(s.words), len);
+    };
+    auto check = [&](const EC_SCALAR &a, const char *label) {
+      EC_SCALAR got, want;
+      ec_scalar_inv0_montgomery(group.get(), &got, &a);
+      ec_simple_scalar_inv0_montgomery(group.get(), &want, &a);
+      EXPECT_EQ(bytes(want), bytes(got)) << label;
+    };
+    EC_SCALAR a;
+    OPENSSL_memset(&a, 0, sizeof(a));
+    check(a, "zero");
+    a.words[0] = 1;
+    check(a, "one");
+    bssl::UniquePtr<BIGNUM> nm1(BN_dup(EC_GROUP_get0_order(group.get())));
+    ASSERT_TRUE(nm1);
+    ASSERT_TRUE(BN_sub_word(nm1.get(), 1));
+    ASSERT_TRUE(ec_bignum_to_scalar(group.get(), &a, nm1.get()));
+    check(a, "n-1");
+    EC_SCALAR b = a, want;
+    ec_simple_scalar_inv0_montgomery(group.get(), &want, &a);
+    ec_scalar_inv0_montgomery(group.get(), &b, &b);
+    EXPECT_EQ(bytes(want), bytes(b)) << "in place";
+    static const uint8_t kAd[32] = {0};
+    for (int i = 0; i < 2000; i++) {
+      ASSERT_TRUE(ec_random_nonzero_scalar(group.get(), &a, kAd));
+      check(a, "random");
+    }
+  }
+}
