@@ -141,7 +141,7 @@ struct ube_state {
   _Atomic uint64_t seq;
 #endif
 };
-static struct ube_state ube_global_state = { 0 };
+static struct ube_state ube_global_state;
 
 // Convenience object that makes it easier to extend the number of detection
 // methods without having to modify function signatures.

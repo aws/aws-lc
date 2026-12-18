@@ -189,8 +189,8 @@ TEST_F(ubeGenerationNumberTest, ConcurrentReadersDuringUpdates) {
   ASSERT_GT(start, 0u);
 
   // The generation every read must return. Only changed while readers are
-  // paused.
-  std::atomic<uint64_t> expected_gn{start};
+  // paused. 32 bits, so that 32-bit targets do not need libatomic.
+  std::atomic<uint32_t> expected_gn{static_cast<uint32_t>(start)};
   std::atomic<bool> done{false};
   std::atomic<int> failures{0};
   // Readers hold |ube_testing_lock| for reading on every call, and the
@@ -237,7 +237,7 @@ TEST_F(ubeGenerationNumberTest, ConcurrentReadersDuringUpdates) {
     if (i % 3 != 0) {
       set_vm_ube_generation_number_FOR_TESTING(static_cast<uint32_t>(mocked));
     }
-    expected_gn.store(expected + 1);
+    expected_gn.store(static_cast<uint32_t>(expected + 1));
     paused.store(false);
     uint64_t gn = 0;
     if (!CRYPTO_get_ube_generation_number(&gn) || gn != expected + 1) {

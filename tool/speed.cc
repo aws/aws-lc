@@ -1419,7 +1419,7 @@ static bool SpeedRandomChunk(RandomFunction function, std::string name, size_t c
 static bool SpeedRandomChunkThreads(RandomFunction function,
                                     const std::string &name, size_t chunk_len,
                                     size_t num_threads) {
-  const size_t kIterationsPerThread = 10000;
+  static constexpr size_t kIterationsPerThread = 10000;
   auto thread_func = [&function, chunk_len]() {
     std::unique_ptr<uint8_t[]> output(new uint8_t[chunk_len]);
     for (size_t i = 0; i < kIterationsPerThread; ++i) {
