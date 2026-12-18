@@ -51,6 +51,9 @@ int awslc_prov_be_cipher_padding(const void *ctx);
 // value. awslc_prov_be_cipher_iv_length bytes that live as long as |ctx|.
 const unsigned char *awslc_prov_be_cipher_iv(const void *ctx, int updated);
 
+// How far into the current keystream block a stream mode has advanced.
+unsigned awslc_prov_be_cipher_num(const void *ctx);
+
 // Streaming, with AWS-LC's buffering and padding. Update requires room for
 // exactly what it writes: every whole block buffered and given, less the final
 // block unpadding decryption withholds until the next update or final.
@@ -58,7 +61,8 @@ int awslc_prov_be_cipher_update(void *ctx, unsigned char *out, size_t *out_len,
                                 size_t out_size, const unsigned char *in,
                                 size_t in_len);
 // Final requires room for the most it can write: a block encrypting with
-// padding, one byte less decrypting with padding, and nothing without.
+// padding, one byte less decrypting with padding, and without padding only the
+// block a decryption withheld before padding was turned off.
 int awslc_prov_be_cipher_final(void *ctx, unsigned char *out, size_t *out_len,
                                size_t out_size);
 
