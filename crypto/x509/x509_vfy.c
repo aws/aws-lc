@@ -745,9 +745,12 @@ static int check_chain_extensions(X509_STORE_CTX *ctx) {
         goto end;
       }
     }
-    // Check pathlen if not self issued
-    if (i > 1 && !(x->ex_flags & EXFLAG_SI) && x->ex_pathlen != -1 &&
-        plen - 1 > x->ex_pathlen) {
+    // Check path length constraints, steps (l) and (m) of RFC 5280, section
+    // 6.1.4. |plen| counts the non-self-issued intermediates below |x|. A
+    // self-issued intermediate is not counted, but its own constraint still
+    // applies. The constraint on a self-signed trust anchor is not enforced.
+    if (i > 1 && x->ex_pathlen != -1 && plen > x->ex_pathlen &&
+        !(i == num - 1 && (x->ex_flags & EXFLAG_SS))) {
       ctx->error = X509_V_ERR_PATH_LENGTH_EXCEEDED;
       ctx->error_depth = i;
       ctx->current_cert = x;
@@ -756,8 +759,9 @@ static int check_chain_extensions(X509_STORE_CTX *ctx) {
         goto end;
       }
     }
-    // Increment path length if not self issued
-    if (!(x->ex_flags & EXFLAG_SI)) {
+    // Count non-self-issued intermediates. The leaf is never counted, even if
+    // it is self-issued.
+    if (i > 0 && !(x->ex_flags & EXFLAG_SI)) {
       plen++;
     }
   }
