@@ -32,6 +32,20 @@ jobs:
         run: |
           ./tests/ci/run_presandbox_tests.sh
 
+  jemalloc:
+    if: github.repository_owner == 'aws'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Install OS Dependencies
+        run: |
+          sudo apt-get update -o Acquire::Languages=none -o Acquire::Translation=none
+          sudo apt-get -y --no-install-recommends install \
+            cmake ninja-build golang libjemalloc2
+      - uses: actions/checkout@v7
+      - name: Test with jemalloc loaded
+        run: |
+          ./tests/ci/run_jemalloc_tests.sh
+
   assert-license-statement-in-pr-description:
     if: github.repository_owner == 'aws'
     runs-on: ubuntu-latest
