@@ -4321,6 +4321,10 @@ extern "C" {
 #define LN_chacha20 "chacha20"
 #define NID_chacha20 1000
 
+#define LN_organizationIdentifier "organizationIdentifier"
+#define NID_organizationIdentifier 1001
+#define OBJ_organizationIdentifier 2L, 5L, 4L, 97L
+
 #if defined(__cplusplus)
 } /* extern C */
 #endif
