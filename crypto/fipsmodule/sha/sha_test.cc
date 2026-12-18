@@ -12,8 +12,7 @@
 #include "../../test/test_util.h"
 #include "internal.h"
 
-#if defined(SUPPORTS_ABI_TEST) && defined(OPENSSL_X86_64) && \
-    defined(OPENSSL_WINDOWS) && defined(_MSC_VER)
+#if defined(SUPPORTS_SEH_HANDLER_TEST)
 OPENSSL_MSVC_PRAGMA(warning(push, 3))
 #include <windows.h>
 OPENSSL_MSVC_PRAGMA(warning(pop))
@@ -127,8 +126,7 @@ TEST(SHATest, SHA512ABI) {
 
 #endif // defined(SUPPORTS_ABI_TEST) && !defined(SHA1_ALTIVEC)
 
-#if defined(SUPPORTS_ABI_TEST) && defined(OPENSSL_X86_64) && \
-    defined(OPENSSL_WINDOWS) && defined(_MSC_VER)
+#if defined(SUPPORTS_SEH_HANDLER_TEST)
 // The SHA-256 and SHA-512 x86_64 assembly installs |se_handler| as its Win64
 // SEH language handler, to restore the caller's non-volatile registers when an
 // exception unwinds through it. |CHECK_ABI_SEH| does not cover this, because
@@ -174,38 +172,10 @@ LONG CALLBACK FaultHandler(EXCEPTION_POINTERS *info) {
   SEHHandlerResult *out = expect->out;
   out->faulted = true;
 
-  const DWORD64 pc = info->ContextRecord->Rip;
-  DWORD64 image_base = 0;
-  PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(pc, &image_base, nullptr);
-  if (entry == nullptr) {
+  if (!abi_test::UnwindWithSEHHandler(record, *info->ContextRecord,
+                                      out->unwound)) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
-
-  // Look up the language handler and its HandlerData. This also unwinds
-  // |scratch|, which is discarded.
-  CONTEXT scratch = *info->ContextRecord;
-  void *handler_data = nullptr;
-  DWORD64 establisher_frame = 0;
-  PEXCEPTION_ROUTINE handler =
-      RtlVirtualUnwind(UNW_FLAG_EHANDLER, image_base, pc, entry, &scratch,
-                       &handler_data, &establisher_frame, nullptr);
-  if (handler == nullptr) {
-    return EXCEPTION_CONTINUE_SEARCH;
-  }
-
-  // The handler fixes up |context|, copies it to |disp.ContextRecord|, and
-  // unwinds that copy to the caller.
-  CONTEXT context = *info->ContextRecord;
-  DISPATCHER_CONTEXT disp;
-  OPENSSL_memset(&disp, 0, sizeof(disp));
-  disp.ControlPc = pc;
-  disp.ImageBase = image_base;
-  disp.FunctionEntry = entry;
-  disp.EstablisherFrame = establisher_frame;
-  disp.ContextRecord = out->unwound;
-  disp.LanguageHandler = handler;
-  disp.HandlerData = handler_data;
-  handler(record, reinterpret_cast<void *>(establisher_frame), &context, &disp);
   out->invoked_handler = true;
 
   // Resume in the caller of the faulting function.
@@ -318,26 +288,8 @@ TEST(SHATest, SEHHandlerRestoresCallerState) {
       ASSERT_TRUE(result.invoked_handler);
 
       // The unwound context must hold the caller's callee-saved registers.
-      const CONTEXT &ctx = unwound;
-      abi_test::internal::CallerState actual;
-      actual.rbx = ctx.Rbx;
-      actual.rbp = ctx.Rbp;
-      actual.rdi = ctx.Rdi;
-      actual.rsi = ctx.Rsi;
-      actual.r12 = ctx.R12;
-      actual.r13 = ctx.R13;
-      actual.r14 = ctx.R14;
-      actual.r15 = ctx.R15;
-      OPENSSL_memcpy(&actual.xmm6, &ctx.Xmm6, sizeof(actual.xmm6));
-      OPENSSL_memcpy(&actual.xmm7, &ctx.Xmm7, sizeof(actual.xmm7));
-      OPENSSL_memcpy(&actual.xmm8, &ctx.Xmm8, sizeof(actual.xmm8));
-      OPENSSL_memcpy(&actual.xmm9, &ctx.Xmm9, sizeof(actual.xmm9));
-      OPENSSL_memcpy(&actual.xmm10, &ctx.Xmm10, sizeof(actual.xmm10));
-      OPENSSL_memcpy(&actual.xmm11, &ctx.Xmm11, sizeof(actual.xmm11));
-      OPENSSL_memcpy(&actual.xmm12, &ctx.Xmm12, sizeof(actual.xmm12));
-      OPENSSL_memcpy(&actual.xmm13, &ctx.Xmm13, sizeof(actual.xmm13));
-      OPENSSL_memcpy(&actual.xmm14, &ctx.Xmm14, sizeof(actual.xmm14));
-      OPENSSL_memcpy(&actual.xmm15, &ctx.Xmm15, sizeof(actual.xmm15));
+      const abi_test::internal::CallerState actual =
+          abi_test::CallerStateFromContext(unwound);
 #define CALLER_STATE_REGISTER(type, name)                                   \
   EXPECT_EQ(Bytes(reinterpret_cast<const uint8_t *>(&expected.name),       \
                   sizeof(expected.name)),                                  \
@@ -349,4 +301,4 @@ TEST(SHATest, SEHHandlerRestoresCallerState) {
     }
   }
 }
-#endif  // SUPPORTS_ABI_TEST && X86_64 && WINDOWS && _MSC_VER
+#endif  // SUPPORTS_SEH_HANDLER_TEST
