@@ -226,7 +226,9 @@ TEST_F(ubeGenerationNumberTest, ConcurrentReadersDuringUpdates) {
   uint64_t expected = start;
   for (uint64_t i = 1; i <= kUpdates; i++) {
     const uint64_t mocked = 2 + i;
-    paused.store(true);
+    // An exchange, not a store, so that the load of |in_flight| below cannot
+    // pass it. Under qemu armv6 the plain store let readers through.
+    paused.exchange(true);
     while (in_flight.load() != 0) {
       std::this_thread::yield();
     }
