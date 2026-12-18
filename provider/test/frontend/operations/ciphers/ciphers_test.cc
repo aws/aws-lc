@@ -65,12 +65,11 @@ class CipherTest : public ProviderTest {
 TEST_F(CipherTest, DeclaresParams) {
   CipherPtr cipher = Fetch(kRequireAwslc);
   ASSERT_TRUE(cipher);
-  EXPECT_EQ((std::set<std::string>{OSSL_CIPHER_PARAM_KEYLEN,
-                                   OSSL_CIPHER_PARAM_IVLEN,
-                                   OSSL_CIPHER_PARAM_PADDING,
-                                   OSSL_CIPHER_PARAM_IV,
-                                   OSSL_CIPHER_PARAM_UPDATED_IV,
-                                   OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR}),
+  EXPECT_EQ((std::set<std::string>{
+                OSSL_CIPHER_PARAM_KEYLEN, OSSL_CIPHER_PARAM_IVLEN,
+                OSSL_CIPHER_PARAM_PADDING, OSSL_CIPHER_PARAM_IV,
+                OSSL_CIPHER_PARAM_UPDATED_IV, OSSL_CIPHER_PARAM_NUM,
+                OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR}),
             Names(EVP_CIPHER_gettable_ctx_params(cipher.get())));
   EXPECT_EQ((std::set<std::string>{OSSL_CIPHER_PARAM_PADDING}),
             Names(EVP_CIPHER_settable_ctx_params(cipher.get())));
@@ -138,6 +137,50 @@ TEST_F(CipherTest, HonorsPadding) {
   EXPECT_EQ(0u, padding);
 }
 
+// Padding turned off mid-decryption still yields the block a padded update
+// withheld, from the next update or from final, as default does. A context run
+// to a padded final can then be re-initialized unpadded.
+TEST_F(CipherTest, AcceptsUnpaddingMidDecryption) {
+  CipherPtr cipher = Fetch(kRequireAwslc);
+  ASSERT_TRUE(cipher);
+  CipherCtxPtr ctx(EVP_CIPHER_CTX_new());
+  ASSERT_TRUE(ctx);
+  Bytes out(ciphertext_.size());
+  for (int split : {16, 32}) {
+    SCOPED_TRACE(split);
+    ASSERT_TRUE(EVP_DecryptInit_ex2(ctx.get(), cipher.get(), key_.data(),
+                                    iv_.data(), nullptr));
+    ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(ctx.get(), 1));
+    int len = 0;
+    int n = 0;
+    ASSERT_TRUE(EVP_DecryptUpdate(ctx.get(), out.data(), &len,
+                                  ciphertext_.data(), split));
+    ASSERT_EQ(split - 16, len);
+    ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
+    ASSERT_TRUE(EVP_DecryptUpdate(ctx.get(), out.data() + len, &n,
+                                  ciphertext_.data() + split,
+                                  (int)ciphertext_.size() - split));
+    len += n;
+    ASSERT_TRUE(EVP_DecryptFinal_ex(ctx.get(), out.data() + len, &n));
+    len += n;
+    EXPECT_EQ(plaintext_, Bytes(out.begin(), out.begin() + len));
+  }
+
+  Bytes padded;
+  ASSERT_TRUE(Crypt(cipher.get(), 1, key_, iv_, plaintext_, 1, &padded));
+  ASSERT_TRUE(EVP_DecryptInit_ex2(ctx.get(), cipher.get(), key_.data(),
+                                  iv_.data(), nullptr));
+  ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(ctx.get(), 1));
+  ASSERT_TRUE(Stream(ctx.get(), padded, {}, &out));
+  EXPECT_EQ(plaintext_, out);
+  ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
+  ASSERT_TRUE(EVP_DecryptInit_ex2(ctx.get(), nullptr, key_.data(), iv_.data(),
+                                  nullptr));
+  ASSERT_TRUE(Stream(ctx.get(), ciphertext_, {}, &out));
+  EXPECT_EQ(plaintext_, out);
+  EXPECT_EQ(0ul, ERR_peek_error());
+}
+
 // Key and IV may arrive in separate inits, either first, and a later init on
 // the same context restarts it.
 TEST_F(CipherTest, InitsKeyAndIvSeparately) {
@@ -174,9 +217,9 @@ TEST_F(CipherTest, InitsKeyAndIvSeparately) {
   EXPECT_EQ(0ul, ERR_peek_error());
 }
 
-// The original IV, and the chaining value OpenSSH reads back to carry a
-// stream across contexts, as default reports them.
-TEST_F(CipherTest, ReportsIvsLikeDefault) {
+// The original IV, the chaining value OpenSSH reads back to carry a stream
+// across contexts, and the keystream position, as default reports them.
+TEST_F(CipherTest, ReportsStreamStateLikeDefault) {
   for (const char *name : {"AES-128-CBC", "AES-128-CTR"}) {
     SCOPED_TRACE(name);
     CipherPtr ours = Fetch(kRequireAwslc, name);
@@ -198,6 +241,8 @@ TEST_F(CipherTest, ReportsIvsLikeDefault) {
     ASSERT_TRUE(EVP_CIPHER_CTX_get_updated_iv(mine.get(), updated, iv.size()));
     EXPECT_EQ(Bytes(expected, expected + iv.size()),
               Bytes(updated, updated + iv.size()));
+    EXPECT_EQ(EVP_CIPHER_CTX_get_num(reference.get()),
+              EVP_CIPHER_CTX_get_num(mine.get()));
 
     // The deprecated EVP_CIPHER_CTX_iv asks for a pointer instead.
     const unsigned char *pointer = nullptr;

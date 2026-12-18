@@ -128,6 +128,10 @@ int awslc_prov_be_cipher_padding(const void *ctx) {
   return state != NULL && (state->evp.flags & EVP_CIPH_NO_PADDING) == 0;
 }
 
+// |updated| is the chaining value for the next block. A padded decryption
+// that ends on a block boundary has already decrypted its last block into
+// |final|, so until final this is one block ahead of OpenSSL's default,
+// which holds that block back as ciphertext.
 const unsigned char *awslc_prov_be_cipher_iv(const void *ctx, int updated) {
   const AWSLC_PROV_CIPHER_STATE *state = (const AWSLC_PROV_CIPHER_STATE *)ctx;
 
@@ -137,9 +141,15 @@ const unsigned char *awslc_prov_be_cipher_iv(const void *ctx, int updated) {
   return updated ? state->evp.iv : state->oiv;
 }
 
-// What EVP_CipherUpdate writes for |in_len| more input: every whole block
-// buffered and given. Unpadding decryption also releases the block it withheld
-// last time and withholds a new one when the input ends on a block boundary.
+unsigned awslc_prov_be_cipher_num(const void *ctx) {
+  const AWSLC_PROV_CIPHER_STATE *state = (const AWSLC_PROV_CIPHER_STATE *)ctx;
+
+  return state == NULL ? 0 : state->evp.num;
+}
+
+// What an update writes for |in_len| more input: every whole block buffered
+// and given, plus the block a decryption withheld last time. Unpadding
+// decryption withholds a new one when the input ends on a block boundary.
 static int awslc_prov_cipher_update_size(const AWSLC_PROV_CIPHER_STATE *state,
                                          size_t in_len, size_t *out_len) {
   const EVP_CIPHER_CTX *evp = &state->evp;
@@ -158,9 +168,9 @@ static int awslc_prov_cipher_update_size(const AWSLC_PROV_CIPHER_STATE *state,
     return 1;
   }
   // Input AWS-LC still holds: a buffered partial block, plus the block
-  // unpadding decryption withheld last update.
+  // decryption withheld last update.
   held = (size_t)evp->buf_len;
-  if (unpadding && evp->final_used) {
+  if (!EVP_CIPHER_CTX_encrypting(evp) && evp->final_used) {
     held += block;
   }
   if (in_len > SIZE_MAX - held) {
@@ -173,6 +183,23 @@ static int awslc_prov_cipher_update_size(const AWSLC_PROV_CIPHER_STATE *state,
     *out_len -= block;
   }
   return 1;
+}
+
+// libcrypto commits a padding switch before asking and replays it on every
+// init, so turning padding off mid-decryption must succeed. AWS-LC then never
+// emits the block a padded update left in |final|, so it is written here.
+static size_t awslc_prov_cipher_release_held(AWSLC_PROV_CIPHER_STATE *state,
+                                             unsigned char *out) {
+  EVP_CIPHER_CTX *evp = &state->evp;
+  const size_t block = EVP_CIPHER_CTX_block_size(evp);
+
+  if (EVP_CIPHER_CTX_encrypting(evp) ||
+      (evp->flags & EVP_CIPH_NO_PADDING) == 0 || !evp->final_used) {
+    return 0;
+  }
+  memcpy(out, evp->final, block);
+  evp->final_used = 0;
+  return block;
 }
 
 int awslc_prov_be_cipher_update(void *ctx, unsigned char *out, size_t *out_len,
@@ -189,6 +216,9 @@ int awslc_prov_be_cipher_update(void *ctx, unsigned char *out, size_t *out_len,
   *out_len = required;
   if (out_size < required || (out == NULL && required != 0)) {
     return 0;
+  }
+  if (in_len > 0) {
+    written = awslc_prov_cipher_release_held(state, out);
   }
   while (in_len > 0) {
     const size_t chunk = in_len < AWSLC_PROV_CIPHER_MAX_UPDATE
@@ -211,25 +241,30 @@ int awslc_prov_be_cipher_final(void *ctx, unsigned char *out, size_t *out_len,
                                size_t out_size) {
   AWSLC_PROV_CIPHER_STATE *state = (AWSLC_PROV_CIPHER_STATE *)ctx;
   size_t block = 0;
+  size_t released = 0;
   int len = 0;
 
   if (state == NULL || out_len == NULL) {
     return 0;
   }
   block = EVP_CIPHER_CTX_block_size(&state->evp);
-  // The most final writes: a padding block encrypting, and at most one byte
-  // short of a block unpadding, where only the padding says how much.
+  // The most final writes: a padding block encrypting, at most one byte short
+  // of a block unpadding, where only the padding says how much, and without
+  // padding any block a padded decryption withheld.
   *out_len = 0;
   if (block > 1 && awslc_prov_be_cipher_padding(state)) {
     *out_len = EVP_CIPHER_CTX_encrypting(&state->evp) ? block : block - 1;
+  } else if (!EVP_CIPHER_CTX_encrypting(&state->evp) && state->evp.final_used) {
+    *out_len = block;
   }
   if (out_size < *out_len || (out == NULL && *out_len != 0)) {
     return 0;
   }
-  if (!EVP_CipherFinal_ex(&state->evp, out, &len)) {
+  released = awslc_prov_cipher_release_held(state, out);
+  if (!EVP_CipherFinal_ex(&state->evp, out + released, &len)) {
     return 0;
   }
-  *out_len = (size_t)len;
+  *out_len = released + (size_t)len;
   return 1;
 }
 

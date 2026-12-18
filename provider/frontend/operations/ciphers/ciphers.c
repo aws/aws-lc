@@ -42,6 +42,7 @@ static const OSSL_PARAM awslc_prov_cipher_gettable_ctx[] = {
     OSSL_PARAM_uint(OSSL_CIPHER_PARAM_PADDING, NULL),
     OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_IV, NULL, 0),
     OSSL_PARAM_octet_string(OSSL_CIPHER_PARAM_UPDATED_IV, NULL, 0),
+    OSSL_PARAM_uint(OSSL_CIPHER_PARAM_NUM, NULL),
     OSSL_PARAM_int(OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR, NULL),
     OSSL_PARAM_END};
 
@@ -51,8 +52,8 @@ static const OSSL_PARAM awslc_prov_cipher_settable_ctx[] = {
 // Refused rather than dropped, because each asks for behavior this
 // implementation lacks. libssl sets tls-version and tls-mac-size on every CBC
 // record cipher and expects the provider to strip padding and MAC, which
-// tls-mac would then read back; num positions CTR within a keystream block
-// AWS-LC does not let a caller set.
+// tls-mac would then read back; num reports the position within a CTR
+// keystream block, which AWS-LC does not let a caller set.
 static const char *const awslc_prov_cipher_refused_params[] = {
     OSSL_CIPHER_PARAM_TLS_VERSION,
     OSSL_CIPHER_PARAM_TLS_MAC_SIZE,
@@ -188,6 +189,8 @@ int awslc_prov_cipher_get_ctx_params(void *vctx, OSSL_PARAM params[]) {
          awslc_prov_cipher_set_iv_param(ctx, params, OSSL_CIPHER_PARAM_IV, 0) &&
          awslc_prov_cipher_set_iv_param(ctx, params,
                                         OSSL_CIPHER_PARAM_UPDATED_IV, 1) &&
+         awslc_prov_param_set_uint(ctx->provctx, params, OSSL_CIPHER_PARAM_NUM,
+                                   awslc_prov_be_cipher_num(ctx->state)) &&
          awslc_prov_param_set_int(ctx->provctx, params,
                                   OSSL_CIPHER_PARAM_FIPS_APPROVED_INDICATOR,
                                   ctx->fips_approved);

@@ -99,4 +99,40 @@ INSTANTIATE_TEST_SUITE_P(Ciphers, CipherUpdateSizeTest,
                            return std::string(info.param.name);
                          });
 
+// Padding turned off while a decryption holds a block: the next update, or
+// else final, reports room for that block too and refuses a byte less.
+TEST(CipherHeldBlockTest, ReportsRoomForBlockReleasedUnpadded) {
+  const std::vector<unsigned char> key(16, 0x2a);
+  const std::vector<unsigned char> iv(16, 0x17);
+  const std::vector<unsigned char> in(16, 0x5c);
+  unsigned char out[32];
+  for (int at_final : {0, 1}) {
+    SCOPED_TRACE(at_final);
+    const size_t room = at_final ? 16 : 32;
+    size_t len = 0;
+    void *ctx =
+        awslc_prov_be_cipher_new(awslc_prov_be_aes_128_cbc_evp_cipher());
+    ASSERT_NE(nullptr, ctx);
+    ASSERT_TRUE(awslc_prov_be_cipher_init(ctx, key.data(), key.size(),
+                                          iv.data(), iv.size(), 0));
+    ASSERT_TRUE(awslc_prov_be_cipher_update(ctx, out, &len, sizeof(out),
+                                            in.data(), in.size()));
+    ASSERT_EQ(0u, len);
+    ASSERT_TRUE(awslc_prov_be_cipher_set_padding(ctx, 0));
+    if (at_final) {
+      EXPECT_FALSE(awslc_prov_be_cipher_final(ctx, out, &len, room - 1));
+      EXPECT_EQ(room, len);
+      EXPECT_TRUE(awslc_prov_be_cipher_final(ctx, out, &len, room));
+    } else {
+      EXPECT_FALSE(awslc_prov_be_cipher_update(ctx, out, &len, room - 1,
+                                               in.data(), in.size()));
+      EXPECT_EQ(room, len);
+      EXPECT_TRUE(awslc_prov_be_cipher_update(ctx, out, &len, room, in.data(),
+                                              in.size()));
+    }
+    EXPECT_EQ(room, len);
+    awslc_prov_be_cipher_free(ctx);
+  }
+}
+
 }  // namespace
