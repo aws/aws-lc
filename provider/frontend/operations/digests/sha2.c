@@ -13,7 +13,6 @@
 #include "boundary.h"
 #include "boundary/operations/sha2.h"
 #include "frontend/operations/digests/digests.h"
-#include "frontend/operations/sha2.h"
 #include "frontend/provider.h"
 #include "frontend/utils.h"
 
