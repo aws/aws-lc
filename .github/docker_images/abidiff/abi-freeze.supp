@@ -30,8 +30,9 @@
 # confirm that crypto/libcrypto.txt registered the symbol as PRIVATE, which
 # docs/SymbolVersioning.md allows to be removed.
 #
-# Every entry names a single symbol and sets change_kind = deleted-function, so
-# nothing but that symbol's removal is suppressed. Without change_kind an entry
+# Every entry names a single symbol and sets change_kind, so nothing but the
+# named kind of change is suppressed: deleted-function for a removal,
+# function-subtype-change for a signature change. Without change_kind an entry
 # matches every kind of change to the function, which would also hide a symbol
 # of that name coming back with a different signature.
 
@@ -40,3 +41,14 @@
 [suppress_function]
   symbol_name = SHAKE128_Init_x4
   change_kind = deleted-function
+
+# aws/aws-lc#3418 widened the VM UBE generation number to 64 bits for vmclock.
+# Both are internal hooks that AWS-LC-FIPS 5 exports only so its own tests can
+# reach them; no public header declares them.
+[suppress_function]
+  symbol_name = CRYPTO_get_vm_ube_generation
+  change_kind = function-subtype-change
+
+[suppress_function]
+  symbol_name = set_vm_ube_generation_number_FOR_TESTING
+  change_kind = function-subtype-change
