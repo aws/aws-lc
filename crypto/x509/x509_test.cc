@@ -4888,6 +4888,64 @@ TEST(X509Test, TestBadParamsMLDSA65) {
   ERR_clear_error();
 }
 
+TEST(X509Test, MLDSAParameterSetMismatch) {
+  // A signature whose algorithm names one ML-DSA parameter set must not verify
+  // with a key of another parameter set, even if the signature itself was
+  // produced by that key (RFC 9881). Each certificate below is labeled with
+  // |sig_nid| but actually signed by a |key_nid| key.
+  const int kNIDs[] = {NID_MLDSA44, NID_MLDSA65, NID_MLDSA87};
+  for (int key_nid : kNIDs) {
+    bssl::UniquePtr<EVP_PKEY_CTX> ctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, nullptr));
+    ASSERT_TRUE(ctx);
+    ASSERT_TRUE(EVP_PKEY_CTX_pqdsa_set_params(ctx.get(), key_nid));
+    ASSERT_TRUE(EVP_PKEY_keygen_init(ctx.get()));
+    EVP_PKEY *raw = nullptr;
+    ASSERT_TRUE(EVP_PKEY_keygen(ctx.get(), &raw));
+    bssl::UniquePtr<EVP_PKEY> pkey(raw);
+
+    for (int sig_nid : kNIDs) {
+      SCOPED_TRACE(std::string(OBJ_nid2sn(key_nid)) + " key, " +
+                   OBJ_nid2sn(sig_nid) + " signature algorithm");
+      bssl::UniquePtr<X509> cert =
+          MakeTestCert("Issuer", "Leaf", pkey.get(), /*is_ca=*/false);
+      ASSERT_TRUE(cert);
+
+      bssl::UniquePtr<X509_ALGOR> algor(X509_ALGOR_new());
+      ASSERT_TRUE(algor);
+      ASSERT_TRUE(X509_ALGOR_set0(algor.get(), OBJ_nid2obj(sig_nid),
+                                  V_ASN1_UNDEF, nullptr));
+      ASSERT_TRUE(X509_set1_signature_algo(cert.get(), algor.get()));
+
+      uint8_t *tbs = nullptr;
+      int tbs_len = i2d_re_X509_tbs(cert.get(), &tbs);
+      ASSERT_GT(tbs_len, 0);
+      bssl::UniquePtr<uint8_t> free_tbs(tbs);
+
+      bssl::ScopedEVP_MD_CTX md_ctx;
+      ASSERT_TRUE(EVP_DigestSignInit(md_ctx.get(), nullptr, nullptr, nullptr,
+                                     pkey.get()));
+      size_t sig_len = 0;
+      ASSERT_TRUE(
+          EVP_DigestSign(md_ctx.get(), nullptr, &sig_len, tbs, tbs_len));
+      std::vector<uint8_t> sig(sig_len);
+      ASSERT_TRUE(
+          EVP_DigestSign(md_ctx.get(), sig.data(), &sig_len, tbs, tbs_len));
+      ASSERT_TRUE(X509_set1_signature_value(cert.get(), sig.data(), sig_len));
+
+      if (key_nid == sig_nid) {
+        EXPECT_TRUE(X509_verify(cert.get(), pkey.get()));
+      } else {
+        EXPECT_FALSE(X509_verify(cert.get(), pkey.get()));
+        uint32_t err = ERR_get_error();
+        EXPECT_EQ(ERR_LIB_ASN1, ERR_GET_LIB(err));
+        EXPECT_EQ(ASN1_R_WRONG_PUBLIC_KEY_TYPE, ERR_GET_REASON(err));
+      }
+      ERR_clear_error();
+    }
+  }
+}
+
 static bool PEMToDER(bssl::UniquePtr<uint8_t> *out, size_t *out_len,
                      const char *pem) {
   bssl::UniquePtr<BIO> bio(BIO_new_mem_buf(pem, strlen(pem)));
