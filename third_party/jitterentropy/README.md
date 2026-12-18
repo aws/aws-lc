@@ -15,6 +15,18 @@ the library with AWS-LC:
   shared build failed to link against them. Submitted upstream as
   https://github.com/smuellerDD/jitterentropy-library/pull/212.
 
+Outside `jitterentropy-library/`, so `import.sh` leaves them alone:
+* `awslc_jent_symbols.h` renames every external-linkage `jent_*` symbol to
+  `awslc_jent_*`. It is force-included into each jitterentropy source by
+  `CMakeLists.txt`. Distributions ship jitterentropy as a separate
+  `libjitterentropy.so` whose `jent_*` symbols are unversioned, so with the
+  upstream names the two copies could interpose on each other in one process,
+  and a static link would hit duplicate symbols. When re-importing, add any new
+  non-static `jent_*` function or variable to that header;
+  `tests/ci/run_symbol_version_test.sh` fails if libcrypto still exports one.
+* `awslc_jitterentropy.h` is what AWS-LC code includes instead of
+  `jitterentropy.h`, so callers use the renamed names too.
+
 The original README.md file starts below.
 
 Hardware RNG based on CPU timing jitter
