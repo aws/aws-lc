@@ -582,6 +582,10 @@ struct SSLCipherPreferenceList {
 
   UniquePtr<STACK_OF(SSL_CIPHER)> ciphers;
   bool *in_group_flags = nullptr;
+
+  // For a TLS 1.3-only list, this records whether the application configured
+  // the list, rather than using built-in or system policy defaults.
+  bool is_explicit_tls13_config = false;
 };
 
 // AllCiphers returns an array of all supported ciphers, sorted by id.
@@ -655,14 +659,19 @@ bool ssl_cipher_requires_server_key_exchange(const SSL_CIPHER *cipher);
 // it returns zero.
 size_t ssl_cipher_get_record_split_len(const SSL_CIPHER *cipher);
 
-// ssl_choose_tls13_cipher returns an |SSL_CIPHER| corresponding with the best
-// available from |client_cipher_suites| compatible with |version| and
-// configured |tls13_ciphers|. It returns NULL if there isn't a compatible
-// cipher. |has_aes_hw| indicates if the choice should be made as if support for
-// AES in hardware is available.
+// ssl_ctx_set_ciphersuites is |SSL_CTX_set_ciphersuites| with control over
+// whether the list is treated as explicit application configuration.
+bool ssl_ctx_set_ciphersuites(SSL_CTX *ctx, const char *str, bool is_explicit);
+
+// ssl_choose_tls13_cipher returns the best cipher for |version| shared by
+// |client_ciphers| and |server_ciphers|, or nullptr if none is shared. If
+// |prefer_server_order| is true, it uses server order, breaking ties within an
+// equal-preference group by client order. Otherwise, it uses client order but
+// prefers ChaCha20-Poly1305 if |has_aes_hw| is false.
 const SSL_CIPHER *ssl_choose_tls13_cipher(
-    const STACK_OF(SSL_CIPHER) *client_cipher_suites, bool has_aes_hw, uint16_t version,
-    const STACK_OF(SSL_CIPHER) *tls13_ciphers);
+    const STACK_OF(SSL_CIPHER) *client_ciphers,
+    const SSLCipherPreferenceList &server_ciphers, uint16_t version,
+    bool prefer_server_order, bool has_aes_hw);
 
 
 // Transcript layer.

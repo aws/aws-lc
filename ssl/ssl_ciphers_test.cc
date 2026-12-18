@@ -1972,6 +1972,232 @@ TEST_P(SSLContextSwitchTest, SignatureAlgorithmPrefs) {
                                              std::end(kConnectionVerifyPrefs)));
 }
 
+class TLS13ServerCipherPreferenceTest : public testing::Test {
+ protected:
+  static constexpr const char *kClientOrder =
+      "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:"
+      "TLS_CHACHA20_POLY1305_SHA256";
+  static constexpr const char *kServerOrder =
+      "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256:"
+      "TLS_CHACHA20_POLY1305_SHA256";
+
+  void SetUp() override {
+    client_ctx_.reset(SSL_CTX_new(TLS_method()));
+    server_ctx_ = CreateContextWithTestCertificate(TLS_method());
+    ASSERT_TRUE(client_ctx_);
+    ASSERT_TRUE(server_ctx_);
+    for (SSL_CTX *ctx : {client_ctx_.get(), server_ctx_.get()}) {
+      ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx, TLS1_3_VERSION));
+      ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx, TLS1_3_VERSION));
+    }
+    ASSERT_TRUE(SSL_CTX_set_ciphersuites(client_ctx_.get(), kClientOrder));
+  }
+
+  void CheckHandshake(SSL *client, SSL *server, uint32_t expected) {
+    ASSERT_TRUE(CompleteHandshakes(client, server));
+    for (SSL *ssl : {client, server}) {
+      const SSL_CIPHER *cipher = SSL_get_current_cipher(ssl);
+      ASSERT_TRUE(cipher);
+      EXPECT_EQ(expected, SSL_CIPHER_get_id(cipher));
+    }
+  }
+
+  void CheckHandshake(uint32_t expected) {
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(CreateClientAndServer(&client, &server, client_ctx_.get(),
+                                      server_ctx_.get()));
+    CheckHandshake(client.get(), server.get(), expected);
+  }
+
+  UniquePtr<SSL_CTX> client_ctx_, server_ctx_;
+};
+
+TEST_F(TLS13ServerCipherPreferenceTest, ExplicitOrder) {
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(server_ctx_.get(), kServerOrder));
+  // The option on the client does not change the order it offers.
+  SSL_CTX_set_options(client_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+  for (bool has_aes_hw : {false, true}) {
+    SCOPED_TRACE(has_aes_hw);
+    SSL_CTX_set_aes_hw_override_for_testing(server_ctx_.get(), has_aes_hw);
+    SSL_CTX_clear_options(server_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+    CheckHandshake(has_aes_hw ? TLS1_3_CK_AES_128_GCM_SHA256
+                              : TLS1_3_CK_CHACHA20_POLY1305_SHA256);
+    SSL_CTX_set_options(server_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+    CheckHandshake(TLS1_3_CK_AES_256_GCM_SHA384);
+  }
+}
+
+TEST_F(TLS13ServerCipherPreferenceTest, DefaultOrder) {
+  SSL_CTX_set_options(server_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(client_ctx_.get(), kServerOrder));
+  for (bool has_aes_hw : {false, true}) {
+    SCOPED_TRACE(has_aes_hw);
+    SSL_CTX_set_aes_hw_override_for_testing(server_ctx_.get(), has_aes_hw);
+    const uint32_t expected = has_aes_hw ? TLS1_3_CK_AES_256_GCM_SHA384
+                                         : TLS1_3_CK_CHACHA20_POLY1305_SHA256;
+    CheckHandshake(expected);
+
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(CreateClientAndServer(&client, &server, client_ctx_.get(),
+                                      server_ctx_.get()));
+    // Taking a local copy of default suites is not explicit TLS 1.3 config.
+    ASSERT_TRUE(
+        SSL_set_cipher_list(server.get(), "ECDHE-RSA-AES128-GCM-SHA256"));
+    ASSERT_FALSE(SSL_set_ciphersuites(server.get(), "BOGUS"));
+    ERR_clear_error();
+    CheckHandshake(client.get(), server.get(), expected);
+  }
+}
+
+TEST_F(TLS13ServerCipherPreferenceTest, ContextSwitch) {
+  UniquePtr<SSL_CTX> sni_ctx = CreateContextWithTestCertificate(TLS_method());
+  ASSERT_TRUE(sni_ctx);
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(sni_ctx.get(), kServerOrder));
+  SSL_CTX_clear_options(sni_ctx.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+  SSL_CTX_set_aes_hw_override_for_testing(server_ctx_.get(), false);
+  SSL_CTX_set_tlsext_servername_callback(
+      server_ctx_.get(), [](SSL *ssl, int *alert, void *arg) -> int {
+        return SwitchContextForTest(ssl) ? SSL_TLSEXT_ERR_OK
+                                         : SSL_TLSEXT_ERR_ALERT_FATAL;
+      });
+  ContextSwitchState state;
+  state.ctx = sni_ctx.get();
+
+  enum class Override {
+    kNone,
+    kSuites,
+    kClearOption,
+    kSetOption,
+    kCopyDefault,
+    kCopyExplicit,
+  };
+  const struct {
+    Override mode;
+    uint32_t expected;
+  } kCases[] = {
+      {Override::kNone, TLS1_3_CK_AES_256_GCM_SHA384},
+      {Override::kSuites, TLS1_3_CK_AES_128_GCM_SHA256},
+      {Override::kClearOption, TLS1_3_CK_CHACHA20_POLY1305_SHA256},
+      {Override::kSetOption, TLS1_3_CK_AES_256_GCM_SHA384},
+      {Override::kCopyDefault, TLS1_3_CK_CHACHA20_POLY1305_SHA256},
+      {Override::kCopyExplicit, TLS1_3_CK_AES_128_GCM_SHA256},
+  };
+  for (const auto &test : kCases) {
+    SCOPED_TRACE(static_cast<int>(test.mode));
+    if (test.mode == Override::kSetOption) {
+      SSL_CTX_clear_options(server_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+    } else {
+      SSL_CTX_set_options(server_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+    }
+    if (test.mode == Override::kCopyExplicit) {
+      ASSERT_TRUE(SSL_CTX_set_ciphersuites(server_ctx_.get(), kClientOrder));
+    }
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(CreateClientAndServer(&client, &server, client_ctx_.get(),
+                                      server_ctx_.get()));
+    ASSERT_TRUE(SSL_set_tlsext_host_name(client.get(), "sni.test"));
+    ASSERT_TRUE(SSL_set_app_data(server.get(), &state));
+    switch (test.mode) {
+      case Override::kNone:
+        break;
+      case Override::kSuites:
+        ASSERT_TRUE(SSL_set_ciphersuites(server.get(), kClientOrder));
+        break;
+      case Override::kClearOption:
+        SSL_clear_options(server.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+        break;
+      case Override::kSetOption:
+        SSL_set_options(server.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+        break;
+      case Override::kCopyDefault:
+      case Override::kCopyExplicit:
+        ASSERT_TRUE(SSL_set_strict_cipher_list(server.get(),
+                                               "ECDHE-RSA-AES128-GCM-SHA256"));
+        break;
+    }
+    CheckHandshake(client.get(), server.get(), test.expected);
+    EXPECT_EQ(sni_ctx.get(), SSL_get_SSL_CTX(server.get()));
+  }
+}
+
+TEST_F(TLS13ServerCipherPreferenceTest, EqualPreferenceGroup) {
+  SSL_CTX_set_options(server_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+  SSL_CTX_set_aes_hw_override_for_testing(server_ctx_.get(), false);
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(
+      server_ctx_.get(),
+      "[TLS_AES_256_GCM_SHA384|TLS_AES_128_GCM_SHA256]:"
+      "TLS_CHACHA20_POLY1305_SHA256"));
+  // The client prefers ChaCha overall and AES-128 within the server's group.
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(
+      client_ctx_.get(),
+      "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:"
+      "TLS_AES_256_GCM_SHA384"));
+  CheckHandshake(TLS1_3_CK_AES_128_GCM_SHA256);
+  // The first group still wins if its final member is not offered.
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(
+      client_ctx_.get(),
+      "TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384"));
+  CheckHandshake(TLS1_3_CK_AES_256_GCM_SHA384);
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(client_ctx_.get(),
+                                       "TLS_CHACHA20_POLY1305_SHA256"));
+  CheckHandshake(TLS1_3_CK_CHACHA20_POLY1305_SHA256);
+}
+
+TEST_F(TLS13ServerCipherPreferenceTest, TicketsWithHelloRetryRequest) {
+  ASSERT_TRUE(SSL_CTX_set1_groups_list(client_ctx_.get(), "X25519:P-256"));
+  ASSERT_TRUE(SSL_CTX_set1_groups_list(server_ctx_.get(), "P-256"));
+  SSL_CTX_set_session_cache_mode(client_ctx_.get(), SSL_SESS_CACHE_CLIENT);
+  SSL_CTX_set_options(server_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+  SSL_CTX_set_aes_hw_override_for_testing(server_ctx_.get(), false);
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(server_ctx_.get(), kClientOrder));
+  UniquePtr<SSL_SESSION> ticket =
+      CreateClientSession(client_ctx_.get(), server_ctx_.get());
+  ASSERT_TRUE(ticket);
+  ASSERT_EQ(uint32_t{TLS1_3_CK_AES_128_GCM_SHA256},
+            SSL_CIPHER_get_id(SSL_SESSION_get0_cipher(ticket.get())));
+
+  for (bool change_selection : {false, true}) {
+    SCOPED_TRACE(change_selection);
+    if (change_selection) {
+      // AES-128 remains allowed and first for the client, but moving AES-256
+      // to the front on the server must select it and decline the old ticket.
+      ASSERT_TRUE(SSL_CTX_set_ciphersuites(server_ctx_.get(), kServerOrder));
+    }
+    UniquePtr<SSL> client, server;
+    ASSERT_TRUE(CreateClientAndServer(&client, &server, client_ctx_.get(),
+                                      server_ctx_.get()));
+    ASSERT_TRUE(SSL_set_session(client.get(), ticket.get()));
+    CheckHandshake(client.get(), server.get(),
+                   change_selection ? TLS1_3_CK_AES_256_GCM_SHA384
+                                    : TLS1_3_CK_AES_128_GCM_SHA256);
+    for (SSL *ssl : {client.get(), server.get()}) {
+      EXPECT_TRUE(SSL_used_hello_retry_request(ssl));
+      EXPECT_EQ(!change_selection, SSL_session_reused(ssl));
+    }
+  }
+}
+
+#if defined(AWSLC_CRYPTO_POLICIES)
+TEST_F(TLS13ServerCipherPreferenceTest, SystemPolicyOrderIsADefault) {
+  if (SkipTempFileTests()) {
+    GTEST_SKIP();
+  }
+  static const char kPolicyOrder[] =
+      "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256";
+  TemporaryFile policy;
+  ASSERT_TRUE(
+      policy.Init(std::string("Ciphersuites = ") + kPolicyOrder + "\n"));
+  SSL_CTX_set_options(server_ctx_.get(), SSL_OP_CIPHER_SERVER_PREFERENCE);
+  SSL_CTX_set_aes_hw_override_for_testing(server_ctx_.get(), false);
+  ssl_ctx_apply_crypto_policy(server_ctx_.get(), policy.path().c_str(),
+                              /*is_dtls=*/false, /*version_locked=*/false);
+  // The policy excludes ChaCha, but does not override the client's AES order.
+  CheckHandshake(TLS1_3_CK_AES_128_GCM_SHA256);
+  ASSERT_TRUE(SSL_CTX_set_ciphersuites(server_ctx_.get(), kPolicyOrder));
+  CheckHandshake(TLS1_3_CK_AES_256_GCM_SHA384);
+}
+#endif  // AWSLC_CRYPTO_POLICIES
+
 TEST(SSLTest, SSLGetCiphersReturnsTLS13Custom) {
   bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
   bssl::UniquePtr<SSL_CTX> server_ctx =

@@ -14,7 +14,7 @@
 #include <limits.h>
 #include <string.h>
 
-#include <tuple>
+#include <utility>
 
 #include <openssl/buf.h>
 #include <openssl/bytestring.h>
@@ -607,69 +607,52 @@ void tls_next_message(SSL *ssl) {
   }
 }
 
-// CipherScorer produces a "score" for each possible cipher suite offered by
-// the client.
-class CipherScorer {
- public:
-  CipherScorer(bool has_aes_hw) : aes_is_fine_(has_aes_hw) {}
-
-  typedef std::tuple<bool, bool> Score;
-
-  // MinScore returns a |Score| that will compare less than the score of all
-  // cipher suites.
-  Score MinScore() const {
-    return Score(false, false);
-  }
-
-  Score Evaluate(const SSL_CIPHER *a) const {
-    return Score(
-        // Something is always preferable to nothing.
-        true,
-        // Either AES is fine, or else ChaCha20 is preferred.
-        aes_is_fine_ || a->algorithm_enc == SSL_CHACHA20POLY1305);
-  }
-
- private:
-  const bool aes_is_fine_;
-};
-
 const SSL_CIPHER *ssl_choose_tls13_cipher(
-    const STACK_OF(SSL_CIPHER) *client_cipher_suites, bool has_aes_hw, uint16_t version,
-    const STACK_OF(SSL_CIPHER) *tls13_ciphers) {
-
-  const SSL_CIPHER *best = nullptr;
-  CipherScorer scorer(has_aes_hw);
-  CipherScorer::Score best_score = scorer.MinScore();
-
-  for (size_t i = 0; i < sk_SSL_CIPHER_num(client_cipher_suites); i++) {
-    const SSL_CIPHER *client_cipher = sk_SSL_CIPHER_value(client_cipher_suites, i);
-    const SSL_CIPHER *candidate = nullptr;
-    if (tls13_ciphers != nullptr) {
-      // Limit to configured TLS 1.3 ciphers
-      for (size_t j = 0; j < sk_SSL_CIPHER_num(tls13_ciphers); j++) {
-        const SSL_CIPHER *cipher = sk_SSL_CIPHER_value(tls13_ciphers, j);
-        if (cipher != nullptr && cipher->id == client_cipher->id) {
-          candidate = (SSL_CIPHER *)cipher;
-          break;
-        }
+    const STACK_OF(SSL_CIPHER) *client_ciphers,
+    const SSLCipherPreferenceList &server_ciphers, uint16_t version,
+    bool prefer_server_order, bool has_aes_hw) {
+  const auto supports_version = [version](const SSL_CIPHER *cipher) {
+    return SSL_CIPHER_get_min_version(cipher) <= version &&
+           version <= SSL_CIPHER_get_max_version(cipher);
+  };
+  const STACK_OF(SSL_CIPHER) *configured = server_ciphers.ciphers.get();
+  if (prefer_server_order) {
+    const size_t num_client_ciphers = sk_SSL_CIPHER_num(client_ciphers);
+    size_t best_index = num_client_ciphers;
+    for (size_t i = 0; i < sk_SSL_CIPHER_num(configured); i++) {
+      const SSL_CIPHER *candidate = sk_SSL_CIPHER_value(configured, i);
+      size_t index;
+      if (supports_version(candidate) &&
+          sk_SSL_CIPHER_find_awslc(client_ciphers, &index, candidate) &&
+          index < best_index) {
+        best_index = index;
+      }
+      // The first matching group wins. Within it, honor client order.
+      if (!server_ciphers.in_group_flags[i] && best_index < num_client_ciphers) {
+        return sk_SSL_CIPHER_value(client_ciphers, best_index);
       }
     }
-    if (candidate == nullptr ||
-        SSL_CIPHER_get_min_version(candidate) > version ||
-        SSL_CIPHER_get_max_version(candidate) < version) {
+    return nullptr;
+  }
+
+  // Use the first shared client offer, except that without AES hardware we
+  // continue looking for ChaCha20 before settling on that first match.
+  const SSL_CIPHER *first_match = nullptr;
+  for (size_t i = 0; i < sk_SSL_CIPHER_num(client_ciphers); i++) {
+    const SSL_CIPHER *candidate = sk_SSL_CIPHER_value(client_ciphers, i);
+    if (!supports_version(candidate) ||
+        !sk_SSL_CIPHER_find_awslc(configured, nullptr, candidate)) {
       continue;
     }
 
-    const CipherScorer::Score candidate_score = scorer.Evaluate(candidate);
-    // |candidate_score| must be larger to displace the current choice. That way
-    // the client's order controls between ciphers with an equal score.
-    if (candidate_score > best_score) {
-      best = candidate;
-      best_score = candidate_score;
+    if (has_aes_hw || candidate->algorithm_enc == SSL_CHACHA20POLY1305) {
+      return candidate;
+    }
+    if (first_match == nullptr) {
+      first_match = candidate;
     }
   }
-
-  return best;
+  return first_match;
 }
 
 BSSL_NAMESPACE_END
