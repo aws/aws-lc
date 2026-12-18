@@ -1,0 +1,61 @@
+From 371b3c352c8e1c946dcf9216a1bcc43e5f058807 Mon Sep 17 00:00:00 2001
+From: Sean McGrail <mcgrails@amazon.com>
+Date: Fri, 18 Dec 2026 18:41:12 +0000
+Subject: [PATCH] REGTESTS: ssl: don't expect a given order in "show ssl
+ ca-file <file>:<index>"
+
+The set_ssl_cafile test adds three certificates to a ca-file, then
+expects "show ssl ca-file <file>:1" to return the one that was added
+first. "show ssl ca-file" walks the list returned by
+X509_STORE_get0_objects(), and the SSL library does not specify the
+order of that list.
+
+OpenSSL 3.5 appends a certificate to that list when it is added, so
+the list is in insertion order until something sorts it. Store lookups
+such as X509_STORE_CTX_get1_issuer() and X509_verify_cert() sort the
+same stack before searching it, which reorders the list. Insertion
+order therefore only holds while no such lookup runs between the
+additions and the listing. AWS-LC with the sorted store change (aws-lc
+PR 3907) keeps the list sorted by subject name on every insert, so the
+root CA is listed first and the test fails although haproxy does what
+it should.
+
+Instead of checking which certificate sits at which index, ask for
+indexes 1 to 3 and check that the three fingerprints come back, each
+exactly once, whatever the order. Only the test changes, haproxy itself
+is untouched.
+---
+ reg-tests/ssl/set_ssl_cafile.vtci | 16 +++++++++-------
+ 1 file changed, 9 insertions(+), 7 deletions(-)
+
+diff --git a/reg-tests/ssl/set_ssl_cafile.vtci b/reg-tests/ssl/set_ssl_cafile.vtci
+index b7b2849..8478faa 100644
+--- a/reg-tests/ssl/set_ssl_cafile.vtci
++++ b/reg-tests/ssl/set_ssl_cafile.vtci
+@@ -138,14 +138,16 @@ shell {
+ haproxy h1 -cli {
+     send "show ssl ca-file"
+     expect ~ ".*${testdir}/certs/set_cafile_interCA1.crt - 3 certificate.*"
++}
+ 
+-    send "show ssl ca-file ${testdir}/certs/set_cafile_interCA1.crt:1"
+-    expect ~ ".*SHA1 FingerPrint: 4FFF535278883264693CEA72C4FAD13F995D0098"
+-
+-    send "show ssl ca-file ${testdir}/certs/set_cafile_interCA1.crt:2"
+-    expect !~ ".*SHA1 FingerPrint: 4FFF535278883264693CEA72C4FAD13F995D0098"
+-    send "show ssl ca-file ${testdir}/certs/set_cafile_interCA1.crt:2"
+-    expect ~ ".*SHA1 FingerPrint: 3D3D1D10AD74A8135F05A818E10E5FA91433954D|5F8DAE4B2099A09F9BDDAFD7E9D900F0CE49977C"
++# The SSL library decides in which order the certificates of a store are listed,
++# so don't expect a given certificate at a given index. Check instead that the
++# indexes 1 to 3 return the three certificates, each one once.
++shell {
++    fingerprints=$(for i in 1 2 3; do
++        echo "show ssl ca-file ${testdir}/certs/set_cafile_interCA1.crt:$i" | socat "${tmpdir}/h1/stats" - | sed -n 's/.*SHA1 FingerPrint: //p'
++    done | sort | tr '\n' ' ')
++    test "$fingerprints" = "3D3D1D10AD74A8135F05A818E10E5FA91433954D 4FFF535278883264693CEA72C4FAD13F995D0098 5F8DAE4B2099A09F9BDDAFD7E9D900F0CE49977C "
+ }
+ 
+ client c1 -connect ${h1_clearverifiedlst_sock} {
+-- 
+2.50.1
+

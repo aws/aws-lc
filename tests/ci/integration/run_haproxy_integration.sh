@@ -15,11 +15,22 @@ source tests/ci/common_posix_setup.sh
 #   - AWS_LC_INSTALL_FOLDER
 
 # Assumes script is executed from the root of aws-lc directory
+SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null 2>&1 && pwd )"
+HAPROXY_PATCH_FOLDER="${SCRIPT_DIR}"/haproxy_patch
 SCRATCH_FOLDER=${SYS_ROOT}/"scratch"
 AWS_LC_BUILD_FOLDER="${SCRATCH_FOLDER}/aws-lc-build"
 AWS_LC_INSTALL_FOLDER="${SCRATCH_FOLDER}/aws-lc-install"
 HAPROXY_SRC="${SCRATCH_FOLDER}/haproxy"
 export LD_LIBRARY_PATH="${AWS_LC_INSTALL_FOLDER}/lib"
+
+function haproxy_patch_build() {
+  pushd "${HAPROXY_SRC}"
+  for patchfile in $(find -L "${HAPROXY_PATCH_FOLDER}" -type f -name '*.patch' | sort); do
+    echo "Apply patch $patchfile..."
+    patch -p1 --quiet -i "$patchfile"
+  done
+  popd
+}
 
 function build_and_test_haproxy() {
   cd ${HAPROXY_SRC}
@@ -51,6 +62,7 @@ cd ${SCRATCH_FOLDER}
 mkdir -p ${AWS_LC_BUILD_FOLDER} ${AWS_LC_INSTALL_FOLDER}
 git clone --depth 1 https://github.com/haproxy/haproxy.git "${HAPROXY_SRC}"
 record_repo_commit "${HAPROXY_SRC}"
+haproxy_patch_build
 cd "${HAPROXY_SRC}"
 ./scripts/build-vtest.sh
 
