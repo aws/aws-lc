@@ -70,12 +70,13 @@ static RSA *awslc_prov_rsa_from_bns(
   return NULL;
 }
 
-// |rsa| restricted by |pss|. AWS-LC attaches restrictions only while parsing
-// an RSASSA-PSS key, so |rsa| makes a round trip through DER. Consumes |rsa|.
-// The result is limited to what that parser accepts: e of at most 33 bits, and
-// a private key must carry all eight components.
-static RSA *awslc_prov_rsa_restrict(RSA *rsa,
-                                    const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
+// |rsa| restricted by |pss|, as an EVP_PKEY_RSA_PSS key. AWS-LC attaches
+// restrictions only while parsing an RSASSA-PSS key, so |rsa| makes a round
+// trip through DER. Consumes |rsa|. The result is limited to what that parser
+// accepts: e of at most 33 bits, and a private key must carry all eight
+// components.
+static EVP_PKEY *awslc_prov_rsa_parse_restricted(
+    RSA *rsa, const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
   const EVP_MD *md = awslc_prov_digest_md(pss->digest);
   const EVP_MD *mgf1_md = awslc_prov_digest_md(pss->mgf1_digest);
   const int is_private = RSA_get0_d(rsa) != NULL;
@@ -83,7 +84,6 @@ static RSA *awslc_prov_rsa_restrict(RSA *rsa,
   uint8_t *der = NULL;
   size_t der_len = 0;
   EVP_PKEY *pkey = NULL;
-  RSA *restricted = NULL;
 
   if (md == NULL || mgf1_md == NULL || !CBB_init(&cbb, 0)) {
     RSA_free(rsa);
@@ -131,13 +131,30 @@ static RSA *awslc_prov_rsa_restrict(RSA *rsa,
     CBS_init(&cbs, der, der_len);
     pkey = is_private ? EVP_parse_private_key(&cbs)
                       : EVP_parse_public_key(&cbs);
-    if (pkey != NULL && CBS_len(&cbs) == 0) {
-      restricted = EVP_PKEY_get1_RSA(pkey);
+    if (pkey != NULL && CBS_len(&cbs) != 0) {
+      EVP_PKEY_free(pkey);
+      pkey = NULL;
     }
   }
-  EVP_PKEY_free(pkey);
   OPENSSL_cleanse(der, der_len);
   OPENSSL_free(der);
+  return pkey;
+}
+
+// |rsa| restricted by |pss|, refused if the minimum salt length cannot fit
+// the modulus and digest. AWS-LC makes that check only when a PSS signature
+// operation starts, so verify initialization runs it here. Consumes |rsa|.
+static RSA *awslc_prov_rsa_restrict(RSA *rsa,
+                                    const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
+  EVP_PKEY *pkey = awslc_prov_rsa_parse_restricted(rsa, pss);
+  EVP_PKEY_CTX *ctx = pkey == NULL ? NULL : EVP_PKEY_CTX_new(pkey, NULL);
+  RSA *restricted = NULL;
+
+  if (ctx != NULL && EVP_PKEY_verify_init(ctx)) {
+    restricted = EVP_PKEY_get1_RSA(pkey);
+  }
+  EVP_PKEY_CTX_free(ctx);
+  EVP_PKEY_free(pkey);
   return restricted;
 }
 
@@ -147,10 +164,12 @@ int awslc_prov_rsa_pss_params_supported(const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
   // the key, and never compares the salt length to the modulus, so the
   // placeholder need only pass RSA_check_key to leave the answer unchanged.
   // The answer covers |pss| alone: awslc_prov_rsa_restrict can still refuse
-  // the real key for a large e or a private key without p and q.
+  // the real key for a large e, a private key without p and q, or a salt
+  // length too long for its modulus.
   BIGNUM *n = BN_new();
   BIGNUM *e = BN_new();
   RSA *rsa = NULL;
+  EVP_PKEY *pkey = NULL;
   int ok = 0;
 
   if (n != NULL && e != NULL && BN_set_u64(n, UINT64_MAX) &&
@@ -160,10 +179,10 @@ int awslc_prov_rsa_pss_params_supported(const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
   BN_free(n);
   BN_free(e);
   if (rsa != NULL) {
-    rsa = awslc_prov_rsa_restrict(rsa, pss);
-    ok = rsa != NULL;
+    pkey = awslc_prov_rsa_parse_restricted(rsa, pss);
+    ok = pkey != NULL;
   }
-  RSA_free(rsa);
+  EVP_PKEY_free(pkey);
   return ok;
 }
 

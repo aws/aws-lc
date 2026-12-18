@@ -49,6 +49,8 @@ constexpr int kAwslcRsaBadRsaParameters = 104;
 constexpr int kAwslcRsaNNotEqualPQ = 132;
 constexpr int kAwslcLibDigest = 29;
 constexpr int kAwslcDigestUnknownHash = 102;
+constexpr int kAwslcLibEvp = 6;
+constexpr int kAwslcEvpInvalidPssSaltLen = 501;
 
 constexpr const char *kRequireDefault = "provider=default";
 
@@ -754,7 +756,8 @@ TEST_F(RsaKeymgmtTest, GeneratesRestrictedRsaPssKey) {
                                        8),
       OSSL_PARAM_construct_end()};
   ASSERT_GT(EVP_PKEY_CTX_set_params(ctx.get(), digest_param), 0);
-  ASSERT_GT(EVP_PKEY_CTX_set_rsa_pss_keygen_saltlen(ctx.get(), 48), 0);
+  // One byte over the longest salt a 2048-bit SHA2-384 signature can carry.
+  ASSERT_GT(EVP_PKEY_CTX_set_rsa_pss_keygen_saltlen(ctx.get(), 207), 0);
   // A refused restriction leaves the accepted ones in place.
   ASSERT_LE(
       EVP_PKEY_CTX_set_rsa_pss_keygen_md_name(ctx.get(), "SHA3-256", nullptr),
@@ -765,6 +768,9 @@ TEST_F(RsaKeymgmtTest, GeneratesRestrictedRsaPssKey) {
   ASSERT_LE(EVP_PKEY_CTX_set_params(ctx.get(), null_mgf), 0);
   ERR_clear_error();
   EVP_PKEY *raw = nullptr;
+  ASSERT_LE(EVP_PKEY_generate(ctx.get(), &raw), 0);
+  ERR_clear_error();
+  ASSERT_GT(EVP_PKEY_CTX_set_rsa_pss_keygen_saltlen(ctx.get(), 206), 0);
   ASSERT_GT(EVP_PKEY_generate(ctx.get(), &raw), 0);
   PkeyPtr key(raw);
   EXPECT_EQ(kProviderName, ProviderOf(key.get()));
@@ -776,7 +782,27 @@ TEST_F(RsaKeymgmtTest, GeneratesRestrictedRsaPssKey) {
   ASSERT_TRUE(EVP_PKEY_get_int_param(key.get(), OSSL_PKEY_PARAM_RSA_PSS_SALTLEN,
                                      &saltlen));
   EXPECT_STREQ("SHA2-384", digest);
-  EXPECT_EQ(48, saltlen);
+  EXPECT_EQ(206, saltlen);
+}
+
+// A restriction no signature with the key can meet is refused on import, by
+// AWS-LC. 222 bytes is the longest salt a 2048-bit SHA2-256 signature carries.
+TEST_F(RsaKeymgmtTest, RefusesSaltLengthTheModulusCannotFit) {
+  PkeyPtr rsa = Decode();
+  ASSERT_TRUE(rsa);
+  const std::map<std::string, std::string> digests = {
+      {OSSL_PKEY_PARAM_RSA_DIGEST, "SHA2-256"}};
+  EXPECT_TRUE(CopyIntoType(rsa.get(), "RSA-PSS", kRequireAwslc, digests, 222));
+
+  ERR_clear_error();
+  EXPECT_FALSE(CopyIntoType(rsa.get(), "RSA-PSS", kRequireAwslc, digests, 223));
+  const std::vector<ErrorRecord> ours = ProviderErrors(DrainErrors());
+  ASSERT_EQ(1u, ours.size());
+  EXPECT_EQ((unsigned long)AWSLC_PROV_ERROR_REASON(kAwslcLibEvp,
+                                                   kAwslcEvpInvalidPssSaltLen),
+            ours[0].reason());
+  EXPECT_NE(std::string::npos, ours[0].data.find("INVALID_PSS_SALT_LEN"))
+      << ours[0].data;
 }
 
 // Default refuses PSS restrictions on a plain RSA key rather than dropping
