@@ -2,11 +2,18 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 #include <openssl/bn.h>
+#include <openssl/bytestring.h>
 #include <openssl/err.h>
+#include <openssl/evp.h>
+#include <openssl/mem.h>
+#include <openssl/nid.h>
+#include <openssl/obj.h>
 #include <openssl/rsa.h>
 
 #include <limits.h>
 
+#include "backend/operations/rsa.h"
+#include "backend/utils.h"
 #include "boundary.h"
 #include "boundary/operations/rsa.h"
 #include "boundary/utils.h"
@@ -63,8 +70,125 @@ static RSA *awslc_prov_rsa_from_bns(
   return NULL;
 }
 
+// |rsa| restricted by |pss|, as an EVP_PKEY_RSA_PSS key. AWS-LC attaches
+// restrictions only while parsing an RSASSA-PSS key, so |rsa| makes a round
+// trip through DER. Consumes |rsa|. The result is limited to what that parser
+// accepts: e of at most 33 bits, and a private key must carry all eight
+// components.
+static EVP_PKEY *awslc_prov_rsa_parse_restricted(
+    RSA *rsa, const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
+  const EVP_MD *md = awslc_prov_digest_md(pss->digest);
+  const EVP_MD *mgf1_md = awslc_prov_digest_md(pss->mgf1_digest);
+  const int is_private = RSA_get0_d(rsa) != NULL;
+  CBB cbb, info, algorithm, key;
+  uint8_t *der = NULL;
+  size_t der_len = 0;
+  EVP_PKEY *pkey = NULL;
+
+  if (md == NULL || mgf1_md == NULL || !CBB_init(&cbb, 0)) {
+    RSA_free(rsa);
+    return NULL;
+  }
+  // A private key is a PKCS#8 PrivateKeyInfo (RFC 5208 section 5), a public
+  // key a SubjectPublicKeyInfo (RFC 5280 section 4.1), each with the
+  // RSASSA-PSS AlgorithmIdentifier (RFC 4055 section 3.1):
+  //
+  //   PrivateKeyInfo ::= SEQUENCE {
+  //     version              INTEGER (0),
+  //     privateKeyAlgorithm  AlgorithmIdentifier,
+  //     privateKey           OCTET STRING }  -- RSAPrivateKey
+  //
+  //   SubjectPublicKeyInfo ::= SEQUENCE {
+  //     algorithm            AlgorithmIdentifier,
+  //     subjectPublicKey     BIT STRING }    -- RSAPublicKey
+  //
+  //   AlgorithmIdentifier ::= SEQUENCE {
+  //     algorithm            OBJECT IDENTIFIER,  -- id-RSASSA-PSS
+  //     parameters           RSASSA-PSS-params }
+  int ok = CBB_add_asn1(&cbb, &info, CBS_ASN1_SEQUENCE) &&
+           (!is_private || CBB_add_asn1_uint64(&info, 0)) &&
+           CBB_add_asn1(&info, &algorithm, CBS_ASN1_SEQUENCE) &&
+           OBJ_nid2cbb(&algorithm, NID_rsassaPss) &&
+           awslc_prov_rsa_marshal_pss_params(&algorithm, md, mgf1_md,
+                                             pss->saltlen);
+  if (ok && is_private) {
+    ok = CBB_add_asn1(&info, &key, CBS_ASN1_OCTETSTRING) &&
+         RSA_marshal_private_key(&key, rsa);
+  } else if (ok) {
+    // The leading 0 is the BIT STRING's count of unused bits.
+    ok = CBB_add_asn1(&info, &key, CBS_ASN1_BITSTRING) &&
+         CBB_add_u8(&key, 0) && RSA_marshal_public_key(&key, rsa);
+  }
+  ok = ok && CBB_finish(&cbb, &der, &der_len);
+  if (!ok) {
+    CBB_cleanup(&cbb);
+  }
+  RSA_free(rsa);
+
+  if (ok) {
+    CBS cbs;
+
+    CBS_init(&cbs, der, der_len);
+    pkey = is_private ? EVP_parse_private_key(&cbs)
+                      : EVP_parse_public_key(&cbs);
+    if (pkey != NULL && CBS_len(&cbs) != 0) {
+      EVP_PKEY_free(pkey);
+      pkey = NULL;
+    }
+  }
+  OPENSSL_cleanse(der, der_len);
+  OPENSSL_free(der);
+  return pkey;
+}
+
+// |rsa| restricted by |pss|, refused if the minimum salt length cannot fit
+// the modulus and digest. AWS-LC makes that check only when a PSS signature
+// operation starts, so verify initialization runs it here. Consumes |rsa|.
+static RSA *awslc_prov_rsa_restrict(RSA *rsa,
+                                    const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
+  EVP_PKEY *pkey = awslc_prov_rsa_parse_restricted(rsa, pss);
+  EVP_PKEY_CTX *ctx = pkey == NULL ? NULL : EVP_PKEY_CTX_new(pkey, NULL);
+  RSA *restricted = NULL;
+
+  if (ctx != NULL && EVP_PKEY_verify_init(ctx)) {
+    restricted = EVP_PKEY_get1_RSA(pkey);
+  }
+  EVP_PKEY_CTX_free(ctx);
+  EVP_PKEY_free(pkey);
+  return restricted;
+}
+
+int awslc_prov_rsa_pss_params_supported(const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
+  // AWS-LC's RSASSA-PSS-params parser is internal and reachable only by parsing
+  // a key, hence the placeholder. The parser runs before, and independently of,
+  // the key, and never compares the salt length to the modulus, so the
+  // placeholder need only pass RSA_check_key to leave the answer unchanged.
+  // The answer covers |pss| alone: awslc_prov_rsa_restrict can still refuse
+  // the real key for a large e, a private key without p and q, or a salt
+  // length too long for its modulus.
+  BIGNUM *n = BN_new();
+  BIGNUM *e = BN_new();
+  RSA *rsa = NULL;
+  EVP_PKEY *pkey = NULL;
+  int ok = 0;
+
+  if (n != NULL && e != NULL && BN_set_u64(n, UINT64_MAX) &&
+      BN_set_word(e, RSA_3)) {
+    rsa = RSA_new_public_key(n, e);
+  }
+  BN_free(n);
+  BN_free(e);
+  if (rsa != NULL) {
+    pkey = awslc_prov_rsa_parse_restricted(rsa, pss);
+    ok = pkey != NULL;
+  }
+  EVP_PKEY_free(pkey);
+  return ok;
+}
+
 void *awslc_prov_rsa_new(
-    const AWSLC_PROV_BN_BYTES components[AWSLC_PROV_RSA_COMPONENT_COUNT]) {
+    const AWSLC_PROV_BN_BYTES components[AWSLC_PROV_RSA_COMPONENT_COUNT],
+    const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
   BIGNUM *owned[AWSLC_PROV_RSA_COMPONENT_COUNT] = {NULL};
   const BIGNUM *view[AWSLC_PROV_RSA_COMPONENT_COUNT] = {NULL};
   RSA *rsa = NULL;
@@ -83,18 +207,27 @@ void *awslc_prov_rsa_new(
   for (int i = 0; i < AWSLC_PROV_RSA_COMPONENT_COUNT; i++) {
     BN_clear_free(owned[i]);
   }
+  if (rsa != NULL && pss != NULL) {
+    rsa = awslc_prov_rsa_restrict(rsa, pss);
+  }
   return rsa;
 }
 
-void *awslc_prov_rsa_new_public(const void *rsa) {
+void *awslc_prov_rsa_new_public(const void *rsa,
+                                const AWSLC_PROV_RSA_PSS_PARAMS *pss) {
   const BIGNUM *view[AWSLC_PROV_RSA_COMPONENT_COUNT] = {NULL};
+  RSA *copy = NULL;
 
   if (rsa == NULL) {
     return NULL;
   }
   view[AWSLC_PROV_RSA_N] = RSA_get0_n((const RSA *)rsa);
   view[AWSLC_PROV_RSA_E] = RSA_get0_e((const RSA *)rsa);
-  return awslc_prov_rsa_from_bns(view);
+  copy = awslc_prov_rsa_from_bns(view);
+  if (copy != NULL && pss != NULL) {
+    copy = awslc_prov_rsa_restrict(copy, pss);
+  }
+  return copy;
 }
 
 void awslc_prov_rsa_free(void *rsa) { RSA_free((RSA *)rsa); }
@@ -168,7 +301,7 @@ int awslc_prov_rsa_check_keypair(void *rsa) {
 }
 
 int awslc_prov_rsa_check_public(const void *rsa) {
-  RSA *pub = awslc_prov_rsa_new_public(rsa);
+  RSA *pub = awslc_prov_rsa_new_public(rsa, NULL);
   const int ok = pub != NULL && RSA_check_fips(pub);
 
   RSA_free(pub);
@@ -201,8 +334,9 @@ static int awslc_prov_gen_progress(int event, int n, BN_GENCB *cb) {
   return progress->progress(event, n, progress->arg);
 }
 
-void *awslc_prov_rsa_generate(unsigned bits, AWSLC_PROV_GEN_PROGRESS progress,
-                              void *arg) {
+void *awslc_prov_rsa_generate(unsigned bits,
+                              const AWSLC_PROV_RSA_PSS_PARAMS *pss,
+                              AWSLC_PROV_GEN_PROGRESS progress, void *arg) {
   AWSLC_PROV_GEN_PROGRESS_ARG progress_arg = {progress, arg};
   BN_GENCB gencb;
   RSA *rsa = NULL;
@@ -219,6 +353,9 @@ void *awslc_prov_rsa_generate(unsigned bits, AWSLC_PROV_GEN_PROGRESS progress,
                              progress == NULL ? NULL : &gencb)) {
     RSA_free(rsa);
     return NULL;
+  }
+  if (pss != NULL) {
+    rsa = awslc_prov_rsa_restrict(rsa, pss);
   }
   return rsa;
 }
