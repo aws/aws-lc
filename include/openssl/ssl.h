@@ -380,6 +380,11 @@ OPENSSL_EXPORT int SSL_write_ex(SSL *s, const void *buf, size_t num,
 // |SSL_write| will cause the message to be sent. |SSL_write| may be called with
 // a zero length to flush a KeyUpdate message when no application data is
 // pending.
+//
+// In DTLS 1.3, the message is queued behind any handshake messages that the
+// peer has not yet acknowledged and is sent once they are. The sending keys
+// change when the peer acknowledges the KeyUpdate, not when it is queued. See
+// |SSL_is_dtls_handshake_idle|.
 OPENSSL_EXPORT int SSL_key_update(SSL *ssl, int request_type);
 
 // SSL_get_key_update_type returns the state of the pending key operation in
