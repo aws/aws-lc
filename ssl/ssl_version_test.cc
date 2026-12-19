@@ -1688,6 +1688,39 @@ TEST_P(SSLVersionTest, SmallBuffer) {
 }
 
 
+// Test that TLS 1.3 and DTLS 1.3 negotiate the hybrid post-quantum groups, in
+// the first flight and after a HelloRetryRequest.
+TEST_P(SSLVersionTest, NegotiatedHybridGroup) {
+  if (!is_tls13()) {
+    return;
+  }
+
+  struct {
+    const char *client_groups, *server_groups;
+    uint16_t expected;
+    bool expect_hrr;
+  } kTests[] = {
+      {"X25519MLKEM768", "X25519MLKEM768", SSL_GROUP_X25519_MLKEM768, false},
+      {"SecP256r1MLKEM768", "SecP256r1MLKEM768", SSL_GROUP_SECP256R1_MLKEM768,
+       false},
+      // The client sends a key share for its first choice only, so a server
+      // preferring the other group forces a HelloRetryRequest.
+      {"X25519MLKEM768:SecP256r1MLKEM768", "SecP256r1MLKEM768",
+       SSL_GROUP_SECP256R1_MLKEM768, true},
+  };
+  for (const auto &t : kTests) {
+    SCOPED_TRACE(t.client_groups);
+    SCOPED_TRACE(t.server_groups);
+    ASSERT_NO_FATAL_FAILURE(ResetContexts());
+    ASSERT_TRUE(SSL_CTX_set1_groups_list(client_ctx_.get(), t.client_groups));
+    ASSERT_TRUE(SSL_CTX_set1_groups_list(server_ctx_.get(), t.server_groups));
+    ASSERT_TRUE(Connect());
+    EXPECT_EQ(SSL_get_group_id(client_.get()), t.expected);
+    EXPECT_EQ(SSL_get_group_id(server_.get()), t.expected);
+    EXPECT_EQ(!!SSL_used_hello_retry_request(client_.get()), t.expect_hrr);
+  }
+}
+
 TEST_P(SSLVersionTest, GetTrafficSecrets) {
   ASSERT_TRUE(Connect());
 
