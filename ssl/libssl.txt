@@ -363,6 +363,14 @@ SSL_get_current_expansion AWS_LC_1.0 PUBLIC
 SSL_get_curve_id AWS_LC_1.0 PUBLIC
 SSL_get_curve_name AWS_LC_1.0 PUBLIC
 SSL_get_default_timeout AWS_LC_1.0 PUBLIC
+SSL_get_dtls_handshake_read_seq AWS_LC_1.0 PUBLIC
+SSL_get_dtls_handshake_write_seq AWS_LC_1.0 PUBLIC
+SSL_get_dtls_read_epoch AWS_LC_1.0 PUBLIC
+SSL_get_dtls_read_sequence AWS_LC_1.0 PUBLIC
+SSL_get_dtls_read_traffic_secret AWS_LC_1.0 PUBLIC
+SSL_get_dtls_write_epoch AWS_LC_1.0 PUBLIC
+SSL_get_dtls_write_sequence AWS_LC_1.0 PUBLIC
+SSL_get_dtls_write_traffic_secret AWS_LC_1.0 PUBLIC
 SSL_get_early_data_reason AWS_LC_1.0 PUBLIC
 SSL_get_error AWS_LC_1.0 PUBLIC
 SSL_get_ex_data AWS_LC_1.0 PUBLIC
@@ -440,6 +448,7 @@ SSL_in_early_data AWS_LC_1.0 PUBLIC
 SSL_in_false_start AWS_LC_1.0 PUBLIC
 SSL_in_init AWS_LC_1.0 PUBLIC
 SSL_is_dtls AWS_LC_1.0 PUBLIC
+SSL_is_dtls_handshake_idle AWS_LC_1.0 PUBLIC
 SSL_is_init_finished AWS_LC_1.0 PUBLIC
 SSL_is_quic AWS_LC_1.0 PUBLIC
 SSL_is_server AWS_LC_1.0 PUBLIC
