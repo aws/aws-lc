@@ -12,9 +12,11 @@ set(CRYPTO_LIB_NAME "crypto")
 set(SSL_LIB_NAME "ssl")
 set(OPENSSL_VERSION_NUMBER "0x1010107f")
 
-# Note this is set to 1.1.1 for compatibility purposes
-# with projects that use the pkg-config information to determine
-# the OpenSSL version.
+# Version reported by the pkg-config modules installed under OpenSSL's names
+# (openssl.pc, libcrypto.pc, libssl.pc). Note this is set to 1.1.1 for
+# compatibility purposes with projects that use the pkg-config information to
+# determine the OpenSSL version. The AWS-LC-specific modules (aws-lc.pc and the
+# suffixed libcrypto/libssl modules) report SOFTWARE_VERSION instead.
 set(REPORTED_PKGCONFIG_VERSION "1.1.1")
 
 # Defer enabling C and CXX languages.
@@ -1783,6 +1785,14 @@ function(install_pkgconfig_file)
   endif()
   if(DEFINED arg_SSL_NAME)
     set(SSL_LIB_NAME "${arg_SSL_NAME}")
+  endif()
+
+  # Modules named like OpenSSL's report the OpenSSL version they are compatible
+  # with; AWS-LC's own modules report the AWS-LC version.
+  if(arg_DEST STREQUAL "openssl.pc" OR arg_DEST STREQUAL "libcrypto.pc" OR arg_DEST STREQUAL "libssl.pc")
+    set(PKGCONFIG_VERSION "${REPORTED_PKGCONFIG_VERSION}")
+  else()
+    set(PKGCONFIG_VERSION "${SOFTWARE_VERSION}")
   endif()
 
   # Requires line for product.pc.in; omit libssl when it is not built.
