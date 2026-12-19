@@ -370,6 +370,14 @@ AWS_LC_1.0 {
     SSL_get_curve_id;
     SSL_get_curve_name;
     SSL_get_default_timeout;
+    SSL_get_dtls_handshake_read_seq;
+    SSL_get_dtls_handshake_write_seq;
+    SSL_get_dtls_read_epoch;
+    SSL_get_dtls_read_sequence;
+    SSL_get_dtls_read_traffic_secret;
+    SSL_get_dtls_write_epoch;
+    SSL_get_dtls_write_sequence;
+    SSL_get_dtls_write_traffic_secret;
     SSL_get_early_data_reason;
     SSL_get_error;
     SSL_get_ex_data;
@@ -447,6 +455,7 @@ AWS_LC_1.0 {
     SSL_in_false_start;
     SSL_in_init;
     SSL_is_dtls;
+    SSL_is_dtls_handshake_idle;
     SSL_is_init_finished;
     SSL_is_quic;
     SSL_is_server;
