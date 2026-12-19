@@ -680,11 +680,15 @@ static bool tls13_receive_key_update(SSL *ssl, const SSLMessage &msg) {
 }
 
 bool tls13_post_handshake(SSL *ssl, const SSLMessage &msg) {
-  if (SSL_is_dtls(ssl)) {
-    // TODO(crbug.com/42290594): Process post-handshake messages in DTLS 1.3.
-    return true;
+  if (msg.type == SSL3_MT_NEW_SESSION_TICKET && !ssl->server) {
+    return tls13_process_new_session_ticket(ssl, msg);
   }
+
   if (msg.type == SSL3_MT_KEY_UPDATE) {
+    if (SSL_is_dtls(ssl)) {
+      // TODO(crbug.com/42290594): Process post-handshake messages in DTLS 1.3.
+      return true;
+    }
     if (ssl->quic_method != nullptr) {
       OPENSSL_PUT_ERROR(SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
       ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_UNEXPECTED_MESSAGE);
@@ -692,10 +696,6 @@ bool tls13_post_handshake(SSL *ssl, const SSLMessage &msg) {
     }
 
     return tls13_receive_key_update(ssl, msg);
-  }
-
-  if (msg.type == SSL3_MT_NEW_SESSION_TICKET && !ssl->server) {
-    return tls13_process_new_session_ticket(ssl, msg);
   }
 
   ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_UNEXPECTED_MESSAGE);
