@@ -151,11 +151,21 @@ static bool parse_dtls13_record(SSL *ssl, CBS *in, ParsedDTLSRecord *out) {
       use_dtls13_record_header(ssl, epoch)) {
     out->read_epoch = &ssl->d1->read_epoch;
 
-    // TODO(crbug.com/boringssl/715): Decrypt the sequence number before
-    // decoding it.
+    // Decrypt and reconstruct the sequence number:
+    uint8_t mask[AES_BLOCK_SIZE];
+    if (!out->read_epoch->aead->GenerateRecordNumberMask(mask, out->body)) {
+      // GenerateRecordNumberMask most likely failed because the record body was
+      // not long enough.
+      return false;
+    }
+    // Apply the mask to the sequence number in-place. The header (with the
+    // decrypted sequence number bytes) is used as the additional data for the
+    // AEAD function.
+    auto writable_seq = cbs_to_writable_bytes(seq_bytes);
     uint64_t seq = 0;
-    for (uint8_t b : MakeConstSpan(CBS_data(&seq_bytes), CBS_len(&seq_bytes))) {
-      seq = (seq << 8) | b;
+    for (size_t i = 0; i < writable_seq.size(); i++) {
+      writable_seq[i] ^= mask[i];
+      seq = (seq << 8) | writable_seq[i];
     }
     out->sequence = reconstruct_seqnum(
         seq, (uint64_t{1} << (seq_len * 8)) - 1,
@@ -448,8 +458,24 @@ bool dtls_seal_record(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out,
     return false;
   }
 
-  // TODO(crbug.com/boringssl/715): Perform record number encryption (RFC 9147
-  // section 4.2.3).
+  // Perform record number encryption (RFC 9147 section 4.2.3).
+  if (dtls13_header) {
+    // Record number encryption uses bytes from the ciphertext as a sample to
+    // generate the mask used for encryption. For simplicity, pass in the whole
+    // ciphertext as the sample - GenerateRecordNumberMask will read only what
+    // it needs (and error if |sample| is too short).
+    Span<const uint8_t> sample =
+        MakeConstSpan(out + record_header_len, ciphertext_len);
+    // AES cipher suites require the mask be exactly AES_BLOCK_SIZE; ChaCha20
+    // cipher suites have no requirements on the mask size. We only need the
+    // first two bytes from the mask.
+    uint8_t mask[AES_BLOCK_SIZE];
+    if (!write_epoch->aead->GenerateRecordNumberMask(mask, sample)) {
+      return false;
+    }
+    out[1] ^= mask[0];
+    out[2] ^= mask[1];
+  }
 
   write_epoch->next_seq++;
   *out_len = record_header_len + ciphertext_len;

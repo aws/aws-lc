@@ -172,6 +172,8 @@ bool tls13_set_traffic_key(SSL *ssl, enum ssl_encryption_level_t level,
                            const SSL_SESSION *session,
                            Span<const uint8_t> traffic_secret) {
   uint16_t version = ssl_session_protocol_version(session);
+  const EVP_MD *digest = ssl_session_get_digest(session);
+  bool is_dtls = SSL_is_dtls(ssl);
   UniquePtr<SSLAEADContext> traffic_aead;
   if (ssl->quic_method != nullptr) {
     // Install a placeholder SSLAEADContext so that SSL accessors work. The
@@ -186,14 +188,12 @@ bool tls13_set_traffic_key(SSL *ssl, enum ssl_encryption_level_t level,
       return false;
     }
 
-    const EVP_MD *digest = ssl_session_get_digest(session);
-
     // Derive the key.
     size_t key_len = EVP_AEAD_key_length(aead);
     uint8_t key_buf[EVP_AEAD_MAX_KEY_LENGTH];
     auto key = MakeSpan(key_buf, key_len);
     if (!hkdf_expand_label(key, digest, traffic_secret, label_to_span("key"),
-                           {}, SSL_is_dtls(ssl))) {
+                           {}, is_dtls)) {
       return false;
     }
 
@@ -202,7 +202,7 @@ bool tls13_set_traffic_key(SSL *ssl, enum ssl_encryption_level_t level,
     uint8_t iv_buf[EVP_AEAD_MAX_NONCE_LENGTH];
     auto iv = MakeSpan(iv_buf, iv_len);
     if (!hkdf_expand_label(iv, digest, traffic_secret, label_to_span("iv"), {},
-                           SSL_is_dtls(ssl))) {
+                           is_dtls)) {
       return false;
     }
 
@@ -213,6 +213,21 @@ bool tls13_set_traffic_key(SSL *ssl, enum ssl_encryption_level_t level,
 
   if (!traffic_aead) {
     return false;
+  }
+
+  if (is_dtls) {
+    RecordNumberEncrypter *rn_encrypter =
+        traffic_aead->GetRecordNumberEncrypter();
+    if (!rn_encrypter) {
+      return false;
+    }
+    Array<uint8_t> rne_key;
+    if (!rne_key.Init(rn_encrypter->KeySize()) ||
+        !hkdf_expand_label(MakeSpan(rne_key), digest, traffic_secret,
+                           label_to_span("sn"), {}, is_dtls) ||
+        !rn_encrypter->SetKey(MakeSpan(rne_key))) {
+      return false;
+    }
   }
 
   if (traffic_secret.size() > ssl->s3->read_traffic_secret.capacity() ||
