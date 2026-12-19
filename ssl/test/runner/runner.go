@@ -2822,6 +2822,130 @@ func addKeyUpdateTests() {
 		// Avoid NewSessionTicket messages getting in the way of ReadKeyUpdate.
 		flags: []string{"-no-ticket"},
 	})
+
+	// The following tests are AWS-LC-only. They exercise the shim's KeyUpdate
+	// sender against ACKs that are empty, duplicated, for the wrong record, or
+	// late, and the shim's receiver against its own KeyUpdate being unACKed.
+	//
+	// AWS-LC's default ClientHello is larger than 512 bytes because of its
+	// post-quantum key share, so these tests offer only X25519, as
+	// KeyUpdate-WaitForACK-DTLS does.
+	x25519Only := []string{"-curves", strconv.Itoa(int(CurveX25519))}
+
+	// An ACK that acknowledges no record must not change the shim's keys.
+	testCases = append(testCases, testCase{
+		protocol: dtls,
+		name:     "KeyUpdate-EmptyACK-DTLS",
+		config: Config{
+			MaxVersion: VersionTLS13,
+			Bugs: ProtocolBugs{
+				MaxPacketLength: 512,
+				ACKFlightDTLS: func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+					if received[0].Type != typeKeyUpdate {
+						c.WriteACK(c.OutEpoch(), records)
+						return
+					}
+					// ACK nothing, then check that the shim still writes at the
+					// old epoch.
+					c.WriteACK(c.OutEpoch(), nil)
+					msg := []byte("test")
+					for i := 0; i < 3; i++ {
+						c.WriteAppData(c.OutEpoch(), msg)
+						c.ReadAppData(c.InEpoch()-1, expectedReply(msg))
+					}
+					c.WriteACK(c.OutEpoch(), records)
+				},
+			},
+		},
+		shimSendsKeyUpdateBeforeRead: true,
+		messageCount:                 3,
+		flags:                        x25519Only,
+	})
+
+	// A duplicate ACK, and an ACK for a record number the shim never sent, must
+	// not rotate the keys a second time. A second rotation would leave the shim
+	// at an epoch the runner does not have, and the next read would fail.
+	testCases = append(testCases, testCase{
+		protocol: dtls,
+		name:     "KeyUpdate-DuplicateACK-DTLS",
+		config: Config{
+			MaxVersion: VersionTLS13,
+			Bugs: ProtocolBugs{
+				MaxPacketLength: 512,
+				ACKFlightDTLS: func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+					if received[0].Type != typeKeyUpdate {
+						c.WriteACK(c.OutEpoch(), records)
+						return
+					}
+					c.WriteACK(c.OutEpoch(), records)
+					c.WriteACK(c.OutEpoch(), records)
+					bogus := []DTLSRecordNumberInfo{{DTLSRecordNumber: DTLSRecordNumber{Epoch: records[0].Epoch, Sequence: records[0].Sequence + 1000}}}
+					c.WriteACK(c.OutEpoch(), bogus)
+				},
+			},
+		},
+		shimSendsKeyUpdateBeforeRead: true,
+		messageCount:                 5,
+		flags:                        x25519Only,
+	})
+
+	// If the ACK is lost, the shim retransmits KeyUpdate at the old epoch. The
+	// shim keeps working at the old epoch in the meantime. A late ACK for the
+	// first transmission then completes the KeyUpdate.
+	testCases = append(testCases, testCase{
+		protocol: dtls,
+		name:     "KeyUpdate-LostACK-LateACK-DTLS",
+		config: Config{
+			MaxVersion: VersionTLS13,
+			// Disable tickets so the shim has no ACK of its own pending when the
+			// clock moves.
+			SessionTicketsDisabled: true,
+			Bugs: ProtocolBugs{
+				MaxPacketLength: 512,
+				ACKFlightDTLS: func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+					if received[0].Type != typeKeyUpdate {
+						c.WriteACK(c.OutEpoch(), records)
+						return
+					}
+					c.AdvanceClock(timeouts[0])
+					c.ReadRetransmit()
+					msg := []byte("test")
+					c.WriteAppData(c.OutEpoch(), msg)
+					c.ReadAppData(c.InEpoch()-1, expectedReply(msg))
+					c.AdvanceClock(timeouts[1])
+					c.ReadRetransmit()
+					// ACK the first transmission only.
+					c.WriteACK(c.OutEpoch(), records)
+					c.ExpectNoNextTimeout()
+				},
+			},
+		},
+		shimSendsKeyUpdateBeforeRead: true,
+		messageCount:                 3,
+		// The shim only handles simulated timeouts when it retries async.
+		flags: append([]string{"-async", "-expect-no-session"}, x25519Only...),
+	})
+
+	// The peer sends its own KeyUpdate while the shim's KeyUpdate is unACKed.
+	// The runner does not ACK until it has sent its KeyUpdate, in the next
+	// message round, so the shim must handle both in flight.
+	//
+	// There is no update_requested variant. The shim's response to
+	// update_requested is suppressed while its own KeyUpdate is unACKed (RFC
+	// 9147, section 8 forbids sending a new KeyUpdate before then), and the
+	// runner's exchange loop always waits for the reply.
+	testCases = append(testCases, testCase{
+		protocol: dtls,
+		name:     "KeyUpdate-Simultaneous-DTLS",
+		config: Config{
+			MaxVersion: VersionTLS13,
+		},
+		shimSendsKeyUpdateBeforeRead: true,
+		sendKeyUpdates:               1,
+		keyUpdateRequest:             keyUpdateNotRequested,
+		messageCount:                 5,
+		flags:                        x25519Only,
+	})
 }
 
 func worker(dispatcher *shimDispatcher, statusChan chan statusMsg, c chan *testCase, shimPath string, wg *sync.WaitGroup) {
