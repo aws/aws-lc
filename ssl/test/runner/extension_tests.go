@@ -927,7 +927,7 @@ func addExtensionTests() {
 					})
 
 					// Test that ALPS is carried over on 0-RTT.
-					// TODO(crbug.com/42290594): Support 0-RTT in DTLS 1.3.
+					// TODO(crbug.com/381113363): Support 0-RTT in DTLS 1.3.
 					if protocol != dtls {
 						for _, empty := range []bool{false, true} {
 							maybeEmpty := ""
