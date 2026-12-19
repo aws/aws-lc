@@ -190,7 +190,7 @@ func addStateMachineCoverageTests(config stateMachineTestConfig) {
 	// These tests are disabled for QUIC as well because they test features
 	// that do not apply to QUIC's use of TLS 1.3.
 	//
-	// TODO(crbug.com/boringssl/715): Enable these tests for DTLS once we
+	// TODO(crbug.com/42290594): Enable these tests for DTLS once we
 	// support early data in DTLS 1.3.
 	if config.protocol != dtls && config.protocol != quic {
 		tests = append(tests, testCase{
