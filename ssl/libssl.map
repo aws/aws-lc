@@ -635,6 +635,7 @@ AWS_LC_1.0 {
       bssl::SSL_serialize_handoff*;
       bssl::SSL_set_aes_hw_override_for_testing*;
       bssl::SSL_set_handoff_mode*;
+      bssl::reconstruct_seqnum*;
       bssl::ssl_cert_check_key_usage*;
       bssl::ssl_client_hello_init*;
       bssl::ssl_crypto_policy_default_path*;
