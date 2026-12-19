@@ -34,6 +34,7 @@
 #include "../fipsmodule/pqdsa/internal.h"
 
 #if defined(OPENSSL_THREADS)
+#include <atomic>
 #include <thread>
 #endif
 
@@ -1852,6 +1853,66 @@ TEST(X509Test, StoreThreads) {
   }
   for (auto &thread : threads) {
     thread.join();
+  }
+}
+
+// Computing a certificate's extension cache on several threads at once should
+// give every thread the same values.
+TEST(X509Test, CacheExtensionsThreads) {
+  struct Expected {
+    uint32_t flags, key_usage, ext_key_usage;
+    long pathlen;
+    std::vector<uint8_t> skid, akid;
+  };
+  auto bytes = [](const ASN1_OCTET_STRING *s) {
+    return s == nullptr ? std::vector<uint8_t>()
+                        : std::vector<uint8_t>(ASN1_STRING_get0_data(s),
+                                               ASN1_STRING_get0_data(s) +
+                                                   ASN1_STRING_length(s));
+  };
+  auto get = [&](X509 *x) {
+    return Expected{X509_get_extension_flags(x), X509_get_key_usage(x),
+                    X509_get_extended_key_usage(x), X509_get_pathlen(x),
+                    bytes(X509_get0_subject_key_id(x)),
+                    bytes(X509_get0_authority_key_id(x))};
+  };
+  auto same = [](const Expected &a, const Expected &b) {
+    return a.flags == b.flags && a.key_usage == b.key_usage &&
+           a.ext_key_usage == b.ext_key_usage && a.pathlen == b.pathlen &&
+           a.skid == b.skid && a.akid == b.akid;
+  };
+
+  for (const char *pem : {kLeafPEM, kIntermediatePEM}) {
+    bssl::UniquePtr<X509> reference(CertFromPEM(pem));
+    ASSERT_TRUE(reference);
+    const Expected expected = get(reference.get());
+    const int expected_purpose =
+        X509_check_purpose(reference.get(), X509_PURPOSE_SSL_SERVER, 0);
+
+    for (int iteration = 0; iteration < 300; iteration++) {
+      bssl::UniquePtr<X509> cert(CertFromPEM(pem));
+      ASSERT_TRUE(cert);
+      std::atomic<bool> start{false};
+      std::atomic<int> mismatches{0};
+      std::vector<std::thread> threads;
+      for (int i = 0; i < 16; i++) {
+        threads.emplace_back([&] {
+          while (!start.load()) {
+            std::this_thread::yield();
+          }
+          if (!same(get(cert.get()), expected) ||
+              X509_check_purpose(cert.get(), X509_PURPOSE_SSL_SERVER, 0) !=
+                  expected_purpose) {
+            mismatches++;
+          }
+        });
+      }
+      start = true;
+      for (auto &thread : threads) {
+        thread.join();
+      }
+      EXPECT_EQ(0, mismatches.load());
+    }
   }
 }
 #endif  // OPENSSL_THREADS
