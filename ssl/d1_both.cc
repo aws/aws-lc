@@ -246,6 +246,92 @@ static DTLSIncomingMessage *dtls1_get_incoming_message(
   return ssl->d1->incoming_messages[idx].get();
 }
 
+bool dtls1_process_handshake_fragments(SSL *ssl, uint8_t *out_alert,
+                                       Span<uint8_t> record) {
+  CBS cbs;
+  CBS_init(&cbs, record.data(), record.size());
+  while (CBS_len(&cbs) > 0) {
+    // Read a handshake fragment.
+    struct hm_header_st msg_hdr;
+    CBS body;
+    if (!dtls1_parse_fragment(&cbs, &msg_hdr, &body)) {
+      OPENSSL_PUT_ERROR(SSL, SSL_R_BAD_HANDSHAKE_RECORD);
+      *out_alert = SSL_AD_DECODE_ERROR;
+      return false;
+    }
+
+    const size_t frag_off = msg_hdr.frag_off;
+    const size_t frag_len = msg_hdr.frag_len;
+    const size_t msg_len = msg_hdr.msg_len;
+    if (frag_off > msg_len || frag_off + frag_len < frag_off ||
+        frag_off + frag_len > msg_len ||
+        msg_len > ssl_max_handshake_message_len(ssl)) {
+      OPENSSL_PUT_ERROR(SSL, SSL_R_EXCESSIVE_MESSAGE_SIZE);
+      *out_alert = SSL_AD_ILLEGAL_PARAMETER;
+      return false;
+    }
+
+    // The encrypted epoch in DTLS has only one handshake message.
+    //
+    // TODO(crbug.com/42290594): This check doesn't make any sense in DTLS 1.3,
+    // but is currently a no-op because epoch 1 is 0-RTT. Revisit this and
+    // figure out if we need to change anything. See
+    // https://boringssl-review.googlesource.com/c/boringssl/+/8988 for when
+    // this check was added.
+    if (ssl->d1->read_epoch.epoch == 1 &&
+        msg_hdr.seq != ssl->d1->handshake_read_seq) {
+      OPENSSL_PUT_ERROR(SSL, SSL_R_UNEXPECTED_RECORD);
+      *out_alert = SSL_AD_UNEXPECTED_MESSAGE;
+      return false;
+    }
+
+    if (msg_hdr.seq < ssl->d1->handshake_read_seq) {
+      // Ignore fragments from the past. This is a retransmit of data we already
+      // received.
+      //
+      // TODO(crbug.com/42290594): Use this to drive retransmits.
+      continue;
+    }
+
+    if (ssl->d1->next_read_epoch != nullptr) {
+      // Any any time, we only expect new messages in one epoch. If
+      // |next_read_epoch| is set, we've started a new epoch but haven't
+      // received records in it yet. (Once a record is received in the new
+      // epoch, |next_read_epoch| becomes the current read epoch.) This new
+      // fragment is in the old epoch, but we expect handshake messages to be in
+      // the next epoch, so this is an error.
+      OPENSSL_PUT_ERROR(SSL, SSL_R_EXCESS_HANDSHAKE_DATA);
+      *out_alert = SSL_AD_UNEXPECTED_MESSAGE;
+      return false;
+    }
+
+    if (msg_hdr.seq - ssl->d1->handshake_read_seq >= SSL_MAX_HANDSHAKE_FLIGHT) {
+      // Ignore fragments too far in the future.
+      continue;
+    }
+
+    DTLSIncomingMessage *frag =
+        dtls1_get_incoming_message(ssl, out_alert, &msg_hdr);
+    if (frag == NULL) {
+      return false;
+    }
+    assert(frag->msg_len() == msg_len);
+
+    if (frag->reassembly.IsComplete()) {
+      // The message is already assembled.
+      continue;
+    }
+    assert(msg_len > 0);
+
+    // Copy the body into the fragment.
+    Span<uint8_t> dest = frag->msg().subspan(frag_off, CBS_len(&body));
+    OPENSSL_memcpy(dest.data(), CBS_data(&body), CBS_len(&body));
+    frag->reassembly.MarkRange(frag_off, frag_off + frag_len);
+  }
+
+  return true;
+}
+
 ssl_open_record_t dtls1_open_handshake(SSL *ssl, size_t *out_consumed,
                                        uint8_t *out_alert, Span<uint8_t> in) {
   uint8_t type;
@@ -294,87 +380,9 @@ ssl_open_record_t dtls1_open_handshake(SSL *ssl, size_t *out_consumed,
       return ssl_open_record_error;
   }
 
-  CBS cbs;
-  CBS_init(&cbs, record.data(), record.size());
-  while (CBS_len(&cbs) > 0) {
-    // Read a handshake fragment.
-    struct hm_header_st msg_hdr;
-    CBS body;
-    if (!dtls1_parse_fragment(&cbs, &msg_hdr, &body)) {
-      OPENSSL_PUT_ERROR(SSL, SSL_R_BAD_HANDSHAKE_RECORD);
-      *out_alert = SSL_AD_DECODE_ERROR;
-      return ssl_open_record_error;
-    }
-
-    const size_t frag_off = msg_hdr.frag_off;
-    const size_t frag_len = msg_hdr.frag_len;
-    const size_t msg_len = msg_hdr.msg_len;
-    if (frag_off > msg_len || frag_off + frag_len < frag_off ||
-        frag_off + frag_len > msg_len ||
-        msg_len > ssl_max_handshake_message_len(ssl)) {
-      OPENSSL_PUT_ERROR(SSL, SSL_R_EXCESSIVE_MESSAGE_SIZE);
-      *out_alert = SSL_AD_ILLEGAL_PARAMETER;
-      return ssl_open_record_error;
-    }
-
-    // The encrypted epoch in DTLS has only one handshake message.
-    //
-    // TODO(crbug.com/42290594): This check doesn't make any sense in DTLS 1.3,
-    // but is currently a no-op because epoch 1 is 0-RTT. Revisit this and
-    // figure out if we need to change anything. See
-    // https://boringssl-review.googlesource.com/c/boringssl/+/8988 for when
-    // this check was added.
-    if (ssl->d1->read_epoch.epoch == 1 &&
-        msg_hdr.seq != ssl->d1->handshake_read_seq) {
-      OPENSSL_PUT_ERROR(SSL, SSL_R_UNEXPECTED_RECORD);
-      *out_alert = SSL_AD_UNEXPECTED_MESSAGE;
-      return ssl_open_record_error;
-    }
-
-    if (msg_hdr.seq < ssl->d1->handshake_read_seq) {
-      // Ignore fragments from the past. This is a retransmit of data we already
-      // received.
-      //
-      // TODO(crbug.com/42290594): Use this to drive retransmits.
-      continue;
-    }
-
-    if (ssl->d1->next_read_epoch != nullptr) {
-      // Any any time, we only expect new messages in one epoch. If
-      // |next_read_epoch| is set, we've started a new epoch but haven't
-      // received records in it yet. (Once a record is received in the new
-      // epoch, |next_read_epoch| becomes the current read epoch.) This new
-      // fragment is in the old epoch, but we expect handshake messages to be in
-      // the next epoch, so this is an error.
-      OPENSSL_PUT_ERROR(SSL, SSL_R_EXCESS_HANDSHAKE_DATA);
-      *out_alert = SSL_AD_UNEXPECTED_MESSAGE;
-      return ssl_open_record_error;
-    }
-
-    if (msg_hdr.seq - ssl->d1->handshake_read_seq >= SSL_MAX_HANDSHAKE_FLIGHT) {
-      // Ignore fragments too far in the future.
-      continue;
-    }
-
-    DTLSIncomingMessage *frag =
-        dtls1_get_incoming_message(ssl, out_alert, &msg_hdr);
-    if (frag == NULL) {
-      return ssl_open_record_error;
-    }
-    assert(frag->msg_len() == msg_len);
-
-    if (frag->reassembly.IsComplete()) {
-      // The message is already assembled.
-      continue;
-    }
-    assert(msg_len > 0);
-
-    // Copy the body into the fragment.
-    Span<uint8_t> dest = frag->msg().subspan(frag_off, CBS_len(&body));
-    OPENSSL_memcpy(dest.data(), CBS_data(&body), CBS_len(&body));
-    frag->reassembly.MarkRange(frag_off, frag_off + frag_len);
+  if (!dtls1_process_handshake_fragments(ssl, out_alert, record)) {
+    return ssl_open_record_error;
   }
-
   return ssl_open_record_success;
 }
 
