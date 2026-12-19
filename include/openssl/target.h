@@ -248,6 +248,12 @@
 #define OPENSSL_ASM_INCOMPATIBLE
 #endif
 
+// Disable x86-64 assembly on x32, the x86-64 ABI with 32-bit pointers and
+// longs. The assembly assumes 64-bit pointers, |size_t| and |BN_ULONG|.
+#if defined(OPENSSL_X86_64) && defined(OPENSSL_32_BIT)
+#define OPENSSL_ASM_INCOMPATIBLE
+#endif
+
 #if defined(OPENSSL_ASM_INCOMPATIBLE)
 #undef OPENSSL_ASM_INCOMPATIBLE
 #if !defined(OPENSSL_NO_ASM)

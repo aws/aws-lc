@@ -11,7 +11,10 @@
 #if defined(OPENSSL_RAND_URANDOM) && defined(OPENSSL_LINUX)
 #include <sys/syscall.h>
 
-#if defined(OPENSSL_X86_64)
+#if defined(OPENSSL_X86_64) && defined(OPENSSL_32_BIT)
+// x32 system call numbers have __X32_SYSCALL_BIT set.
+#define EXPECTED_NR_getrandom (0x40000000 + 318)
+#elif defined(OPENSSL_X86_64)
 #define EXPECTED_NR_getrandom 318
 #elif defined(OPENSSL_X86)
 #define EXPECTED_NR_getrandom 355
