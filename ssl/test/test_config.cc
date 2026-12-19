@@ -414,6 +414,7 @@ std::vector<Flag> SortedFlags() {
       BoolFlag("-do-ssl-transfer", &TestConfig::do_ssl_transfer),
       IntFlag("-read-ahead-buffer-size",
           &TestConfig::read_ahead_buffer_size),
+      IntFlag("-private-key-delay-ms", &TestConfig::private_key_delay_ms),
       StringFlag("-ssl-fuzz-seed-path-prefix", &TestConfig::ssl_fuzz_seed_path_prefix),
       StringFlag("-tls13-ciphersuites", &TestConfig::tls13_ciphersuites),
       StringPairVectorFlag("-multiple-certs-slot", &TestConfig::multiple_certs_slot),
