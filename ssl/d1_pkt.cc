@@ -155,7 +155,8 @@ ssl_open_record_t dtls1_open_app_data(SSL *ssl, Span<uint8_t> *out,
     // the next epoch arrives, so retransmitted or reordered handshake fragments
     // may show up here too.
     if (ssl_protocol_version(ssl) >= TLS1_3_VERSION) {
-      if (!dtls1_process_handshake_fragments(ssl, out_alert, record)) {
+      if (!dtls1_process_handshake_fragments(ssl, out_alert, record_number,
+                                             record)) {
         return ssl_open_record_error;
       }
       return ssl_open_record_discard;
