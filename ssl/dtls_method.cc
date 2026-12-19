@@ -36,7 +36,13 @@ static bool dtls1_set_read_state(SSL *ssl, ssl_encryption_level_t level,
   }
 
   DTLSReadEpoch new_epoch;
-  new_epoch.epoch = ssl->d1->read_epoch.epoch + 1;
+  if (ssl_protocol_version(ssl) > TLS1_2_VERSION) {
+    // TODO(crbug.com/boringssl/715): Handle the additional epochs used for key
+    // update.
+    new_epoch.epoch = static_cast<uint16_t>(level);
+  } else {
+    new_epoch.epoch = ssl->d1->read_epoch.epoch + 1;
+  }
   new_epoch.bitmap = DTLSReplayBitmap();
   new_epoch.aead = std::move(aead_ctx);
 
@@ -50,7 +56,11 @@ static bool dtls1_set_write_state(SSL *ssl, ssl_encryption_level_t level,
                                   UniquePtr<SSLAEADContext> aead_ctx,
                                   Span<const uint8_t> traffic_secret) {
   DTLSWriteEpoch new_epoch;
-  new_epoch.epoch = ssl->d1->write_epoch.epoch + 1;
+  if (ssl_protocol_version(ssl) > TLS1_2_VERSION) {
+    new_epoch.epoch = static_cast<uint16_t>(level);
+  } else {
+    new_epoch.epoch = ssl->d1->write_epoch.epoch + 1;
+  }
   new_epoch.aead = std::move(aead_ctx);
 
   auto current = MakeUnique<DTLSWriteEpoch>(std::move(ssl->d1->write_epoch));
