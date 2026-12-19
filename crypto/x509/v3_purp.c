@@ -16,6 +16,37 @@
 #include "../internal.h"
 #include "internal.h"
 
+#if defined(OPENSSL_C11_ATOMIC)
+#include <stdalign.h>
+#include <stdatomic.h>
+
+#include <openssl/type_check.h>
+
+OPENSSL_STATIC_ASSERT(alignof(uint32_t) == alignof(_Atomic uint32_t),
+                      _Atomic_alters_the_alignment_of_ex_cached)
+OPENSSL_STATIC_ASSERT(sizeof(uint32_t) == sizeof(_Atomic uint32_t),
+                      _Atomic_alters_the_size_of_ex_cached)
+
+// The release store publishes the cached extension fields, so a reader that
+// acquire-loads a non-zero |ex_cached| may read them without |lock|.
+#define X509_LOAD_EX_CACHED(x)                                \
+  atomic_load_explicit((_Atomic uint32_t *)&(x)->ex_cached, \
+                       memory_order_acquire)
+#define X509_STORE_EX_CACHED(x)                                   \
+  atomic_store_explicit((_Atomic uint32_t *)&(x)->ex_cached, 1, \
+                        memory_order_release)
+#else
+static uint32_t x509_load_ex_cached(X509 *x) {
+  CRYPTO_MUTEX_lock_read(&x->lock);
+  uint32_t ex_cached = x->ex_cached;
+  CRYPTO_MUTEX_unlock_read(&x->lock);
+  return ex_cached;
+}
+
+#define X509_LOAD_EX_CACHED(x) x509_load_ex_cached(x)
+#define X509_STORE_EX_CACHED(x) ((x)->ex_cached = 1)
+#endif
+
 #define V1_ROOT (EXFLAG_V1 | EXFLAG_SS)
 #define ku_reject(x, usage) \
   (((x)->ex_flags & EXFLAG_KUSAGE) && !((x)->ex_kusage & (usage)))
@@ -269,11 +300,7 @@ int x509v3_cache_extensions(X509 *x) {
   size_t i;
   int j;
 
-  CRYPTO_MUTEX_lock_read(&x->lock);
-  const int is_set = x->ex_flags & EXFLAG_SET;
-  CRYPTO_MUTEX_unlock_read(&x->lock);
-
-  if (is_set) {
+  if (X509_LOAD_EX_CACHED(x)) {
     return (x->ex_flags & EXFLAG_INVALID) == 0;
   }
 
@@ -429,9 +456,11 @@ int x509v3_cache_extensions(X509 *x) {
   (void)x509_init_signature_info(x);
 
   x->ex_flags |= EXFLAG_SET;
+  const int ret = (x->ex_flags & EXFLAG_INVALID) == 0;
+  X509_STORE_EX_CACHED(x);
 
   CRYPTO_MUTEX_unlock_write(&x->lock);
-  return (x->ex_flags & EXFLAG_INVALID) == 0;
+  return ret;
 }
 
 // check_ca returns one if |x| should be considered a CA certificate and zero
