@@ -103,27 +103,27 @@ S2N_BN_SYMBOL(mlkem_reduce_avx2_asm):
         vpsubw %ymm0, %ymm2, %ymm2
         vpsraw $0xf, %ymm2, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm2, %ymm2
+        vpaddw %ymm2, %ymm12, %ymm2
         vpsubw %ymm0, %ymm3, %ymm3
         vpsraw $0xf, %ymm3, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm3, %ymm3
+        vpaddw %ymm3, %ymm12, %ymm3
         vpsubw %ymm0, %ymm4, %ymm4
         vpsraw $0xf, %ymm4, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm4, %ymm4
+        vpaddw %ymm4, %ymm12, %ymm4
         vpsubw %ymm0, %ymm5, %ymm5
         vpsraw $0xf, %ymm5, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm5, %ymm5
+        vpaddw %ymm5, %ymm12, %ymm5
         vpsubw %ymm0, %ymm6, %ymm6
         vpsraw $0xf, %ymm6, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm6, %ymm6
+        vpaddw %ymm6, %ymm12, %ymm6
         vpsubw %ymm0, %ymm7, %ymm7
         vpsraw $0xf, %ymm7, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm7, %ymm7
+        vpaddw %ymm7, %ymm12, %ymm7
         vpsubw %ymm0, %ymm8, %ymm8
         vpsraw $0xf, %ymm8, %ymm12
         vpand %ymm0, %ymm12, %ymm12
@@ -183,27 +183,27 @@ S2N_BN_SYMBOL(mlkem_reduce_avx2_asm):
         vpsubw %ymm0, %ymm2, %ymm2
         vpsraw $0xf, %ymm2, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm2, %ymm2
+        vpaddw %ymm2, %ymm12, %ymm2
         vpsubw %ymm0, %ymm3, %ymm3
         vpsraw $0xf, %ymm3, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm3, %ymm3
+        vpaddw %ymm3, %ymm12, %ymm3
         vpsubw %ymm0, %ymm4, %ymm4
         vpsraw $0xf, %ymm4, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm4, %ymm4
+        vpaddw %ymm4, %ymm12, %ymm4
         vpsubw %ymm0, %ymm5, %ymm5
         vpsraw $0xf, %ymm5, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm5, %ymm5
+        vpaddw %ymm5, %ymm12, %ymm5
         vpsubw %ymm0, %ymm6, %ymm6
         vpsraw $0xf, %ymm6, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm6, %ymm6
+        vpaddw %ymm6, %ymm12, %ymm6
         vpsubw %ymm0, %ymm7, %ymm7
         vpsraw $0xf, %ymm7, %ymm12
         vpand %ymm0, %ymm12, %ymm12
-        vpaddw %ymm12, %ymm7, %ymm7
+        vpaddw %ymm7, %ymm12, %ymm7
         vpsubw %ymm0, %ymm8, %ymm8
         vpsraw $0xf, %ymm8, %ymm12
         vpand %ymm0, %ymm12, %ymm12
@@ -220,6 +220,7 @@ S2N_BN_SYMBOL(mlkem_reduce_avx2_asm):
         vmovdqa %ymm7, 0x1a0(%rdi)
         vmovdqa %ymm8, 0x1c0(%rdi)
         vmovdqa %ymm9, 0x1e0(%rdi)
+        vzeroupper
         retq
         .cfi_endproc
 
