@@ -3646,6 +3646,8 @@ struct DTLS1_STATE {
   // a handshake flight and ACK, respectively.
   bool sending_flight : 1;
   bool sending_ack : 1;
+  // pending_flush is whether we have a pending flush on the transport.
+  bool pending_flush : 1;
 
   uint16_t handshake_write_seq = 0;
   uint16_t handshake_read_seq = 0;
