@@ -2556,7 +2556,10 @@ const char *tls13_server_handshake_state(SSL_HANDSHAKE *hs);
 
 // tls13_add_key_update queues a KeyUpdate message on |ssl|. The
 // |update_requested| argument must be one of |SSL_KEY_UPDATE_REQUESTED| or
-// |SSL_KEY_UPDATE_NOT_REQUESTED|.
+// |SSL_KEY_UPDATE_NOT_REQUESTED|. In DTLS, the message is queued until the
+// current flight is ACKed if one is outstanding, and the sending key is rotated
+// only once the KeyUpdate is ACKed. It does nothing if a KeyUpdate is already
+// pending.
 bool tls13_add_key_update(SSL *ssl, int update_requested);
 
 // tls13_post_handshake processes a post-handshake message. It returns true on
@@ -3221,7 +3224,9 @@ struct SSL3_STATE {
   // key_update_pending will be either |SSL_KEY_UPDATE_REQUESTED| or
   // |SSL_KEY_UPDATE_NOT_REQUESTED| if we have a KeyUpdate acknowledgment
   // outstanding. |SSL_KEY_UPDATE_NONE| indicates that no KeyUpdates
-  // acknowledgements are pending.
+  // acknowledgements are pending. As a DoS mitigation (and a requirement in
+  // DTLS), we never send more than one KeyUpdate at once. In DTLS, this tracks
+  // whether there is an unACKed KeyUpdate.
   int key_update_pending = SSL_KEY_UPDATE_NONE;
 
   enum ssl_encryption_level_t quic_read_level = ssl_encryption_initial;
@@ -3615,6 +3620,12 @@ struct DTLSPrevReadEpoch {
   uint64_t expire;
 };
 
+enum class QueuedKeyUpdate {
+  kNone,
+  kUpdateNotRequested,
+  kUpdateRequested,
+};
+
 struct DTLS1_STATE {
   static constexpr bool kAllowUniquePtr = true;
 
@@ -3648,6 +3659,10 @@ struct DTLS1_STATE {
   bool sending_ack : 1;
   // pending_flush is whether we have a pending flush on the transport.
   bool pending_flush : 1;
+
+  // queued_key_update, if not kNone, indicates we've queued a KeyUpdate message
+  // to send after the current flight is ACKed.
+  QueuedKeyUpdate queued_key_update : 2;
 
   uint16_t handshake_write_seq = 0;
   uint16_t handshake_read_seq = 0;

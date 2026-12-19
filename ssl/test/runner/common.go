@@ -2003,9 +2003,7 @@ type ProtocolBugs struct {
 	// encrypting tickets.
 	EncryptSessionTicketKey *[32]byte
 
-	// AllowEpochOverflow allows the DTLS write epoch to wrap around. The DTLS
-	// read epoch is never allowed to wrap around because that would be a bug in
-	// the shim.
+	// AllowEpochOverflow allows DTLS epoch numbers to wrap around.
 	AllowEpochOverflow bool
 }
 
