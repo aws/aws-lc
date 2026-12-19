@@ -1338,6 +1338,7 @@ func addDTLSReorderTests() {
 
 func addDTLSFragmentWindowTests() {
 	for _, vers := range allVersions(dtls) {
+		vers := vers // Go 1.20: loop variables are shared across iterations.
 		// A handshake fragment with a sequence number exactly at the upper bound
 		// of the sliding window (handshake_read_seq + SSL_MAX_HANDSHAKE_FLIGHT,
 		// which is +7) should be silently discarded rather than triggering a
