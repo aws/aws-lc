@@ -155,7 +155,7 @@ TEST_P(SSLVersionTest, SequenceNumber) {
   uint64_t server_write_seq = SSL_get_write_sequence(server_.get());
 
   if (is_dtls()) {
-    if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+    if (version() == DTLS1_3_VERSION) {
       // Both client and server must be at epoch 3 (application data).
       EXPECT_EQ(EpochFromSequence(client_write_seq), 3);
       EXPECT_EQ(EpochFromSequence(server_write_seq), 3);
@@ -186,7 +186,7 @@ TEST_P(SSLVersionTest, SequenceNumber) {
   EXPECT_EQ(SSL_write(client_.get(), &byte, 1), 1);
   EXPECT_EQ(SSL_read(server_.get(), &byte, 1), 1);
 
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/42290608): Write an appropriate test for incrementing both
     // sequence number and epoch in the following test. The server read seq was
     // in epoch 2, but after the write it's in epoch 3, so adding 1 doesn't work
@@ -485,7 +485,7 @@ static int SwitchSessionIDContextSNI(SSL *ssl, int *out_alert, void *arg) {
 }
 
 TEST_P(SSLVersionTest, SessionIDContext) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -674,7 +674,7 @@ static bool GetServerTicketTime(long *out, const SSL_SESSION *session) {
 }
 
 TEST_P(SSLVersionTest, SessionTimeout) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -820,7 +820,7 @@ TEST_P(SSLVersionTest, DefaultTicketKeyInitialization) {
 }
 
 TEST_P(SSLVersionTest, DefaultTicketKeyRotation) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -979,7 +979,7 @@ TEST_P(SSLVersionTest, Version) {
   } else if (version == DTLS1_2_VERSION) {  // ciphers don't differentiate D/TLS
     EXPECT_STREQ("TLSv1.2",
                  SSL_CIPHER_get_version(SSL_get_current_cipher(client_.get())));
-  } else if (version == DTLS1_3_EXPERIMENTAL_VERSION) {
+  } else if (version == DTLS1_3_VERSION) {
     EXPECT_STREQ("TLSv1.3",
                  SSL_CIPHER_get_version(SSL_get_current_cipher(client_.get())));
   } else {
@@ -1023,7 +1023,7 @@ TEST_P(SSLVersionTest, SSLClearSessionResumption) {
   // Skip this for TLS 1.3. TLS 1.3's ticket mechanism is incompatible with this
   // API pattern.
   if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+      version() == DTLS1_3_VERSION) {
     return;
   }
 
@@ -1170,7 +1170,7 @@ TEST_P(SSLVersionTest, SessionCacheThreads) {
   SSL_CTX_set_session_cache_mode(server_ctx_.get(), SSL_SESS_CACHE_BOTH);
 
   if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+      version() == DTLS1_3_VERSION) {
     // Our TLS 1.3 implementation does not support stateful resumption.
     ASSERT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
     return;
@@ -1282,7 +1282,7 @@ TEST_P(SSLVersionTest, SessionCacheThreads) {
 }
 
 TEST_P(SSLVersionTest, SessionTicketThreads) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -1508,7 +1508,7 @@ TEST_P(SSLVersionTest, SSLWriteRetry) {
 }
 
 TEST_P(SSLVersionTest, RecordCallback) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // The DTLS 1.3 record header is vastly different than the TLS or DTLS < 1.3
     // header format. Instead of checking that the record header is formatted as
     // expected here, the runner implementation in dtls.go is strict about what
@@ -1596,7 +1596,7 @@ TEST_P(SSLVersionTest, GetServerName) {
   bssl::UniquePtr<SSL_SESSION> session =
       CreateClientSession(client_ctx_.get(), server_ctx_.get(), config);
 
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -1624,7 +1624,7 @@ TEST_P(SSLVersionTest, GetState) {
 
 // Test that session cache mode bits are honored in the client session callback.
 TEST_P(SSLVersionTest, ClientSessionCacheMode) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -1717,7 +1717,7 @@ TEST_P(SSLVersionTest, SmallBuffer) {
 
 
 TEST_P(SSLVersionTest, FlushTLS13Tickets) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -2184,7 +2184,7 @@ TEST_P(SSLVersionTest, FlushTLS13TicketsSocketClosed) {
 #endif  // !OPENSSL_NO_SOCK && !OPENSSL_WINDOWS
 
 TEST_P(SSLVersionTest, SessionVersion) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -2373,7 +2373,7 @@ TEST_P(SSLVersionTest, VerifyBeforeCertRequest) {
 
 // Test that ticket-based sessions on the client get fake session IDs.
 TEST_P(SSLVersionTest, FakeIDsForTickets) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -2399,7 +2399,7 @@ TEST_P(SSLVersionTest, FakeIDsForTickets) {
 // potentially across threads.
 TEST_P(SSLVersionTest, SessionPropertiesThreads) {
   if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+      version() == DTLS1_3_VERSION) {
     // Our TLS 1.3 implementation does not support stateful resumption.
     ASSERT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
     return;
@@ -2608,7 +2608,7 @@ TEST_P(SSLVersionTest, FailedHandshakeVerifiedChain) {
 
 TEST_P(SSLVersionTest, SessionMissCache) {
   if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+      version() == DTLS1_3_VERSION) {
     // Our TLS 1.3 implementation does not support stateful resumption.
     ASSERT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
     return;
@@ -2657,7 +2657,7 @@ static SSL_SESSION *get_session(SSL *ssl, const unsigned char *id, int idlen,
 
 TEST_P(SSLVersionTest, SessionExternalCacheHit) {
   if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+      version() == DTLS1_3_VERSION) {
     // Our TLS 1.3 implementation does not support stateful resumption.
     ASSERT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
     return;
@@ -2774,7 +2774,7 @@ TEST_P(SSLVersionTest, DoubleSSLError) {
 }
 
 TEST_P(SSLVersionTest, SameKeyResume) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -2827,7 +2827,7 @@ TEST_P(SSLVersionTest, SameKeyResume) {
 }
 
 TEST_P(SSLVersionTest, DifferentKeyNoResume) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -2870,7 +2870,7 @@ TEST_P(SSLVersionTest, DifferentKeyNoResume) {
 }
 
 TEST_P(SSLVersionTest, UnrelatedServerNoResume) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -2912,7 +2912,7 @@ static Span<const uint8_t> SessionIDOf(const SSL *ssl) {
 }
 
 TEST_P(SSLVersionTest, TicketSessionIDsMatch) {
-  if (version() == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (version() == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports NewSessionTickets.
     return;
@@ -2949,7 +2949,7 @@ TEST_P(SSLVersionTest, PeerTmpKey) {
     SCOPED_TRACE(SSL_is_server(ssl) ? "server" : "client");
     EVP_PKEY *key = nullptr;
     if (getVersionParam().version == TLS1_3_VERSION ||
-        getVersionParam().version == DTLS1_3_EXPERIMENTAL_VERSION) {
+        getVersionParam().version == DTLS1_3_VERSION) {
       // TLS 1.3 default should be using X25519MLKEM768 as the key exchange.
       // We expect SSL_R_UNKNOWN_KEY_EXCHANGE_TYPE because there is no EVP_PKEY type
       // for hybrid keys, only individual X25519 or MLKEM768 keys.
@@ -2974,7 +2974,7 @@ TEST_P(SSLVersionTest, PeerTmpKey) {
     bssl::UniquePtr<EVP_PKEY> pkey(key);
   }
 
-  if (getVersionParam().version == DTLS1_3_EXPERIMENTAL_VERSION) {
+  if (getVersionParam().version == DTLS1_3_VERSION) {
     // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
     // once it supports HelloRetryRequest.
     return;
