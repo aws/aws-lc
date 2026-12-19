@@ -436,6 +436,7 @@ write ack
 write hs 4
 write hs 4
 read ack
+read ack
 `
 			if protocol != dtls {
 				expectMsgCallback = strings.ReplaceAll(expectMsgCallback, "write ack\n", "")
