@@ -3183,8 +3183,8 @@ struct SSL3_STATE {
   // acknowledgements are pending.
   int key_update_pending = SSL_KEY_UPDATE_NONE;
 
-  enum ssl_encryption_level_t read_level = ssl_encryption_initial;
-  enum ssl_encryption_level_t write_level = ssl_encryption_initial;
+  enum ssl_encryption_level_t quic_read_level = ssl_encryption_initial;
+  enum ssl_encryption_level_t quic_write_level = ssl_encryption_initial;
 
   // version is the protocol version, or zero if the version has not yet been
   // set. In clients offering 0-RTT, this version will initially be set to the
@@ -3534,6 +3534,10 @@ struct DTLS1_STATE {
 
   // read_epoch is the current DTLS read epoch.
   DTLSReadEpoch read_epoch;
+
+  // next_read_epoch is the next DTLS read epoch in DTLS 1.3. It will become
+  // current once a record is received from it.
+  UniquePtr<DTLSReadEpoch> next_read_epoch;
 
   // write_epoch is the current DTLS write epoch. Non-retransmit records will
   // generally use this epoch.
