@@ -3673,6 +3673,9 @@ struct DTLS1_STATE {
   // not hear from the peer.
   DTLSTimer retransmit_timer;
 
+  // ack_timer tracks when to send an ACK.
+  DTLSTimer ack_timer;
+
   // timeout_duration_ms is the timeout duration in milliseconds.
   unsigned timeout_duration_ms = 0;
 };
