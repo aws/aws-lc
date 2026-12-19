@@ -3,6 +3,7 @@
 
 #include "internal.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdlib>
 #include <vector>
@@ -12,6 +13,7 @@
 
 #include <openssl/crypto.h>
 #include <openssl/rand.h>
+#include <openssl/rsa.h>
 
 #include "test/test_util.h"
 
@@ -250,6 +252,62 @@ TEST(ThreadTest, PreSandboxInitThreads) {
   for (auto &thread : threads) {
     thread.join();
   }
+}
+
+static int g_ex_data_argp;
+static std::atomic<int> g_ex_data_bad_calls{0};
+
+static void CheckExDataArgs(void *parent, void *ptr, CRYPTO_EX_DATA *ad,
+                            int index, long argl, void *argp) {
+  if (argl != 42 || argp != &g_ex_data_argp) {
+    g_ex_data_bad_calls++;
+  }
+}
+
+// Frees that run while new ex_data indices are registered must see each
+// registered callback fully initialized.
+TEST(ThreadTest, ExDataRegisterDuringFree) {
+  int first_index = RSA_get_ex_new_index(42, &g_ex_data_argp, nullptr,
+                                         nullptr, CheckExDataArgs);
+  ASSERT_GE(first_index, 0);
+
+  constexpr size_t kNumFreeThreads = 4;
+  constexpr size_t kNumIndices = 100;
+  std::atomic<size_t> running{0};
+  std::atomic<bool> done{false}, failed{false};
+  std::vector<std::thread> threads;
+  for (size_t i = 0; i < kNumFreeThreads; i++) {
+    threads.emplace_back([&] {
+      static int value;
+      running++;
+      while (!done) {
+        bssl::UniquePtr<RSA> rsa(RSA_new());
+        if (!rsa || !RSA_set_ex_data(rsa.get(), first_index, &value)) {
+          failed = true;
+          return;
+        }
+      }
+    });
+  }
+
+  while (running < kNumFreeThreads) {
+    std::this_thread::yield();
+  }
+  for (size_t i = 0; i < kNumIndices; i++) {
+    if (RSA_get_ex_new_index(42, &g_ex_data_argp, nullptr, nullptr,
+                             CheckExDataArgs) < 0) {
+      failed = true;
+      break;
+    }
+    std::this_thread::yield();
+  }
+  done = true;
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  EXPECT_FALSE(failed);
+  EXPECT_EQ(0, g_ex_data_bad_calls);
 }
 
 #endif  // OPENSSL_THREADS
