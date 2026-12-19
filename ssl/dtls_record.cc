@@ -59,6 +59,41 @@ static uint16_t dtls_record_version(const SSL *ssl) {
                                                      : ssl->s3->version;
 }
 
+// reconstruct_epoch finds the largest epoch that ends with the epoch bits from
+// |wire_epoch| that is less than or equal to |current_epoch|, to match the
+// epoch reconstruction algorithm described in RFC 9147 section 4.2.2.
+static uint16_t reconstruct_epoch(uint8_t wire_epoch, uint16_t current_epoch) {
+  uint16_t current_epoch_high = current_epoch & 0xfffc;
+  uint16_t epoch = (wire_epoch & 0x3) | current_epoch_high;
+  if (epoch > current_epoch && current_epoch_high > 0) {
+    epoch -= 0x4;
+  }
+  return epoch;
+}
+
+// reconstruct_seqnum returns the smallest sequence number that hasn't been seen
+// in |bitmap| and is still within |bitmap|'s window to handle as a reordered
+// record.
+//
+// Section 4.2.2 of RFC 9147 describes an algorithm for reconstructing sequence
+// numbers, which is implemented here. This algorithm finds the sequence number
+// that is numerically closest to one plus the largest sequence number seen in
+// this epoch.
+static uint64_t reconstruct_seqnum(uint16_t wire_seq, uint64_t seq_mask,
+                                   const DTLSReplayBitmap &bitmap) {
+  uint64_t max_seqnum_plus_one = bitmap.max_seq_num() + 1;
+  uint64_t diff = (wire_seq - max_seqnum_plus_one) & seq_mask;
+  uint64_t step = seq_mask + 1;
+  uint64_t seqnum = max_seqnum_plus_one + diff;
+  // diff is always non-negative, so seqnum is >= max_seqnum_plus_one. If the
+  // diff is larger than half the step size, then the numerically closest
+  // sequence number is less than max_seqnum_plus_one instead of greater.
+  if (diff > step / 2) {
+    seqnum -= step;
+  }
+  return seqnum;
+}
+
 static Span<uint8_t> cbs_to_writable_bytes(CBS cbs) {
   return MakeSpan(const_cast<uint8_t *>(CBS_data(&cbs)), CBS_len(&cbs));
 }
@@ -66,12 +101,67 @@ static Span<uint8_t> cbs_to_writable_bytes(CBS cbs) {
 struct ParsedDTLSRecord {
   // read_epoch will be null if the record is for an unrecognized epoch.
   DTLSReadEpoch *read_epoch = nullptr;
-  // sequence includes the epoch.
+  // sequence includes the epoch for DTLS 1.2 records and does not include it
+  // for DTLS 1.3.
   uint64_t sequence = 0;
   CBS header, body;
   uint8_t type = 0;
   uint16_t version = 0;
 };
+
+static bool use_dtls13_record_header(const SSL *ssl, uint16_t epoch) {
+  // Plaintext records in DTLS 1.3 also use the DTLSPlaintext structure for
+  // backwards compatibility.
+  return ssl->s3->version != 0 && ssl_protocol_version(ssl) > TLS1_2_VERSION &&
+         epoch > 0;
+}
+
+static bool parse_dtls13_record(SSL *ssl, CBS *in, ParsedDTLSRecord *out) {
+  if (out->type & 0x10) {
+    // Connection ID bit set, which we didn't negotiate.
+    return false;
+  }
+
+  // TODO(crbug.com/42290594): Add a runner test that performs many
+  // key updates to verify epoch reconstruction works for epochs larger than 3.
+  uint16_t epoch = reconstruct_epoch(out->type, ssl->d1->read_epoch.epoch);
+  size_t seq_len = (out->type & 0x08) ? 2 : 1;
+  CBS seq_bytes;
+  if (!CBS_get_bytes(in, &seq_bytes, seq_len)) {
+    return false;
+  }
+  if (out->type & 0x04) {
+    // 16-bit length present
+    if (!CBS_get_u16_length_prefixed(in, &out->body)) {
+      return false;
+    }
+  } else {
+    // No length present - the remaining contents are the whole packet.
+    // CBS_get_bytes is used here to advance |in| to the end so that future
+    // code that computes the number of consumed bytes functions correctly.
+    BSSL_CHECK(CBS_get_bytes(in, &out->body, CBS_len(in)));
+  }
+
+  // Look up the corresponding epoch. This header form only matches encrypted
+  // DTLS 1.3 epochs.
+  // TODO(crbug.com/42290594): DTLS 1.3 will require that we track multiple
+  // epochs.
+  if (epoch == ssl->d1->read_epoch.epoch &&
+      use_dtls13_record_header(ssl, epoch)) {
+    out->read_epoch = &ssl->d1->read_epoch;
+
+    // TODO(crbug.com/boringssl/715): Decrypt the sequence number before
+    // decoding it.
+    uint64_t seq = 0;
+    for (uint8_t b : MakeConstSpan(CBS_data(&seq_bytes), CBS_len(&seq_bytes))) {
+      seq = (seq << 8) | b;
+    }
+    out->sequence = reconstruct_seqnum(seq, (uint64_t{1} << (seq_len * 8)) - 1,
+                                       out->read_epoch->bitmap);
+  }
+
+  return true;
+}
 
 static bool parse_dtls12_record(SSL *ssl, CBS *in, ParsedDTLSRecord *out) {
   if (!CBS_get_u16(in, &out->version) ||  //
@@ -95,7 +185,8 @@ static bool parse_dtls12_record(SSL *ssl, CBS *in, ParsedDTLSRecord *out) {
 
   // Look up the corresponding epoch. In DTLS 1.2, we only need to consider one
   // epoch.
-  if (epoch == ssl->d1->read_epoch.epoch) {
+  if (epoch == ssl->d1->read_epoch.epoch &&
+      !use_dtls13_record_header(ssl, epoch)) {
     out->read_epoch = &ssl->d1->read_epoch;
   }
 
@@ -104,8 +195,17 @@ static bool parse_dtls12_record(SSL *ssl, CBS *in, ParsedDTLSRecord *out) {
 
 static bool parse_dtls_record(SSL *ssl, CBS *cbs, ParsedDTLSRecord *out) {
   CBS copy = *cbs;
-  if (!CBS_get_u8(cbs, &out->type) ||  //
-      !parse_dtls12_record(ssl, cbs, out)) {
+  if (!CBS_get_u8(cbs, &out->type)) {
+    return false;
+  }
+
+  bool ok;
+  if ((out->type & 0xe0) == 0x20) {
+    ok = parse_dtls13_record(ssl, cbs, out);
+  } else {
+    ok = parse_dtls12_record(ssl, cbs, out);
+  }
+  if (!ok) {
     return false;
   }
 
@@ -167,11 +267,27 @@ enum ssl_open_record_t dtls_open_record(SSL *ssl, uint8_t *out_type,
   }
   *out_consumed = in.size() - CBS_len(&cbs);
 
+  // DTLS 1.3 hides the record type inside the encrypted data.
+  bool has_padding = !record.read_epoch->aead->is_null_cipher() &&
+                     ssl_protocol_version(ssl) >= TLS1_3_VERSION;
   // Check the plaintext length.
-  if (out->size() > SSL3_RT_MAX_PLAIN_LENGTH) {
+  size_t plaintext_limit = SSL3_RT_MAX_PLAIN_LENGTH + (has_padding ? 1 : 0);
+  if (out->size() > plaintext_limit) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_DATA_LENGTH_TOO_LONG);
     *out_alert = SSL_AD_RECORD_OVERFLOW;
     return ssl_open_record_error;
+  }
+
+  if (has_padding) {
+    do {
+      if (out->empty()) {
+        OPENSSL_PUT_ERROR(SSL, SSL_R_DECRYPTION_FAILED_OR_BAD_RECORD_MAC);
+        *out_alert = SSL_AD_DECRYPT_ERROR;
+        return ssl_open_record_error;
+      }
+      record.type = out->back();
+      *out = out->subspan(0, out->size() - 1);
+    } while (record.type == 0);
   }
 
   record.read_epoch->bitmap.Record(record.sequence);
@@ -202,8 +318,15 @@ static DTLSWriteEpoch *get_write_epoch(const SSL *ssl, uint16_t epoch) {
 }
 
 size_t dtls_record_header_write_len(const SSL *ssl, uint16_t epoch) {
-  // 13 is the value of the former DTLS1_RT_HEADER_LENGTH constant.
-  return 13;
+  if (!use_dtls13_record_header(ssl, epoch)) {
+    return DTLS_PLAINTEXT_RECORD_HEADER_LENGTH;
+  }
+  // The DTLS 1.3 has a variable length record header. We never send Connection
+  // ID, we always send 16-bit sequence numbers, and we send a length. (Length
+  // can be omitted, but only for the last record of a packet. Since we send
+  // multiple records in one packet, it's easier to implement always sending the
+  // length.)
+  return DTLS1_3_RECORD_HEADER_WRITE_LENGTH;
 }
 
 size_t dtls_max_seal_overhead(const SSL *ssl,
@@ -212,8 +335,13 @@ size_t dtls_max_seal_overhead(const SSL *ssl,
   if (write_epoch == nullptr) {
     return 0;
   }
-  return dtls_record_header_write_len(ssl, epoch) +
-         write_epoch->aead->MaxOverhead();
+  size_t ret = dtls_record_header_write_len(ssl, epoch) +
+               write_epoch->aead->MaxOverhead();
+  if (use_dtls13_record_header(ssl, epoch)) {
+    // Add 1 byte for the encrypted record type.
+    ret++;
+  }
+  return ret;
 }
 
 size_t dtls_seal_prefix_len(const SSL *ssl, uint16_t epoch) {
@@ -243,16 +371,6 @@ bool dtls_seal_record(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out,
   }
 
   const size_t record_header_len = dtls_record_header_write_len(ssl, epoch);
-  if (max_out < record_header_len) {
-    OPENSSL_PUT_ERROR(SSL, SSL_R_BUFFER_TOO_SMALL);
-    return false;
-  }
-
-  out[0] = type;
-
-  uint16_t record_version = dtls_record_version(ssl);
-  out[1] = record_version >> 8;
-  out[2] = record_version & 0xff;
 
   // Ensure the sequence number update does not overflow.
   const uint64_t kMaxSequenceNumber = (uint64_t{1} << 48) - 1;
@@ -261,26 +379,75 @@ bool dtls_seal_record(SSL *ssl, uint8_t *out, size_t *out_len, size_t max_out,
     return false;
   }
 
-  uint64_t seq_with_epoch = (uint64_t{epoch} << 48) | write_epoch->next_seq;
-  CRYPTO_store_u64_be(&out[3], seq_with_epoch);
+  bool dtls13_header = use_dtls13_record_header(ssl, epoch);
+  uint8_t *extra_in = NULL;
+  size_t extra_in_len = 0;
+  if (dtls13_header) {
+    extra_in = &type;
+    extra_in_len = 1;
+  }
 
   size_t ciphertext_len;
-  if (!write_epoch->aead->CiphertextLen(&ciphertext_len, in_len, 0)) {
+  if (!write_epoch->aead->CiphertextLen(&ciphertext_len, in_len,
+                                        extra_in_len)) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_RECORD_TOO_LARGE);
     return false;
   }
-  out[11] = ciphertext_len >> 8;
-  out[12] = ciphertext_len & 0xff;
-  Span<const uint8_t> header = MakeConstSpan(out, record_header_len);
-
-  size_t len_copy;
-  if (!write_epoch->aead->Seal(out + record_header_len, &len_copy,
-                               max_out - record_header_len, type,
-                               record_version, seq_with_epoch, header, in,
-                               in_len)) {
+  if (max_out < record_header_len + ciphertext_len) {
+    OPENSSL_PUT_ERROR(SSL, SSL_R_BUFFER_TOO_SMALL);
     return false;
   }
-  assert(ciphertext_len == len_copy);
+
+  uint16_t record_version = dtls_record_version(ssl);
+  uint64_t aead_seq;
+  if (dtls13_header) {
+    // The first byte of the DTLS 1.3 record header has the following format:
+    // 0 1 2 3 4 5 6 7
+    // +-+-+-+-+-+-+-+-+
+    // |0|0|1|C|S|L|E E|
+    // +-+-+-+-+-+-+-+-+
+    //
+    // We set C=0 (no Connection ID), S=1 (16-bit sequence number), L=1 (length
+    // is present), which is a mask of 0x2c. The E E bits are the low-order two
+    // bits of the epoch.
+    //
+    // +-+-+-+-+-+-+-+-+
+    // |0|0|1|0|1|1|E E|
+    // +-+-+-+-+-+-+-+-+
+    out[0] = 0x2c | (epoch & 0x3);
+    // We always use a two-byte sequence number. A one-byte sequence number
+    // would require coordinating with the application on ACK feedback to know
+    // that the peer is not too far behind.
+    out[1] = write_epoch->next_seq >> 8;
+    out[2] = write_epoch->next_seq & 0xff;
+    // TODO(crbug.com/42290594): When we know the record is last in the packet,
+    // omit the length.
+    out[3] = ciphertext_len >> 8;
+    out[4] = ciphertext_len & 0xff;
+    // DTLS 1.3 uses the sequence number without the epoch for the AEAD.
+    aead_seq = write_epoch->next_seq;
+  } else {
+    out[0] = type;
+    out[1] = record_version >> 8;
+    out[2] = record_version & 0xff;
+    // DTLS 1.2 uses the sequence number with the epoch for the AEAD.
+    aead_seq = (uint64_t{epoch} << 48) | write_epoch->next_seq;
+    CRYPTO_store_u64_be(&out[3], aead_seq);
+    out[11] = ciphertext_len >> 8;
+    out[12] = ciphertext_len & 0xff;
+  }
+  Span<const uint8_t> header = MakeConstSpan(out, record_header_len);
+
+
+  if (!write_epoch->aead->SealScatter(out + record_header_len, out + prefix,
+                                      out + prefix + in_len, type,
+                                      record_version, aead_seq, header, in,
+                                      in_len, extra_in, extra_in_len)) {
+    return false;
+  }
+
+  // TODO(crbug.com/boringssl/715): Perform record number encryption (RFC 9147
+  // section 4.2.3).
 
   write_epoch->next_seq++;
   *out_len = record_header_len + ciphertext_len;
