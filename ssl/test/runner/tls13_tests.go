@@ -1944,6 +1944,22 @@ func addTLS13HandshakeTests() {
 			strconv.Itoa(int(typeEncryptedExtensions)),
 		},
 	})
+
+	testCases = append(testCases, testCase{
+		protocol: dtls,
+		testType: serverTest,
+		name:     "DTLS13-RejectLegacyCookie",
+		config: Config{
+			MinVersion: VersionTLS13,
+			MaxVersion: VersionTLS13,
+			Bugs: ProtocolBugs{
+				SendLegacyDTLSCookie: []byte("cookie"),
+			},
+		},
+		shouldFail:         true,
+		expectedError:      ":DECODE_ERROR:",
+		expectedLocalError: "remote error: illegal parameter",
+	})
 }
 
 func addTLS13CipherPreferenceTests() {
