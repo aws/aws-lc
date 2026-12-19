@@ -441,6 +441,7 @@ SSL_in_false_start AWS_LC_1.0 PUBLIC
 SSL_in_init AWS_LC_1.0 PUBLIC
 SSL_is_dtls AWS_LC_1.0 PUBLIC
 SSL_is_init_finished AWS_LC_1.0 PUBLIC
+SSL_is_quic AWS_LC_1.0 PUBLIC
 SSL_is_server AWS_LC_1.0 PUBLIC
 SSL_is_signature_algorithm_rsa_pss AWS_LC_1.0 PUBLIC
 SSL_key_update AWS_LC_1.0 PUBLIC
