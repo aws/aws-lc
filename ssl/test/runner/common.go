@@ -2002,6 +2002,11 @@ type ProtocolBugs struct {
 	// EncryptSessionTicketKey, if non-nil, is the ticket key to use when
 	// encrypting tickets.
 	EncryptSessionTicketKey *[32]byte
+
+	// AllowEpochOverflow allows the DTLS write epoch to wrap around. The DTLS
+	// read epoch is never allowed to wrap around because that would be a bug in
+	// the shim.
+	AllowEpochOverflow bool
 }
 
 func (c *Config) serverInit() {
