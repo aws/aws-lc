@@ -866,8 +866,12 @@ static bool DoConnection(bssl::UniquePtr<SSL_SESSION> *out_session,
 
   if (config->is_dtls) {
     SSL *ssl_raw = ssl.get();  // C++11: no init-capture.
-    bssl::UniquePtr<BIO> packeted =
-        PacketedBioCreate(GetClock(), [ssl_raw](uint32_t mtu) -> bool {
+    bssl::UniquePtr<BIO> packeted = PacketedBioCreate(
+        GetClock(),
+        [ssl_raw](timeval *out) -> bool {
+          return DTLSv1_get_timeout(ssl_raw, out);
+        },
+        [ssl_raw](uint32_t mtu) -> bool {
           return SSL_set_mtu(ssl_raw, mtu);
         });
     if (!packeted) {
