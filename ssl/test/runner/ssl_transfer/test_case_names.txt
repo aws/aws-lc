@@ -303,7 +303,7 @@ EmptyPSKHint-Server-TLS-Sync-ImplicitHandshake
 EmptyPSKHint-Server-TLS-Sync-PackHandshake
 EmptyPSKHint-Server-TLS-Sync-SplitHandshakeRecords
 EmptySessionID-TLS13
-ExportKeyingMaterial-Server-HalfRTT-TLS13
+ExportKeyingMaterial-Server-HalfRTT-TLS-TLS13
 ExtendedMasterSecret-NoToNo-Server
 ExtendedMasterSecret-NoToYes-Server
 ExtendedMasterSecret-TLS12-Server
