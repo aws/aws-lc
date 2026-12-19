@@ -71,24 +71,25 @@ static uint16_t reconstruct_epoch(uint8_t wire_epoch, uint16_t current_epoch) {
   return epoch;
 }
 
-// reconstruct_seqnum returns the smallest sequence number that hasn't been seen
-// in |bitmap| and is still within |bitmap|'s window to handle as a reordered
-// record.
-//
-// Section 4.2.2 of RFC 9147 describes an algorithm for reconstructing sequence
-// numbers, which is implemented here. This algorithm finds the sequence number
-// that is numerically closest to one plus the largest sequence number seen in
-// this epoch.
-static uint64_t reconstruct_seqnum(uint16_t wire_seq, uint64_t seq_mask,
-                                   const DTLSReplayBitmap &bitmap) {
-  uint64_t max_seqnum_plus_one = bitmap.max_seq_num() + 1;
+uint64_t reconstruct_seqnum(uint16_t wire_seq, uint64_t seq_mask,
+                            uint64_t max_valid_seqnum) {
+  uint64_t max_seqnum_plus_one = max_valid_seqnum + 1;
   uint64_t diff = (wire_seq - max_seqnum_plus_one) & seq_mask;
   uint64_t step = seq_mask + 1;
   uint64_t seqnum = max_seqnum_plus_one + diff;
-  // diff is always non-negative, so seqnum is >= max_seqnum_plus_one. If the
-  // diff is larger than half the step size, then the numerically closest
-  // sequence number is less than max_seqnum_plus_one instead of greater.
-  if (diff > step / 2) {
+  // seqnum is computed as the addition of 3 non-negative values
+  // (max_valid_seqnum, 1, and diff). The values 1 and diff are small (relative
+  // to the size of a uint64_t), while max_valid_seqnum can span the range of
+  // all uint64_t values. If seqnum is less than max_valid_seqnum, then the
+  // addition overflowed.
+  bool overflowed = seqnum < max_valid_seqnum;
+  // If the diff is larger than half the step size, then the closest seqnum
+  // to max_seqnum_plus_one (in Z_{2^64}) is seqnum minus step instead of
+  // seqnum.
+  bool closer_is_less = diff > step / 2;
+  // Subtracting step from seqnum will cause underflow if seqnum is too small.
+  bool would_underflow = seqnum < step;
+  if (overflowed || (closer_is_less && !would_underflow)) {
     seqnum -= step;
   }
   return seqnum;
@@ -156,8 +157,9 @@ static bool parse_dtls13_record(SSL *ssl, CBS *in, ParsedDTLSRecord *out) {
     for (uint8_t b : MakeConstSpan(CBS_data(&seq_bytes), CBS_len(&seq_bytes))) {
       seq = (seq << 8) | b;
     }
-    out->sequence = reconstruct_seqnum(seq, (uint64_t{1} << (seq_len * 8)) - 1,
-                                       out->read_epoch->bitmap);
+    out->sequence = reconstruct_seqnum(
+        seq, (uint64_t{1} << (seq_len * 8)) - 1,
+        out->read_epoch->bitmap.max_seq_num());
   }
 
   return true;

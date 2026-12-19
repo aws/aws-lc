@@ -626,6 +626,7 @@ bssl::SSL_serialize_handback AWS_LC_1.0 PUBLIC_CXX
 bssl::SSL_serialize_handoff AWS_LC_1.0 PUBLIC_CXX
 bssl::SSL_set_aes_hw_override_for_testing AWS_LC_1.0 PUBLIC_CXX
 bssl::SSL_set_handoff_mode AWS_LC_1.0 PUBLIC_CXX
+bssl::reconstruct_seqnum AWS_LC_1.0 PRIVATE_CXX
 bssl::ssl_cert_check_key_usage AWS_LC_1.0 PRIVATE_CXX
 bssl::ssl_client_hello_init AWS_LC_1.0 PRIVATE_CXX
 bssl::ssl_crypto_policy_default_path AWS_LC_1.0 PRIVATE_CXX
