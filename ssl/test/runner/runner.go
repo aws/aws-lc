@@ -653,6 +653,14 @@ func (t *timeoutConn) Write(b []byte) (int, error) {
 	return t.Conn.Write(b)
 }
 
+func makeTestMessage(msgIdx int, messageLen int) []byte {
+	testMessage := make([]byte, messageLen)
+	for i := range testMessage {
+		testMessage[i] = 0x42 ^ byte(msgIdx)
+	}
+	return testMessage
+}
+
 func expectedReply(b []byte) []byte {
 	ret := make([]byte, len(b))
 	for i, v := range b {
@@ -1049,10 +1057,7 @@ func doExchange(test *testCase, config *Config, conn net.Conn, isResume bool, tr
 			tlsConn.SendAlert(0x42, alertUnexpectedMessage)
 		}
 
-		testMessage := make([]byte, messageLen)
-		for i := range testMessage {
-			testMessage[i] = 0x42 ^ byte(j)
-		}
+		testMessage := makeTestMessage(j, messageLen)
 		tlsConn.Write(testMessage)
 
 		// Consume the shim prefix if needed.
