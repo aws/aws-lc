@@ -4361,9 +4361,6 @@ OPENSSL_EXPORT void SSL_set_enable_ech_grease(SSL *ssl, int enable);
 // valid but none of the ECHConfigs implement supported parameters, it will
 // return success and proceed without ECH.
 //
-// ECH requires TLS 1.3, so this function returns an error if |ssl| is a DTLS
-// connection.
-//
 // If a supported ECHConfig is found, |ssl| will encrypt the true ClientHello
 // parameters. If the server cannot decrypt it, e.g. due to a key mismatch, ECH
 // has a recovery flow. |ssl| will handshake using the cleartext parameters,
@@ -4481,9 +4478,6 @@ OPENSSL_EXPORT int SSL_ECH_KEYS_marshal_retry_configs(const SSL_ECH_KEYS *keys,
 // ClientHellos. It returns one on success, and zero on failure. If |keys| does
 // not contain any retry configs, this function will fail. Retry configs are
 // marked as such when they are added to |keys| with |SSL_ECH_KEYS_add|.
-//
-// ECH requires TLS 1.3, so this function fails if |ctx| was created with
-// |DTLS_method|.
 //
 // Once |keys| has been passed to this function, it is immutable. Unlike most
 // |SSL_CTX| configuration functions, this function may be called even if |ctx|
@@ -5004,6 +4998,11 @@ struct ssl_early_callback_ctx {
   size_t compression_methods_len;
   const uint8_t *extensions;
   size_t extensions_len;
+  // dtls_cookie and dtls_cookie_len are the DTLS ClientHello's legacy cookie
+  // field. They are empty for TLS. They come last so the layout of the fields
+  // above, which callers read through a pointer, does not change.
+  const uint8_t *dtls_cookie;
+  size_t dtls_cookie_len;
 } /* SSL_CLIENT_HELLO */;
 
 // ssl_select_cert_result_t enumerates the possible results from selecting a

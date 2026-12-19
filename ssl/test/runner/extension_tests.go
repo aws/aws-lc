@@ -1820,10 +1820,6 @@ func addExtensionTests() {
 				if ech && ver.version < VersionTLS13 {
 					continue
 				}
-				// TODO(crbug.com/42290594): This test is broken when run with DTLS 1.3 and ECH.
-				if protocol == dtls && ver.version >= VersionTLS13 && ech {
-					continue
-				}
 
 				test := testCase{
 					protocol:           protocol,
