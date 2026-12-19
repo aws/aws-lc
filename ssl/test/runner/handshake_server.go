@@ -727,7 +727,7 @@ Curves:
 	helloRetryRequest := &helloRetryRequestMsg{
 		isDTLS:              c.isDTLS,
 		vers:                c.wireVersion,
-		sessionID:           hs.clientHello.sessionID,
+		sessionID:           sessionID,
 		cipherSuite:         cipherSuite,
 		compressionMethod:   config.Bugs.SendCompressionMethod,
 		duplicateExtensions: config.Bugs.DuplicateHelloRetryRequestExtensions,
