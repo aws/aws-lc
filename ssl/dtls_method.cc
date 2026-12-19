@@ -40,6 +40,11 @@ static bool dtls1_set_read_state(SSL *ssl, ssl_encryption_level_t level,
     // TODO(crbug.com/boringssl/715): Handle the additional epochs used for key
     // update.
     new_epoch.epoch = static_cast<uint16_t>(level);
+    new_epoch.rn_encrypter =
+        RecordNumberEncrypter::Create(aead_ctx->cipher(), traffic_secret);
+    if (new_epoch.rn_encrypter == nullptr) {
+      return false;
+    }
   } else {
     new_epoch.epoch = ssl->d1->read_epoch.epoch + 1;
   }
@@ -58,6 +63,11 @@ static bool dtls1_set_write_state(SSL *ssl, ssl_encryption_level_t level,
   DTLSWriteEpoch new_epoch;
   if (ssl_protocol_version(ssl) > TLS1_2_VERSION) {
     new_epoch.epoch = static_cast<uint16_t>(level);
+    new_epoch.rn_encrypter =
+        RecordNumberEncrypter::Create(aead_ctx->cipher(), traffic_secret);
+    if (new_epoch.rn_encrypter == nullptr) {
+      return false;
+    }
   } else {
     new_epoch.epoch = ssl->d1->write_epoch.epoch + 1;
   }
