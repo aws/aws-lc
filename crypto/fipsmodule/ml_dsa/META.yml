@@ -1,5 +1,5 @@
 name: mldsa-native
 source: pq-code-package/mldsa-native.git
-branch: v2.0.0
-commit: 834a90d5e846ffa1e1611bd24e160bb2e9b86d35
-imported-at: 2026-08-17T15:54:55+0100
+branch: v2.1.0
+commit: c9999d77599a9f0f0281ad745ad59a83f177b22c
+imported-at: 2026-12-19T04:43:48+0000
