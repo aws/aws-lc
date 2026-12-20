@@ -52,7 +52,11 @@ OBJ = bignum_add_p521.o \
       p521_jmixadd.o \
       p521_jmixadd_alt.o \
       p521_jscalarmul.o \
-      p521_jscalarmul_alt.o
+      p521_jscalarmul_alt.o \
+      p521_jscalarmulbase.o \
+      p521_jscalarmulbase_alt.o \
+      p521_jscalarmuldouble_VARIABLE_TIME.o \
+      p521_jscalarmuldouble_VARIABLE_TIME_alt.o
 
 %.o : %.S ; $(CC) -E -I../../include $< | $(GAS) -o $@ -
 

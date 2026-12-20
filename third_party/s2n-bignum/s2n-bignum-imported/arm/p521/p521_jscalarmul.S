@@ -18,7 +18,7 @@
 // Given scalar = n and point = P, assumed to be on the NIST elliptic
 // curve P-521, returns a representation of n * P. If the result is the
 // point at infinity (either because the input point was or because the
-// scalar was a multiple of p_521) then the output is guaranteed to
+// scalar was a multiple of n_521) then the output is guaranteed to
 // represent the point at infinity, i.e. to have its z coordinate zero.
 //
 // Standard ARM ABI: X0 = res, X1 = scalar, X2 = point

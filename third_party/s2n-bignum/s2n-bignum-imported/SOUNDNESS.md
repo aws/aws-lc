@@ -95,10 +95,12 @@ s2n-bignum functions are written using a strict constant-time discipline:
 the instruction sequence and memory-access pattern depend only on nominal
 sizes, never on secret data values. The explicit exceptions are telegraphed
 by the suffix `_VARIABLE_TIME` in their names: the ML-KEM and ML-DSA
-rejection samplers and the P-384 double scalar multiplications
+rejection samplers, the P-384 double scalar multiplications
 `p384_jscalarmuldouble_VARIABLE_TIME` and
-`p384_montjscalarmuldouble_VARIABLE_TIME` (with their `_alt` forms), which
-are intended for public data only, as in signature verification.
+`p384_montjscalarmuldouble_VARIABLE_TIME` (with their `_alt` forms) and the
+P-521 double scalar multiplication `p521_jscalarmuldouble_VARIABLE_TIME`
+(with its `_alt` form), which are intended for public data only, as in
+signature verification.
 
 **Formal proofs.** Since late 2025, s2n-bignum has included formal HOL Light
 proofs of the constant-time property alongside functional correctness. The
