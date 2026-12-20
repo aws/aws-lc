@@ -371,8 +371,8 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
   # Under OPENSSL_SMALL, drop the s2n-bignum code that becomes unreachable:
   #
   # - P-256/P-384/P-521 (both arches): the callers (p256-nistz.c, p384.c,
-  #   p521.c, and the scalar inversion in ec_nistp.c that p384.c uses) are
-  #   compiled out entirely under OPENSSL_SMALL.
+  #   p521.c, and the scalar inversion in ec_nistp.c that p384.c and p521.c
+  #   use) are compiled out entirely under OPENSSL_SMALL.
   # - aarch64 also: the curve25519 _alt variants, since curve25519 is pinned
   #   to the non-_alt variant there (safe on every ARMv8 CPU).
   #
