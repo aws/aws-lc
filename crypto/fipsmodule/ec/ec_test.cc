@@ -2207,6 +2207,84 @@ TEST(ECTest, P384S2nBignumABI) {
     }
   }
 }
+
+// Check that the s2n-bignum functions that P-521 calls follow the platform
+// ABI.
+TEST(ECTest, P521S2nBignumABI) {
+  // Any inputs will do. These are the generator G (x, y, z = 1) and the order
+  // n of P-521 and two scalars below n, least significant word first.
+  static const uint64_t kG[27] = {
+      UINT64_C(0xf97e7e31c2e5bd66), UINT64_C(0x3348b3c1856a429b),
+      UINT64_C(0xfe1dc127a2ffa8de), UINT64_C(0xa14b5e77efe75928),
+      UINT64_C(0xf828af606b4d3dba), UINT64_C(0x9c648139053fb521),
+      UINT64_C(0x9e3ecb662395b442), UINT64_C(0x858e06b70404e9cd),
+      UINT64_C(0x00000000000000c6), UINT64_C(0x88be94769fd16650),
+      UINT64_C(0x353c7086a272c240), UINT64_C(0xc550b9013fad0761),
+      UINT64_C(0x97ee72995ef42640), UINT64_C(0x17afbd17273e662c),
+      UINT64_C(0x98f54449579b4468), UINT64_C(0x5c8a5fb42c7d1bd9),
+      UINT64_C(0x39296a789a3bc004), UINT64_C(0x0000000000000118),
+      1, 0, 0, 0, 0, 0, 0, 0, 0};
+  static const uint64_t kOrder[9] = {
+      UINT64_C(0xbb6fb71e91386409), UINT64_C(0x3bb5c9b8899c47ae),
+      UINT64_C(0x7fcc0148f709a5d0), UINT64_C(0x51868783bf2f966b),
+      UINT64_C(0xfffffffffffffffa), UINT64_C(0xffffffffffffffff),
+      UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff),
+      UINT64_C(0x00000000000001ff)};
+  static const uint64_t kA[9] = {
+      UINT64_C(0xbecf28089fec2291), UINT64_C(0xa5c5337e7bca8dd5),
+      UINT64_C(0xc1b8c21664a340e5), UINT64_C(0x0a0e8c7640bc06cb),
+      UINT64_C(0xdcbc25c8588e4cba), UINT64_C(0x0e4ad05869db203d),
+      UINT64_C(0xa4392f970e4d8a6f), UINT64_C(0xc1e6daf640df2969),
+      UINT64_C(0x000000000000019f)};
+  static const uint64_t kB[9] = {
+      UINT64_C(0xa5d5aa0d2c009bb7), UINT64_C(0x1b65a04d1202773d),
+      UINT64_C(0x59f08ff66c0529a5), UINT64_C(0x1a046597fb91a727),
+      UINT64_C(0x82417c6b49f7c699), UINT64_C(0xb474f1f113782aaa),
+      UINT64_C(0x28401ca395f58cd5), UINT64_C(0xea36d3ad1025f532),
+      UINT64_C(0x000000000000016e)};
+  uint64_t res[27], z[9], tmp[27];
+  uint8_t bytes[66];
+
+  // The functions with a single version.
+  CHECK_ABI(bignum_add_p521, z, kA, kB);
+  CHECK_ABI(bignum_sub_p521, z, kA, kB);
+  CHECK_ABI(bignum_neg_p521, z, kA);
+  CHECK_ABI(bignum_tolebytes_p521, bytes, kA);
+  CHECK_ABI(bignum_fromlebytes_p521, z, bytes);
+  CHECK_ABI(bignum_inv_p521, z, kA);
+  CHECK_ABI(bignum_modinv, 9, z, kA, kOrder, tmp);
+
+  // The _alt versions, which run on any CPU.
+  CHECK_ABI(bignum_mul_p521_alt, z, kA, kB);
+  CHECK_ABI(bignum_sqr_p521_alt, z, kA);
+  CHECK_ABI(p521_jdouble_alt, res, kG);
+  // The scalar multiplications are long, and the unwind test, where it is
+  // enabled (x86_64 Linux with libunwind), single-steps every instruction,
+  // so they are checked without it.
+  CHECK_ABI_NO_UNWIND(p521_jscalarmul_alt, res, kA, kG);
+  CHECK_ABI_NO_UNWIND(p521_jscalarmulbase_alt, res, kA);
+  CHECK_ABI_NO_UNWIND(p521_jscalarmuldouble_VARIABLE_TIME_alt, res, kA, kG,
+                      kB);
+
+  // On x86_64 the non-_alt versions need BMI2 and ADX, and
+  // p521_jscalarmulbase also AVX2.
+#if defined(OPENSSL_X86_64)
+  const bool bmi2_adx = CRYPTO_is_BMI2_capable() && CRYPTO_is_ADX_capable();
+  const bool avx2 = CRYPTO_is_AVX2_capable();
+#else
+  const bool bmi2_adx = true, avx2 = true;
+#endif
+  if (bmi2_adx) {
+    CHECK_ABI(bignum_mul_p521, z, kA, kB);
+    CHECK_ABI(bignum_sqr_p521, z, kA);
+    CHECK_ABI(p521_jdouble, res, kG);
+    CHECK_ABI_NO_UNWIND(p521_jscalarmul, res, kA, kG);
+    CHECK_ABI_NO_UNWIND(p521_jscalarmuldouble_VARIABLE_TIME, res, kA, kG, kB);
+    if (avx2) {
+      CHECK_ABI_NO_UNWIND(p521_jscalarmulbase, res, kA);
+    }
+  }
+}
 #endif  // SUPPORTS_ABI_TEST && EC_NISTP_USE_S2N_BIGNUM && !OPENSSL_SMALL
 
 // This a regression test for a P-224 bug, but we may as well run it for all
