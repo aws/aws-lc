@@ -267,6 +267,10 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
     ${S2N_BIGNUM_DIR}/p521/p521_jdouble_alt.S
     ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul.S
     ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul_alt.S
+    ${S2N_BIGNUM_DIR}/p521/p521_jscalarmulbase.S
+    ${S2N_BIGNUM_DIR}/p521/p521_jscalarmulbase_alt.S
+    ${S2N_BIGNUM_DIR}/p521/p521_jscalarmuldouble_VARIABLE_TIME.S
+    ${S2N_BIGNUM_DIR}/p521/p521_jscalarmuldouble_VARIABLE_TIME_alt.S
     ${S2N_BIGNUM_DIR}/p521/bignum_inv_p521.S
 
     ${S2N_BIGNUM_DIR}/curve25519/bignum_mod_n25519.S
@@ -417,6 +421,10 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
         ${S2N_BIGNUM_DIR}/p521/p521_jdouble_alt.S
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul.S
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul_alt.S
+        ${S2N_BIGNUM_DIR}/p521/p521_jscalarmulbase.S
+        ${S2N_BIGNUM_DIR}/p521/p521_jscalarmulbase_alt.S
+        ${S2N_BIGNUM_DIR}/p521/p521_jscalarmuldouble_VARIABLE_TIME.S
+        ${S2N_BIGNUM_DIR}/p521/p521_jscalarmuldouble_VARIABLE_TIME_alt.S
         ${S2N_BIGNUM_DIR}/p521/bignum_inv_p521.S
         ${S2N_BIGNUM_DIR}/curve25519/bignum_madd_n25519_alt.S
         ${S2N_BIGNUM_DIR}/curve25519/edwards25519_decode_alt.S
@@ -466,6 +474,10 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
         ${S2N_BIGNUM_DIR}/p521/p521_jdouble_alt.S
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul.S
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul_alt.S
+        ${S2N_BIGNUM_DIR}/p521/p521_jscalarmulbase.S
+        ${S2N_BIGNUM_DIR}/p521/p521_jscalarmulbase_alt.S
+        ${S2N_BIGNUM_DIR}/p521/p521_jscalarmuldouble_VARIABLE_TIME.S
+        ${S2N_BIGNUM_DIR}/p521/p521_jscalarmuldouble_VARIABLE_TIME_alt.S
         ${S2N_BIGNUM_DIR}/p521/bignum_inv_p521.S
       )
     endif()

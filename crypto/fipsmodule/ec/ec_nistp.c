@@ -17,13 +17,13 @@
 // |----------------------------|
 // | 1. |   x   |   x   |   x*  |
 // | 2. |   x   |   x   |   x*  |
-// | 3. |   x   |   x** |   x*  |
-// | 4. |   x   |   x** |   x*  |
-// | 5. |   x   |   x** |   x*  |
+// | 3. |   x** |   x** |   x*  |
+// | 4. |   x** |   x** |   x*  |
+// | 5. |   x** |   x** |   x*  |
 //  * For P-256, only the Fiat-crypto implementation in p256.c is replaced. 
-//  ** P-384 uses 3., 4. and 5. only without s2n-bignum
-//     (EC_NISTP_USE_S2N_BIGNUM); with it, p384.c calls s2n-bignum's scalar
-//     multiplications instead.
+//  ** P-384 and P-521 use 3., 4. and 5. only without s2n-bignum
+//     (EC_NISTP_USE_S2N_BIGNUM); with it, p384.c and p521.c call
+//     s2n-bignum's scalar multiplications instead.
 
 #include "ec_nistp.h"
 
