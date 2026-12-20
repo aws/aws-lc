@@ -92,15 +92,17 @@ do
    echo "Added ASM prefix header include to ${INTERNAL_HEADER}"
 done
 
-# Keep the Curve25519, Ed25519 and P-384 tables inside the macOS FIPS integrity
-# boundary. AWS-LC hashes __TEXT,__const, not the __DATA,__const used by
-# .const_data.
+# Keep the Curve25519, Ed25519, P-384 and P-521 tables inside the macOS FIPS
+# integrity boundary. AWS-LC hashes __TEXT,__const, not the __DATA,__const
+# used by .const_data.
 echo "Moving x86 and ARM Mach-O constants to __TEXT,__const ..."
 for ASM_FILE in \
   "${SRC}"/x86_att/curve25519/*.S \
   "${SRC}"/arm/curve25519/*.S \
   "${SRC}"/x86_att/p384/*.S \
-  "${SRC}"/arm/p384/*.S; do
+  "${SRC}"/arm/p384/*.S \
+  "${SRC}"/x86_att/p521/*.S \
+  "${SRC}"/arm/p521/*.S; do
   if grep -q '^\.const_data$' "${ASM_FILE}"; then
     TEMP_FILE=$(mktemp)
     sed 's/^\.const_data$/.section __TEXT,__const/' "${ASM_FILE}" > "${TEMP_FILE}"
