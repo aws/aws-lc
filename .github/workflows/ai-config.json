@@ -1,7 +1,7 @@
 {
   "_comment": "Shared Bedrock settings for the repo's AI tooling. Read by the autofix workflow (.github/workflows/autofix_integration_failures.yml) and by util/backport.",
   "aws_region": "us-west-2",
-  "opus": "us.anthropic.claude-opus-5-5",
+  "opus": "us.anthropic.claude-opus-5-6",
   "opus_usd_per_mtok": {
     "inputTokens": 4.00,
     "outputTokens": 20.00,
