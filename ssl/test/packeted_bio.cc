@@ -38,10 +38,11 @@ struct PacketedBio {
     OPENSSL_memset(&timeout, 0, sizeof(timeout));
   }
 
-  bool HasTimeout() const {
-    return timeout.tv_sec != 0 || timeout.tv_usec != 0;
-  }
+  // |timeout| is only meaningful if |has_timeout| is true. A zero timeout is
+  // a valid pending timeout.
+  bool HasTimeout() const { return has_timeout; }
 
+  bool has_timeout = false;
   timeval timeout;
   timeval *clock;
   std::function<bool(timeval *)> get_timeout;
@@ -138,8 +139,9 @@ static int PacketedRead(BIO *bio, char *out, int outl) {
       uint64_t timeout = CRYPTO_load_u64_be(buf);
       timeout /= 1000;  // Convert nanoseconds to microseconds.
 
-      data->timeout.tv_usec = timeout % 1000000;
+      data->has_timeout = true;
       data->timeout.tv_sec = timeout / 1000000;
+      data->timeout.tv_usec = timeout % 1000000;
 
       // Send an ACK to the peer.
       ret = BIO_write(bio->next_bio, &kOpcodeTimeoutAck, 1);
@@ -315,6 +317,7 @@ bool PacketedBioAdvanceClock(BIO *bio) {
   data->clock->tv_usec %= 1000000;
   data->clock->tv_sec += data->timeout.tv_sec;
   OPENSSL_memset(&data->timeout, 0, sizeof(data->timeout));
+  data->has_timeout = false;
   return true;
 }
 
