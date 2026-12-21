@@ -570,6 +570,121 @@ TEST(DTLSMessageBitmapTest, Basic) {
   expect_bitmap(bitmap, {});
 }
 
+TEST(GrowableArrayTest, Append) {
+  GrowableArray<uint8_t> array;
+  ASSERT_TRUE(array.Append({}));
+  EXPECT_TRUE(array.empty());
+
+  // Append more than the default capacity in one call, then small amounts.
+  std::vector<uint8_t> expected;
+  std::vector<uint8_t> big(100, 0xaa);
+  ASSERT_TRUE(array.Append(big));
+  expected.insert(expected.end(), big.begin(), big.end());
+  for (uint8_t i = 0; i < 50; i++) {
+    const uint8_t small[3] = {i, static_cast<uint8_t>(i + 1),
+                              static_cast<uint8_t>(i + 2)};
+    ASSERT_TRUE(array.Append(small));
+    expected.insert(expected.end(), small, small + 3);
+  }
+  EXPECT_EQ(Bytes(expected), Bytes(array.data(), array.size()));
+
+  ASSERT_TRUE(array.Push(0x55));
+  expected.push_back(0x55);
+  EXPECT_EQ(Bytes(expected), Bytes(array.data(), array.size()));
+}
+
+static DTLSHandshakeHeader MakeDTLSHandshakeHeader(uint8_t type, uint16_t seq,
+                                                   uint32_t msg_len) {
+  DTLSHandshakeHeader hdr = DTLSHandshakeHeader();
+  hdr.type = type;
+  hdr.seq = seq;
+  hdr.msg_len = msg_len;
+  return hdr;
+}
+
+// A small first fragment of a large message must not allocate a buffer for the
+// whole message. The buffer is only allocated once enough bytes have arrived
+// that the message could be complete.
+TEST(DTLSIncomingMessageTest, DeferReassemblyBuffer) {
+  constexpr uint32_t kMsgLen = 100000;
+  std::vector<uint8_t> body(kMsgLen);
+  for (size_t i = 0; i < body.size(); i++) {
+    body[i] = static_cast<uint8_t>(i * 7);
+  }
+  auto frag = [&](size_t off, size_t len) {
+    return MakeConstSpan(body).subspan(off, len);
+  };
+
+  DTLSIncomingMessage msg(
+      MakeDTLSHandshakeHeader(SSL3_MT_CERTIFICATE, 3, kMsgLen));
+  EXPECT_EQ(SSL3_MT_CERTIFICATE, msg.type());
+  EXPECT_EQ(3u, msg.seq());
+  EXPECT_EQ(kMsgLen, msg.msg_len());
+
+  SSLMessage out;
+  ASSERT_TRUE(msg.AddFragment(0, frag(0, 10)));
+  EXPECT_FALSE(msg.HasReassemblyBuffer());
+  EXPECT_FALSE(msg.IsComplete());
+  EXPECT_FALSE(msg.GetMessage(&out));
+
+  // Out of order, with a duplicate and an overlap. Still well under |kMsgLen|.
+  ASSERT_TRUE(msg.AddFragment(90000, frag(90000, 10000)));
+  ASSERT_TRUE(msg.AddFragment(0, frag(0, 10)));
+  ASSERT_TRUE(msg.AddFragment(5, frag(5, 20000)));
+  ASSERT_TRUE(msg.AddFragment(0, {}));
+  EXPECT_FALSE(msg.HasReassemblyBuffer());
+  EXPECT_FALSE(msg.IsComplete());
+
+  // About 30,000 bytes are saved, plus six bytes of framing per fragment.
+  // This fragment brings the total past |kMsgLen|, so the buffer is allocated
+  // and the saved fragments are replayed into it. The message is still missing
+  // [20005, 30000).
+  ASSERT_TRUE(msg.AddFragment(30000, frag(30000, 70000)));
+  EXPECT_TRUE(msg.HasReassemblyBuffer());
+  EXPECT_FALSE(msg.IsComplete());
+  EXPECT_FALSE(msg.GetMessage(&out));
+
+  ASSERT_TRUE(msg.AddFragment(20005, frag(20005, 9995)));
+  EXPECT_TRUE(msg.IsComplete());
+  ASSERT_TRUE(msg.GetMessage(&out));
+  EXPECT_EQ(SSL3_MT_CERTIFICATE, out.type);
+  EXPECT_FALSE(out.is_v2_hello);
+  EXPECT_EQ(Bytes(body), Bytes(CBS_data(&out.body), CBS_len(&out.body)));
+  const uint8_t kHeader[DTLS1_HM_HEADER_LENGTH] = {
+      SSL3_MT_CERTIFICATE, 0x01, 0x86, 0xa0, 0x00, 0x03,
+      0x00,                0x00, 0x00, 0x01, 0x86, 0xa0};
+  ASSERT_EQ(DTLS1_HM_HEADER_LENGTH + kMsgLen, CBS_len(&out.raw));
+  EXPECT_EQ(Bytes(kHeader), Bytes(CBS_data(&out.raw), DTLS1_HM_HEADER_LENGTH));
+
+  // Fragments after completion are ignored.
+  ASSERT_TRUE(msg.AddFragment(0, frag(0, 10)));
+  EXPECT_TRUE(msg.IsComplete());
+}
+
+// A message that arrives in one fragment switches to the buffer immediately.
+TEST(DTLSIncomingMessageTest, SingleFragment) {
+  const uint8_t kBody[] = {1, 2, 3, 4, 5};
+  DTLSIncomingMessage msg(
+      MakeDTLSHandshakeHeader(SSL3_MT_FINISHED, 0, sizeof(kBody)));
+  ASSERT_TRUE(msg.AddFragment(0, kBody));
+  EXPECT_TRUE(msg.HasReassemblyBuffer());
+  SSLMessage out;
+  ASSERT_TRUE(msg.GetMessage(&out));
+  EXPECT_EQ(Bytes(kBody), Bytes(CBS_data(&out.body), CBS_len(&out.body)));
+}
+
+TEST(DTLSIncomingMessageTest, Empty) {
+  DTLSIncomingMessage msg(
+      MakeDTLSHandshakeHeader(SSL3_MT_SERVER_HELLO_DONE, 1, 0));
+  EXPECT_FALSE(msg.IsComplete());
+  ASSERT_TRUE(msg.AddFragment(0, {}));
+  EXPECT_TRUE(msg.IsComplete());
+  SSLMessage out;
+  ASSERT_TRUE(msg.GetMessage(&out));
+  EXPECT_EQ(0u, CBS_len(&out.body));
+  EXPECT_EQ(static_cast<size_t>(DTLS1_HM_HEADER_LENGTH), CBS_len(&out.raw));
+}
+
 TEST(MRUQueueTest, Basic) {
   // Use a complex type to confirm the queue handles them correctly.
   MRUQueue<std::unique_ptr<int>, 8> queue;
