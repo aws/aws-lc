@@ -2924,6 +2924,8 @@ OPENSSL_EXPORT int SSL_get_server_tmp_key(SSL *ssl, EVP_PKEY **out_key);
 // back after decode.
 // WARNING: BIO |ssl->rbio| and |ssl->wbio| are not encoded.
 // WARNING: STACK_OF(SSL_CIPHER) |ssl->client_cipher_suites| is not encoded.
+// The handshake signatures reported by |SSL_get0_signature_name|,
+// |SSL_get0_peer_signature_name|, and |SSL_get_signature_nid| are not encoded.
 //
 // Initial implementation of this API is made by Evgeny Potemkin.
 OPENSSL_EXPORT int SSL_to_bytes(const SSL *in, uint8_t **out_data,
@@ -5192,6 +5194,30 @@ OPENSSL_EXPORT int SSL_get_peer_signature_nid(const SSL *ssl, int *psig_nid);
 OPENSSL_EXPORT int SSL_get_peer_signature_type_nid(const SSL *ssl,
                                                    int *psigtype_nid);
 
+// SSL_get0_peer_signature_name sets |*out| to the IANA name of the peer's
+// verified handshake signature scheme. For legacy RSA signatures (before
+// TLS 1.2), it uses OpenSSL's name "rsa_pkcs1_md5_sha1". The caller must not
+// free the returned string.
+//
+// It returns one on success. It returns zero and leaves |*out| unchanged if
+// the current handshake has no verified peer signature (including on
+// resumption), the name is unavailable, or |out| is NULL. Unlike
+// |SSL_get_peer_signature_algorithm|, it does not report signatures from a
+// previous handshake.
+OPENSSL_EXPORT int SSL_get0_peer_signature_name(const SSL *ssl,
+                                               const char **out);
+
+// SSL_get0_signature_name is like |SSL_get0_peer_signature_name|, but reports
+// the signature generated for the local endpoint's handshake message.
+OPENSSL_EXPORT int SSL_get0_signature_name(const SSL *ssl, const char **out);
+
+// SSL_get_signature_nid sets |*out| to the NID of the digest used to sign
+// the local handshake message, or |NID_undef| if the signature scheme uses
+// no separate digest (e.g. Ed25519). It returns one on success. It returns
+// zero and leaves |*out| unchanged if the current handshake has no local
+// signature (including on resumption) or |out| is NULL.
+OPENSSL_EXPORT int SSL_get_signature_nid(const SSL *ssl, int *out);
+
 // SSL_get_client_random writes up to |max_out| bytes of the most recent
 // handshake's client_random to |out| and returns the number of bytes written.
 // If |max_out| is zero, it returns the size of the client_random.
@@ -6460,12 +6486,15 @@ OPENSSL_EXPORT OPENSSL_DEPRECATED int SSL_set_tmp_rsa(SSL *ssl, const RSA *rsa);
 #define SSL_clear_options SSL_clear_options
 #define SSL_get0_certificate_types SSL_get0_certificate_types
 #define SSL_get0_chain_certs SSL_get0_chain_certs
+#define SSL_get0_peer_signature_name SSL_get0_peer_signature_name
+#define SSL_get0_signature_name SSL_get0_signature_name
 #define SSL_get_max_cert_list SSL_get_max_cert_list
 #define SSL_get_mode SSL_get_mode
 #define SSL_get_negotiated_group SSL_get_negotiated_group
 #define SSL_get_options SSL_get_options
 #define SSL_get_secure_renegotiation_support \
   SSL_get_secure_renegotiation_support
+#define SSL_get_signature_nid SSL_get_signature_nid
 #define SSL_need_tmp_RSA SSL_need_tmp_RSA
 #define SSL_num_renegotiations SSL_num_renegotiations
 #define SSL_session_reused SSL_session_reused

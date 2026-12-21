@@ -1140,7 +1140,8 @@ static enum ssl_hs_wait_t do_send_server_key_exchange(SSL_HANDSHAKE *hs) {
 
   // Add a signature. The signature algorithm is determined earlier during
   // certificate selection.
-  if (ssl_cipher_uses_certificate_auth(hs->new_cipher)) {
+  const bool should_sign = ssl_cipher_uses_certificate_auth(hs->new_cipher);
+  if (should_sign) {
     if (ssl_protocol_version(ssl) >= TLS1_2_VERSION) {
       if (!CBB_add_u16(&body, hs->signature_algorithm)) {
         OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
@@ -1177,6 +1178,9 @@ static enum ssl_hs_wait_t do_send_server_key_exchange(SSL_HANDSHAKE *hs) {
     return ssl_hs_error;
   }
 
+  if (should_sign) {
+    ssl->s3->local_handshake_signature = hs->signature_algorithm;
+  }
   hs->server_params.Reset();
 
   hs->state = state12_send_server_hello_done;
@@ -1582,6 +1586,8 @@ static enum ssl_hs_wait_t do_read_client_certificate_verify(SSL_HANDSHAKE *hs) {
     ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_DECRYPT_ERROR);
     return ssl_hs_error;
   }
+
+  ssl->s3->peer_handshake_signature = signature_algorithm;
 
   // The handshake buffer is no longer necessary, and we may hash the current
   // message.
