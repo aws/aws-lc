@@ -2959,7 +2959,8 @@ OPENSSL_EXPORT int SSL_to_bytes(const SSL *in, uint8_t **out_data,
 // returns a newly-allocated |SSL| on success or NULL on error.
 // The |SSL| is marked with handshake finished. |in| and |in_len| should
 // come from |out_data| and |out_len| of |SSL_to_bytes|. In other words,
-// |SSL_from_bytes| should be called after |SSL_to_bytes|.
+// |SSL_from_bytes| should be called after |SSL_to_bytes|. |ctx| must be a TLS
+// context; it returns NULL if |ctx| is a DTLS or QUIC context.
 //
 // CAUTION: This function deserializes an encoded TLS 1.2/1.3 established
 // connection so that the communication may continue on the previously
