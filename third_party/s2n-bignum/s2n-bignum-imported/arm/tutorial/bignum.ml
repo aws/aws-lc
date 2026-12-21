@@ -105,9 +105,9 @@ let BIGNUM_SPEC = prove(
        prove `~(a = b)`. *)
     SUBGOAL_THEN `~(a:num = b)` (fun th -> REWRITE_TAC[th]) THEN
     MAP_EVERY EXPAND_TAC ["a";"b"] THEN
-    (* VAL_WORD_SUB_EQ_0: |- !x y. val (word_sub x y) = 0 <=> val x = val y) *)
+    (* VAL_WORD_SUB_EQ_0: |- forall x y. val (word_sub x y) = 0 <=> val x = val y) *)
     RULE_ASSUM_TAC (REWRITE_RULE [VAL_WORD_SUB_EQ_0]) THEN
-    (* EQ_DIVMOD: |- !p m n. m DIV p = n DIV p /\ m MOD p = n MOD p <=> m = n *)
+    (* EQ_DIVMOD: |- forall p m n. m DIV p = n DIV p /\ m MOD p = n MOD p <=> m = n *)
     ONCE_REWRITE_TAC[SPEC `2 EXP 64` (GSYM EQ_DIVMOD)] THEN
     (* The first '.. DIV .. = .. DIV ..' part is irelevant. *)
     MATCH_MP_TAC (TAUT (`~Q ==> ~(P /\ Q)`)) THEN
@@ -134,9 +134,9 @@ let BIGNUM_SPEC = prove(
     (* Proof pattern is similar to the first branch case *)
     SUBGOAL_THEN `~(a:num = b)` (fun th -> REWRITE_TAC[th]) THEN
     MAP_EVERY EXPAND_TAC ["a";"b"] THEN
-    (* VAL_WORD_SUB_EQ_0: |- !x y. val (word_sub x y) = 0 <=> val x = val y) *)
+    (* VAL_WORD_SUB_EQ_0: |- forall x y. val (word_sub x y) = 0 <=> val x = val y) *)
     RULE_ASSUM_TAC (REWRITE_RULE [VAL_WORD_SUB_EQ_0]) THEN
-    (* EQ_DIVMOD: |- !p m n. m DIV p = n DIV p /\ m MOD p = n MOD p <=> m = n *)
+    (* EQ_DIVMOD: |- forall p m n. m DIV p = n DIV p /\ m MOD p = n MOD p <=> m = n *)
     ONCE_REWRITE_TAC[SPEC `2 EXP 64` (GSYM EQ_DIVMOD)] THEN
     (* The second '.. MOD .. = .. MOD ..' part is irelevant. *)
     MATCH_MP_TAC (TAUT (`~P ==> ~(P /\ Q)`)) THEN

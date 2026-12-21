@@ -47,18 +47,23 @@
 // NSPACE is the total stack needed for these temporaries
 
 #define z2 (NUMSIZE*0)(%rsp)
-#define y2 (NUMSIZE*1)(%rsp)
-#define x2p (NUMSIZE*2)(%rsp)
+#define dx2 (NUMSIZE*0)(%rsp)
+
+#define t1 (NUMSIZE*1)(%rsp)
+#define x2p (NUMSIZE*1)(%rsp)
+
+#define t3 (NUMSIZE*2)(%rsp)
+#define t4 (NUMSIZE*2)(%rsp)
+
+#define t2 (NUMSIZE*3)(%rsp)
 #define xy2 (NUMSIZE*3)(%rsp)
 
-#define y4 (NUMSIZE*4)(%rsp)
-#define t2 (NUMSIZE*4)(%rsp)
+#define y2 (NUMSIZE*4)(%rsp)
 
-#define dx2 (NUMSIZE*5)(%rsp)
-#define t1 (NUMSIZE*5)(%rsp)
+#define d (NUMSIZE*5)(%rsp)
+#define x4p (NUMSIZE*5)(%rsp)
 
-#define d (NUMSIZE*6)(%rsp)
-#define x4p (NUMSIZE*6)(%rsp)
+#define y4 (NUMSIZE*6)(%rsp)
 
 #define tmp (NUMSIZE*7)(%rsp)
 
@@ -1004,6 +1009,230 @@
         adcq    $0, %rcx ;                          \
         movq    %rcx, 0x40+P0
 
+// Weak squaring not fully reducing: as sqr_p521 but without the final
+// correction, so for an input <= p_521 the result is < 2 * p_521
+
+#define weaksqr_p521(P0,P1)                     \
+        xorl    %ecx, %ecx ;                        \
+        movq    P1, %rdx ;                       \
+        mulxq   0x8+P1, %r9, %rax ;                \
+        movq    %r9, 512(%rsp) ;                   \
+        mulxq   0x10+P1, %r10, %rbx ;              \
+        adcxq   %rax, %r10 ;                        \
+        movq    %r10, 520(%rsp) ;                  \
+        mulxq   0x18+P1, %r11, %rax ;              \
+        adcxq   %rbx, %r11 ;                        \
+        mulxq   0x20+P1, %r12, %rbx ;              \
+        adcxq   %rax, %r12 ;                        \
+        mulxq   0x28+P1, %r13, %rax ;              \
+        adcxq   %rbx, %r13 ;                        \
+        mulxq   0x30+P1, %r14, %rbx ;              \
+        adcxq   %rax, %r14 ;                        \
+        mulxq   0x38+P1, %r15, %r8 ;               \
+        adcxq   %rbx, %r15 ;                        \
+        adcxq   %rcx, %r8 ;                         \
+        xorl    %ecx, %ecx ;                        \
+        movq    0x8+P1, %rdx ;                   \
+        mulxq   0x10+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r11 ;                        \
+        adoxq   %rbx, %r12 ;                        \
+        movq    %r11, 528(%rsp) ;                  \
+        mulxq   0x18+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r12 ;                        \
+        adoxq   %rbx, %r13 ;                        \
+        movq    %r12, 536(%rsp) ;                  \
+        mulxq   0x20+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r13 ;                        \
+        adoxq   %rbx, %r14 ;                        \
+        mulxq   0x28+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r14 ;                        \
+        adoxq   %rbx, %r15 ;                        \
+        mulxq   0x30+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r15 ;                        \
+        adoxq   %rbx, %r8 ;                         \
+        mulxq   0x38+P1, %rax, %r9 ;               \
+        adcxq   %rax, %r8 ;                         \
+        adoxq   %rcx, %r9 ;                         \
+        movq    0x20+P1, %rdx ;                  \
+        mulxq   0x28+P1, %rax, %r10 ;              \
+        adcxq   %rax, %r9 ;                         \
+        adoxq   %rcx, %r10 ;                        \
+        adcxq   %rcx, %r10 ;                        \
+        xorl    %ecx, %ecx ;                        \
+        movq    0x10+P1, %rdx ;                  \
+        mulxq   0x18+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r13 ;                        \
+        adoxq   %rbx, %r14 ;                        \
+        movq    %r13, 544(%rsp) ;                  \
+        mulxq   0x20+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r14 ;                        \
+        adoxq   %rbx, %r15 ;                        \
+        movq    %r14, 552(%rsp) ;                  \
+        mulxq   0x28+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r15 ;                        \
+        adoxq   %rbx, %r8 ;                         \
+        mulxq   0x30+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r8 ;                         \
+        adoxq   %rbx, %r9 ;                         \
+        mulxq   0x38+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r9 ;                         \
+        adoxq   %rbx, %r10 ;                        \
+        movq    0x30+P1, %rdx ;                  \
+        mulxq   0x20+P1, %rax, %r11 ;              \
+        adcxq   %rax, %r10 ;                        \
+        adoxq   %rcx, %r11 ;                        \
+        mulxq   0x28+P1, %rax, %r12 ;              \
+        adcxq   %rax, %r11 ;                        \
+        adoxq   %rcx, %r12 ;                        \
+        adcxq   %rcx, %r12 ;                        \
+        xorl    %ecx, %ecx ;                        \
+        movq    0x18+P1, %rdx ;                  \
+        mulxq   0x20+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r15 ;                        \
+        adoxq   %rbx, %r8 ;                         \
+        movq    %r15, 560(%rsp) ;                  \
+        mulxq   0x28+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r8 ;                         \
+        adoxq   %rbx, %r9 ;                         \
+        mulxq   0x30+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r9 ;                         \
+        adoxq   %rbx, %r10 ;                        \
+        mulxq   0x38+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r10 ;                        \
+        adoxq   %rbx, %r11 ;                        \
+        movq    0x38+P1, %rdx ;                  \
+        mulxq   0x20+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r11 ;                        \
+        adoxq   %rbx, %r12 ;                        \
+        mulxq   0x28+P1, %rax, %r13 ;              \
+        adcxq   %rax, %r12 ;                        \
+        adoxq   %rcx, %r13 ;                        \
+        mulxq   0x30+P1, %rax, %r14 ;              \
+        adcxq   %rax, %r13 ;                        \
+        adoxq   %rcx, %r14 ;                        \
+        adcxq   %rcx, %r14 ;                        \
+        xorl    %ecx, %ecx ;                        \
+        movq    P1, %rdx ;                       \
+        mulxq   %rdx, %rax, %rbx ;                    \
+        movq    %rax, 504(%rsp) ;                  \
+        movq    512(%rsp), %rax ;                  \
+        adcxq   %rax, %rax ;                        \
+        adoxq   %rbx, %rax ;                        \
+        movq    %rax, 512(%rsp) ;                  \
+        movq    520(%rsp), %rax ;                  \
+        movq    0x8+P1, %rdx ;                   \
+        mulxq   %rdx, %rdx, %rbx ;                    \
+        adcxq   %rax, %rax ;                        \
+        adoxq   %rdx, %rax ;                        \
+        movq    %rax, 520(%rsp) ;                  \
+        movq    528(%rsp), %rax ;                  \
+        adcxq   %rax, %rax ;                        \
+        adoxq   %rbx, %rax ;                        \
+        movq    %rax, 528(%rsp) ;                  \
+        movq    536(%rsp), %rax ;                  \
+        movq    0x10+P1, %rdx ;                  \
+        mulxq   %rdx, %rdx, %rbx ;                    \
+        adcxq   %rax, %rax ;                        \
+        adoxq   %rdx, %rax ;                        \
+        movq    %rax, 536(%rsp) ;                  \
+        movq    544(%rsp), %rax ;                  \
+        adcxq   %rax, %rax ;                        \
+        adoxq   %rbx, %rax ;                        \
+        movq    %rax, 544(%rsp) ;                  \
+        movq    552(%rsp), %rax ;                  \
+        movq    0x18+P1, %rdx ;                  \
+        mulxq   %rdx, %rdx, %rbx ;                    \
+        adcxq   %rax, %rax ;                        \
+        adoxq   %rdx, %rax ;                        \
+        movq    %rax, 552(%rsp) ;                  \
+        movq    560(%rsp), %rax ;                  \
+        adcxq   %rax, %rax ;                        \
+        adoxq   %rbx, %rax ;                        \
+        movq    %rax, 560(%rsp) ;                  \
+        movq    0x20+P1, %rdx ;                  \
+        mulxq   %rdx, %rdx, %rbx ;                    \
+        adcxq   %r8, %r8 ;                          \
+        adoxq   %rdx, %r8 ;                         \
+        adcxq   %r9, %r9 ;                          \
+        adoxq   %rbx, %r9 ;                         \
+        movq    0x28+P1, %rdx ;                  \
+        mulxq   %rdx, %rdx, %rbx ;                    \
+        adcxq   %r10, %r10 ;                        \
+        adoxq   %rdx, %r10 ;                        \
+        adcxq   %r11, %r11 ;                        \
+        adoxq   %rbx, %r11 ;                        \
+        movq    0x30+P1, %rdx ;                  \
+        mulxq   %rdx, %rdx, %rbx ;                    \
+        adcxq   %r12, %r12 ;                        \
+        adoxq   %rdx, %r12 ;                        \
+        adcxq   %r13, %r13 ;                        \
+        adoxq   %rbx, %r13 ;                        \
+        movq    0x38+P1, %rdx ;                  \
+        mulxq   %rdx, %rdx, %r15 ;                    \
+        adcxq   %r14, %r14 ;                        \
+        adoxq   %rdx, %r14 ;                        \
+        adcxq   %rcx, %r15 ;                        \
+        adoxq   %rcx, %r15 ;                        \
+        movq    0x40+P1, %rdx ;                  \
+        movq    %rdx, %rcx ;                        \
+        imulq   %rcx, %rcx ;                        \
+        addq    %rdx, %rdx ;                        \
+        mulxq   P1, %rax, %rbx ;                   \
+        adcxq   %rax, %r8 ;                         \
+        adoxq   %rbx, %r9 ;                         \
+        mulxq   0x8+P1, %rax, %rbx ;               \
+        adcxq   %rax, %r9 ;                         \
+        adoxq   %rbx, %r10 ;                        \
+        mulxq   0x10+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r10 ;                        \
+        adoxq   %rbx, %r11 ;                        \
+        mulxq   0x18+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r11 ;                        \
+        adoxq   %rbx, %r12 ;                        \
+        mulxq   0x20+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r12 ;                        \
+        adoxq   %rbx, %r13 ;                        \
+        mulxq   0x28+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r13 ;                        \
+        adoxq   %rbx, %r14 ;                        \
+        mulxq   0x30+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r14 ;                        \
+        adoxq   %rbx, %r15 ;                        \
+        mulxq   0x38+P1, %rax, %rbx ;              \
+        adcxq   %rax, %r15 ;                        \
+        adoxq   %rbx, %rcx ;                        \
+        adcq    $0x0, %rcx ;                        \
+        movq    %r8, %rax ;                         \
+        andq    $0x1ff, %rax ;                      \
+        shrdq   $0x9, %r9, %r8 ;                      \
+        shrdq   $0x9, %r10, %r9 ;                     \
+        shrdq   $0x9, %r11, %r10 ;                    \
+        shrdq   $0x9, %r12, %r11 ;                    \
+        shrdq   $0x9, %r13, %r12 ;                    \
+        shrdq   $0x9, %r14, %r13 ;                    \
+        shrdq   $0x9, %r15, %r14 ;                    \
+        shrdq   $0x9, %rcx, %r15 ;                    \
+        shrq    $0x9, %rcx ;                        \
+        addq    %rax, %rcx ;                        \
+        addq    504(%rsp), %r8 ;                   \
+        movq    %r8, P0 ;                        \
+        adcq    512(%rsp), %r9 ;                   \
+        movq    %r9, 0x8+P0 ;                    \
+        adcq    520(%rsp), %r10 ;                  \
+        movq    %r10, 0x10+P0 ;                  \
+        adcq    528(%rsp), %r11 ;                  \
+        movq    %r11, 0x18+P0 ;                  \
+        adcq    536(%rsp), %r12 ;                  \
+        movq    %r12, 0x20+P0 ;                  \
+        adcq    544(%rsp), %r13 ;                  \
+        movq    %r13, 0x28+P0 ;                  \
+        adcq    552(%rsp), %r14 ;                  \
+        movq    %r14, 0x30+P0 ;                  \
+        adcq    560(%rsp), %r15 ;                  \
+        movq    %r15, 0x38+P0 ;                  \
+        adcq    $0, %rcx ;                          \
+        movq    %rcx, 0x40+P0
+
 // P0 = C * P1 - D * P2 == C * P1 + D * (p_521 - P2)
 
 #define cmsub_p521(P0,C,P1,D,P2)                \
@@ -1285,6 +1514,116 @@
         andq    $0x1FF, %rbx ;                     \
         movq    %rbx, 64+P0
 
+// P0 = P1 - P2 - P3 (mod p_521), fully reduced, assuming P1 < 2^522 (so it
+// can be the weakly reduced result of weaksqr_p521) and P2, P3 <= p_521.
+// It computes s = P1 + (p_521 - P2) + (p_521 - P3) < 2^523, where p_521 - x
+// is x with its 521 bits complemented: NOT is applied to all words, which
+// leaves the top word of the sum 2 * 0x200 too small (mod 2^64), corrected
+// by adding 0x400 at the end. Then, writing s = 2^521 * h + l, it computes
+// l + h (mod p_521) using the same carry detection as cmsub_p521.
+
+#define sub3w_p521(P0,P1,P2,P3)                 \
+        xorl    %eax, %eax ;                       \
+        movq    P1, %r8 ;                       \
+        movq    P2, %rax ;                      \
+        notq    %rax;                            \
+        movq    P3, %rdx ;                      \
+        notq    %rdx;                            \
+        adcxq   %rax, %r8 ;                        \
+        adoxq   %rdx, %r8 ;                        \
+        movq    8+P1, %r9 ;                     \
+        movq    8+P2, %rax ;                    \
+        notq    %rax;                            \
+        movq    8+P3, %rdx ;                    \
+        notq    %rdx;                            \
+        adcxq   %rax, %r9 ;                        \
+        adoxq   %rdx, %r9 ;                        \
+        movq    16+P1, %r10 ;                   \
+        movq    16+P2, %rax ;                   \
+        notq    %rax;                            \
+        movq    16+P3, %rdx ;                   \
+        notq    %rdx;                            \
+        adcxq   %rax, %r10 ;                       \
+        adoxq   %rdx, %r10 ;                       \
+        movq    24+P1, %r11 ;                   \
+        movq    24+P2, %rax ;                   \
+        notq    %rax;                            \
+        movq    24+P3, %rdx ;                   \
+        notq    %rdx;                            \
+        adcxq   %rax, %r11 ;                       \
+        adoxq   %rdx, %r11 ;                       \
+        movq    32+P1, %r12 ;                   \
+        movq    32+P2, %rax ;                   \
+        notq    %rax;                            \
+        movq    32+P3, %rdx ;                   \
+        notq    %rdx;                            \
+        adcxq   %rax, %r12 ;                       \
+        adoxq   %rdx, %r12 ;                       \
+        movq    40+P1, %r13 ;                   \
+        movq    40+P2, %rax ;                   \
+        notq    %rax;                            \
+        movq    40+P3, %rdx ;                   \
+        notq    %rdx;                            \
+        adcxq   %rax, %r13 ;                       \
+        adoxq   %rdx, %r13 ;                       \
+        movq    48+P1, %r14 ;                   \
+        movq    48+P2, %rax ;                   \
+        notq    %rax;                            \
+        movq    48+P3, %rdx ;                   \
+        notq    %rdx;                            \
+        adcxq   %rax, %r14 ;                       \
+        adoxq   %rdx, %r14 ;                       \
+        movq    56+P1, %r15 ;                   \
+        movq    56+P2, %rax ;                   \
+        notq    %rax;                            \
+        movq    56+P3, %rdx ;                   \
+        notq    %rdx;                            \
+        adcxq   %rax, %r15 ;                       \
+        adoxq   %rdx, %r15 ;                       \
+        movq    64+P1, %rbx ;                   \
+        movq    64+P2, %rax ;                   \
+        notq    %rax;                            \
+        movq    64+P3, %rdx ;                   \
+        notq    %rdx;                            \
+        adcxq   %rax, %rbx ;                       \
+        adoxq   %rdx, %rbx ;                       \
+        leaq    0x400(%rbx), %rbx ;               \
+        movq    %r9, %rax ;                        \
+        andq    %r10, %rax ;                       \
+        andq    %r11, %rax ;                       \
+        andq    %r12, %rax ;                       \
+        andq    %r13, %rax ;                       \
+        andq    %r14, %rax ;                       \
+        andq    %r15, %rax ;                       \
+        movq    %rbx, %rdx ;                       \
+        shrq    $9, %rdx ;                         \
+        orq     $~0x1FF, %rbx ;                    \
+        leaq    1(%rdx), %rcx ;                   \
+        addq    %r8, %rcx ;                        \
+        movl    $0, %ecx ;                         \
+        adcq    %rcx, %rax ;                       \
+        movq    %rbx, %rax ;                       \
+        adcq    %rcx, %rax ;                       \
+        adcq    %rdx, %r8 ;                        \
+        movq    %r8, P0 ;                       \
+        adcq    %rcx, %r9 ;                        \
+        movq    %r9, 8+P0 ;                     \
+        adcq    %rcx, %r10 ;                       \
+        movq    %r10, 16+P0 ;                   \
+        adcq    %rcx, %r11 ;                       \
+        movq    %r11, 24+P0 ;                   \
+        adcq    %rcx, %r12 ;                       \
+        movq    %r12, 32+P0 ;                   \
+        adcq    %rcx, %r13 ;                       \
+        movq    %r13, 40+P0 ;                   \
+        adcq    %rcx, %r14 ;                       \
+        movq    %r14, 48+P0 ;                   \
+        adcq    %rcx, %r15 ;                       \
+        movq    %r15, 56+P0 ;                   \
+        adcq    %rcx, %rbx ;                       \
+        andq    $0x1FF, %rbx ;                     \
+        movq    %rbx, 64+P0
+
 S2N_BN_SYMBOL(p521_jdouble):
         CFI_START
         _CET_ENDBR
@@ -1306,46 +1645,46 @@ S2N_BN_SYMBOL(p521_jdouble):
 
         CFI_DEC_RSP(NSPACE)
 
-// Main code, just a sequence of basic field operations
+// Main code, just a sequence of basic field operations. The order puts
+// the additions and subtractions, and other independent operations,
+// between dependent multiplications and squarings where possible.
 
 // z2 = z^2
-// y2 = y^2
 
         sqr_p521(z2,z_1)
+
+// t1 = x + z^2
+// t3 = y + z
+// t2 = x - z^2
+// y2 = y^2
+
+        add_p521(t1,x_1,z2)
+        add_p521(t3,y_1,z_1)
+        sub_p521(t2,x_1,z2)
         sqr_p521(y2,y_1)
 
 // x2p = x^2 - z^4 = (x + z^2) * (x - z^2)
-
-        add_p521(t1,x_1,z2)
-        sub_p521(t2,x_1,z2)
-        mul_p521(x2p,t1,t2)
-
-// t1 = y + z
-// x4p = x2p^2
 // xy2 = x * y^2
+// x4p = x2p^2
 
-        add_p521(t1,y_1,z_1)
-        sqr_p521(x4p,x2p)
+        mul_p521(x2p,t1,t2)
         weakmul_p521(xy2,x_1,y2)
+        sqr_p521(x4p,x2p)
 
-// t2 = (y + z)^2
+// t4 = (y + z)^2, only weakly reduced since it is used just for z_3
 
-        sqr_p521(t2,t1)
+        weaksqr_p521(t4,t3)
 
 // d = 12 * xy2 - 9 * x4p
-// t1 = y^2 + 2 * y * z
-
-        cmsub_p521(d,12,xy2,9,x4p)
-        sub_p521(t1,t2,z2)
-
 // y4 = y^4
 
+        cmsub_p521(d,12,xy2,9,x4p)
         sqr_p521(y4,y2)
 
-// z_3' = 2 * y * z
+// z_3' = 2 * y * z = (y + z)^2 - z^2 - y^2
 // dx2 = d * x2p
 
-        sub_p521(z_3,t1,y2)
+        sub3w_p521(z_3,t4,z2,y2)
         weakmul_p521(dx2,d,x2p)
 
 // x' = 4 * xy2 - d

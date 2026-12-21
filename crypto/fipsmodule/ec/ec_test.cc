@@ -25,10 +25,19 @@
 #include <openssl/span.h>
 
 #include "../../ec_extra/internal.h"
+#include "../../test/abi_test.h"
 #include "../../test/file_test.h"
 #include "../../test/test_util.h"
 #include "../bn/internal.h"
+#include "../cpucap/internal.h"
+#include "ec_nistp.h"
 #include "internal.h"
+
+#if defined(EC_NISTP_USE_S2N_BIGNUM) && !defined(OPENSSL_SMALL)
+extern "C" {
+#include "../../../third_party/s2n-bignum/s2n-bignum_aws-lc.h"
+}
+#endif
 
 
 // kECKeyWithoutPublic is an ECPrivateKey with the optional publicKey field
@@ -1958,6 +1967,325 @@ TEST_P(ECCurveTest, DoubleSpecialCase) {
       ec_point_mul_scalar_public(group(), &p->raw, &one, &g->raw, &one));
   EXPECT_EQ(0, EC_POINT_cmp(group(), p.get(), two_g.get(), nullptr));
 }
+
+// Test the scalar inversion methods against |BN_mod_inverse| on boundary and
+// random inputs. They are called through |EC_METHOD|, as
+// |ec_scalar_inv0_montgomery| and |ec_scalar_to_montgomery_inv_vartime| do,
+// since those are not exported from shared builds.
+TEST_P(ECCurveTest, ScalarInverse) {
+  const EC_METHOD *meth = group()->meth;
+  const BIGNUM *order = EC_GROUP_get0_order(group());
+  bssl::UniquePtr<BN_CTX> ctx(BN_CTX_new());
+  ASSERT_TRUE(ctx);
+
+  // |scalar_inv0_montgomery| takes and returns Montgomery form, so it maps a
+  // to a^-1 * R^2, while |scalar_to_montgomery_inv_vartime| maps a to
+  // a^-1 * R, where R = 2^(BN_BITS2 * width) is the Montgomery factor.
+  bssl::UniquePtr<BIGNUM> r(BN_new()), rr(BN_new());
+  ASSERT_TRUE(r);
+  ASSERT_TRUE(rr);
+  ASSERT_TRUE(BN_set_bit(r.get(), BN_BITS2 * order->width));
+  ASSERT_TRUE(BN_nnmod(r.get(), r.get(), order, ctx.get()));
+  ASSERT_TRUE(BN_mod_mul(rr.get(), r.get(), r.get(), order, ctx.get()));
+
+  auto scalar_to_bn = [&](const EC_SCALAR *s) -> bssl::UniquePtr<BIGNUM> {
+    uint8_t buf[EC_MAX_BYTES];
+    size_t len;
+    ec_scalar_to_bytes(group(), buf, &len, s);
+    return bssl::UniquePtr<BIGNUM>(BN_bin2bn(buf, len, nullptr));
+  };
+
+  auto check = [&](const BIGNUM *a) {
+    bssl::UniquePtr<char> hex(BN_bn2hex(a));
+    SCOPED_TRACE(hex.get());
+    EC_SCALAR a_scalar, out;
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &a_scalar, a));
+
+    // |scalar_inv0_montgomery| must not leak its input, even whether it is
+    // zero. With CONSTANT_TIME_VALIDATION, valgrind checks that here.
+    EC_SCALAR secret = a_scalar;
+    CONSTTIME_SECRET(&secret, sizeof(secret));
+    meth->scalar_inv0_montgomery(group(), &out, &secret);
+    CONSTTIME_DECLASSIFY(&out, sizeof(out));
+    bssl::UniquePtr<BIGNUM> got = scalar_to_bn(&out);
+    ASSERT_TRUE(got);
+    if (BN_is_zero(a)) {
+      EXPECT_TRUE(BN_is_zero(got.get()));
+      EXPECT_FALSE(
+          meth->scalar_to_montgomery_inv_vartime(group(), &out, &a_scalar));
+      return;
+    }
+
+    bssl::UniquePtr<BIGNUM> inv(BN_new()), want(BN_new());
+    ASSERT_TRUE(inv);
+    ASSERT_TRUE(want);
+    ASSERT_TRUE(BN_mod_inverse(inv.get(), a, order, ctx.get()));
+    ASSERT_TRUE(BN_mod_mul(want.get(), inv.get(), rr.get(), order, ctx.get()));
+    EXPECT_EQ(0, BN_cmp(want.get(), got.get()));
+
+    ASSERT_TRUE(
+        meth->scalar_to_montgomery_inv_vartime(group(), &out, &a_scalar));
+    got = scalar_to_bn(&out);
+    ASSERT_TRUE(got);
+    ASSERT_TRUE(BN_mod_mul(want.get(), inv.get(), r.get(), order, ctx.get()));
+    EXPECT_EQ(0, BN_cmp(want.get(), got.get()));
+  };
+
+  bssl::UniquePtr<BIGNUM> a(BN_new());
+  ASSERT_TRUE(a);
+  for (BN_ULONG w : {0, 1, 2, 3, 0xffff}) {
+    ASSERT_TRUE(BN_set_word(a.get(), w));
+    check(a.get());
+    ASSERT_TRUE(BN_sub(a.get(), order, a.get()));
+    if (!BN_is_zero(a.get()) && BN_cmp(a.get(), order) < 0) {
+      check(a.get());  // n - w
+    }
+  }
+  // (n - 1) / 2, (n + 1) / 2, and powers of two.
+  ASSERT_TRUE(BN_rshift1(a.get(), order));
+  check(a.get());
+  ASSERT_TRUE(BN_add_word(a.get(), 1));
+  check(a.get());
+  for (unsigned i = 0; i < BN_num_bits(order); i += 37) {
+    ASSERT_TRUE(BN_set_word(a.get(), 0));
+    ASSERT_TRUE(BN_set_bit(a.get(), static_cast<int>(i)));
+    check(a.get());
+  }
+  for (int i = 0; i < 100; i++) {
+    ASSERT_TRUE(BN_rand_range(a.get(), order));
+    check(a.get());
+  }
+}
+
+// Compare |ec_point_mul_scalar_public|, which computes a * G + b * P in
+// variable time, with |EC_POINT_mul|, which computes the two products
+// separately in constant time and adds them. Besides random inputs, use
+// points P = k * G for small |k| (including P = infinity) with a chosen so
+// that the two products coincide, are each other's negation, or nearly so.
+TEST_P(ECCurveTest, MulPublicMatchesMul) {
+  const BIGNUM *order = EC_GROUP_get0_order(group());
+  bssl::UniquePtr<BN_CTX> ctx(BN_CTX_new());
+  ASSERT_TRUE(ctx);
+  bssl::UniquePtr<EC_POINT> p(EC_POINT_new(group())),
+      want(EC_POINT_new(group())), got(EC_POINT_new(group()));
+  ASSERT_TRUE(p);
+  ASSERT_TRUE(want);
+  ASSERT_TRUE(got);
+  bssl::UniquePtr<BIGNUM> a(BN_new()), b(BN_new()), c(BN_new()), k(BN_new());
+  ASSERT_TRUE(a);
+  ASSERT_TRUE(b);
+  ASSERT_TRUE(c);
+  ASSERT_TRUE(k);
+
+  auto check = [&]() {
+    ASSERT_TRUE(EC_POINT_mul(group(), want.get(), a.get(), p.get(), b.get(),
+                             ctx.get()));
+    EC_SCALAR a_scalar, b_scalar;
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &a_scalar, a.get()));
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &b_scalar, b.get()));
+    ASSERT_TRUE(ec_point_mul_scalar_public(group(), &got->raw, &a_scalar,
+                                           &p->raw, &b_scalar));
+    EXPECT_EQ(0, EC_POINT_cmp(group(), want.get(), got.get(), ctx.get()));
+  };
+
+  // Each check costs two constant-time scalar multiplications, which are slow
+  // for the curves with only generic code, so keep the number of cases small.
+  for (int i = 0; i < 20; i++) {
+    SCOPED_TRACE(i);
+    ASSERT_TRUE(BN_rand_range(a.get(), order));
+    ASSERT_TRUE(BN_rand_range(b.get(), order));
+    ASSERT_TRUE(BN_rand_range(k.get(), order));
+    ASSERT_TRUE(
+        EC_POINT_mul(group(), p.get(), k.get(), nullptr, nullptr, ctx.get()));
+    check();
+  }
+
+  for (int kk = -3; kk <= 3; kk++) {
+    SCOPED_TRACE(kk);
+    ASSERT_TRUE(BN_set_word(k.get(), abs(kk)));
+    if (kk < 0) {
+      ASSERT_TRUE(BN_sub(k.get(), order, k.get()));
+    }
+    ASSERT_TRUE(
+        EC_POINT_mul(group(), p.get(), k.get(), nullptr, nullptr, ctx.get()));
+    for (int i = 0; i < 8; i++) {
+      SCOPED_TRACE(i);
+      if (i < 5) {
+        ASSERT_TRUE(BN_set_word(b.get(), i));
+      } else {
+        ASSERT_TRUE(BN_rand_range(b.get(), order));
+      }
+      // b * P = c * G. Try a = c, -c, c + 1 and c - 1 (mod n).
+      ASSERT_TRUE(BN_mod_mul(c.get(), b.get(), k.get(), order, ctx.get()));
+      ASSERT_TRUE(BN_copy(a.get(), c.get()));
+      check();
+      ASSERT_TRUE(BN_sub(a.get(), order, c.get()));
+      ASSERT_TRUE(BN_nnmod(a.get(), a.get(), order, ctx.get()));
+      check();
+      ASSERT_TRUE(
+          BN_mod_add(a.get(), c.get(), BN_value_one(), order, ctx.get()));
+      check();
+      ASSERT_TRUE(
+          BN_mod_sub(a.get(), c.get(), BN_value_one(), order, ctx.get()));
+      check();
+    }
+  }
+}
+
+#if defined(SUPPORTS_ABI_TEST) && defined(EC_NISTP_USE_S2N_BIGNUM) && \
+    !defined(OPENSSL_SMALL)
+// Check that the s2n-bignum functions that P-384 calls follow the platform
+// ABI.
+TEST(ECTest, P384S2nBignumABI) {
+  // Any inputs will do. These are the generator G (x, y, z = 1) and the order
+  // n of P-384 and two scalars below n, least significant word first.
+  static const uint64_t kG[18] = {
+      UINT64_C(0x3a545e3872760ab7), UINT64_C(0x5502f25dbf55296c),
+      UINT64_C(0x59f741e082542a38), UINT64_C(0x6e1d3b628ba79b98),
+      UINT64_C(0x8eb1c71ef320ad74), UINT64_C(0xaa87ca22be8b0537),
+      UINT64_C(0x7a431d7c90ea0e5f), UINT64_C(0x0a60b1ce1d7e819d),
+      UINT64_C(0xe9da3113b5f0b8c0), UINT64_C(0xf8f41dbd289a147c),
+      UINT64_C(0x5d9e98bf9292dc29), UINT64_C(0x3617de4a96262c6f),
+      1, 0, 0, 0, 0, 0};
+  static const uint64_t kOrder[6] = {
+      UINT64_C(0xecec196accc52973), UINT64_C(0x581a0db248b0a77a),
+      UINT64_C(0xc7634d81f4372ddf), UINT64_C(0xffffffffffffffff),
+      UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff)};
+  static const uint64_t kA[6] = {
+      UINT64_C(0x4e5d881a0b61a1e7), UINT64_C(0xb8540cb78691ac66),
+      UINT64_C(0x6bf10e4bc278d576), UINT64_C(0xc46f8780bdb24532),
+      UINT64_C(0x065ccd08ef9cfe25), UINT64_C(0xd1353dfef51a7b45)};
+  static const uint64_t kB[6] = {
+      UINT64_C(0xb4b82801c625fc2d), UINT64_C(0xeb35bdcd94c121c3),
+      UINT64_C(0x969f7a0a19cf6529), UINT64_C(0x3b9acd1c8eeed390),
+      UINT64_C(0xf209d61c612a948b), UINT64_C(0x8709451448ab7279)};
+  uint64_t res[18], z[6], tmp[18];
+  uint8_t bytes[48];
+
+  // The functions with a single version.
+  CHECK_ABI(bignum_add_p384, z, kA, kB);
+  CHECK_ABI(bignum_sub_p384, z, kA, kB);
+  CHECK_ABI(bignum_neg_p384, z, kA);
+  CHECK_ABI(bignum_nonzero_6, kA);
+  CHECK_ABI(bignum_tolebytes_6, bytes, kA);
+  CHECK_ABI(bignum_fromlebytes_6, z, bytes);
+  CHECK_ABI(bignum_montinv_p384, z, kA);
+  CHECK_ABI(bignum_modinv, 6, z, kA, kOrder, tmp);
+
+  // The _alt versions, which run on any CPU.
+  CHECK_ABI(bignum_tomont_p384_alt, z, kA);
+  CHECK_ABI(bignum_deamont_p384_alt, z, kA);
+  CHECK_ABI(bignum_montmul_p384_alt, z, kA, kB);
+  CHECK_ABI(bignum_montsqr_p384_alt, z, kA);
+  CHECK_ABI(p384_montjdouble_alt, res, kG);
+  // The scalar multiplications run for about 0.2M to 1.5M instructions each,
+  // and the unwind test, where it is enabled (x86_64 Linux with libunwind),
+  // single-steps every one, so they are checked without it.
+  CHECK_ABI_NO_UNWIND(p384_jscalarmul_alt, res, kA, kG);
+  CHECK_ABI_NO_UNWIND(p384_jscalarmulbase_alt, res, kA);
+  CHECK_ABI_NO_UNWIND(p384_jscalarmuldouble_VARIABLE_TIME_alt, res, kA, kG,
+                      kB);
+
+  // On x86_64 the non-_alt versions need BMI2 and ADX, and
+  // p384_jscalarmulbase also AVX2.
+#if defined(OPENSSL_X86_64)
+  const bool bmi2_adx = CRYPTO_is_BMI2_capable() && CRYPTO_is_ADX_capable();
+  const bool avx2 = CRYPTO_is_AVX2_capable();
+#else
+  const bool bmi2_adx = true, avx2 = true;
+#endif
+  if (bmi2_adx) {
+    CHECK_ABI(bignum_tomont_p384, z, kA);
+    CHECK_ABI(bignum_deamont_p384, z, kA);
+    CHECK_ABI(bignum_montmul_p384, z, kA, kB);
+    CHECK_ABI(bignum_montsqr_p384, z, kA);
+    CHECK_ABI(p384_montjdouble, res, kG);
+    CHECK_ABI_NO_UNWIND(p384_jscalarmul, res, kA, kG);
+    CHECK_ABI_NO_UNWIND(p384_jscalarmuldouble_VARIABLE_TIME, res, kA, kG, kB);
+    if (avx2) {
+      CHECK_ABI_NO_UNWIND(p384_jscalarmulbase, res, kA);
+    }
+  }
+}
+
+// Check that the s2n-bignum functions that P-521 calls follow the platform
+// ABI.
+TEST(ECTest, P521S2nBignumABI) {
+  // Any inputs will do. These are the generator G (x, y, z = 1) and the order
+  // n of P-521 and two scalars below n, least significant word first.
+  static const uint64_t kG[27] = {
+      UINT64_C(0xf97e7e31c2e5bd66), UINT64_C(0x3348b3c1856a429b),
+      UINT64_C(0xfe1dc127a2ffa8de), UINT64_C(0xa14b5e77efe75928),
+      UINT64_C(0xf828af606b4d3dba), UINT64_C(0x9c648139053fb521),
+      UINT64_C(0x9e3ecb662395b442), UINT64_C(0x858e06b70404e9cd),
+      UINT64_C(0x00000000000000c6), UINT64_C(0x88be94769fd16650),
+      UINT64_C(0x353c7086a272c240), UINT64_C(0xc550b9013fad0761),
+      UINT64_C(0x97ee72995ef42640), UINT64_C(0x17afbd17273e662c),
+      UINT64_C(0x98f54449579b4468), UINT64_C(0x5c8a5fb42c7d1bd9),
+      UINT64_C(0x39296a789a3bc004), UINT64_C(0x0000000000000118),
+      1, 0, 0, 0, 0, 0, 0, 0, 0};
+  static const uint64_t kOrder[9] = {
+      UINT64_C(0xbb6fb71e91386409), UINT64_C(0x3bb5c9b8899c47ae),
+      UINT64_C(0x7fcc0148f709a5d0), UINT64_C(0x51868783bf2f966b),
+      UINT64_C(0xfffffffffffffffa), UINT64_C(0xffffffffffffffff),
+      UINT64_C(0xffffffffffffffff), UINT64_C(0xffffffffffffffff),
+      UINT64_C(0x00000000000001ff)};
+  static const uint64_t kA[9] = {
+      UINT64_C(0xbecf28089fec2291), UINT64_C(0xa5c5337e7bca8dd5),
+      UINT64_C(0xc1b8c21664a340e5), UINT64_C(0x0a0e8c7640bc06cb),
+      UINT64_C(0xdcbc25c8588e4cba), UINT64_C(0x0e4ad05869db203d),
+      UINT64_C(0xa4392f970e4d8a6f), UINT64_C(0xc1e6daf640df2969),
+      UINT64_C(0x000000000000019f)};
+  static const uint64_t kB[9] = {
+      UINT64_C(0xa5d5aa0d2c009bb7), UINT64_C(0x1b65a04d1202773d),
+      UINT64_C(0x59f08ff66c0529a5), UINT64_C(0x1a046597fb91a727),
+      UINT64_C(0x82417c6b49f7c699), UINT64_C(0xb474f1f113782aaa),
+      UINT64_C(0x28401ca395f58cd5), UINT64_C(0xea36d3ad1025f532),
+      UINT64_C(0x000000000000016e)};
+  uint64_t res[27], z[9], tmp[27];
+  uint8_t bytes[66];
+
+  // The functions with a single version.
+  CHECK_ABI(bignum_add_p521, z, kA, kB);
+  CHECK_ABI(bignum_sub_p521, z, kA, kB);
+  CHECK_ABI(bignum_neg_p521, z, kA);
+  CHECK_ABI(bignum_tolebytes_p521, bytes, kA);
+  CHECK_ABI(bignum_fromlebytes_p521, z, bytes);
+  CHECK_ABI(bignum_inv_p521, z, kA);
+  CHECK_ABI(bignum_modinv, 9, z, kA, kOrder, tmp);
+
+  // The _alt versions, which run on any CPU.
+  CHECK_ABI(bignum_mul_p521_alt, z, kA, kB);
+  CHECK_ABI(bignum_sqr_p521_alt, z, kA);
+  CHECK_ABI(p521_jdouble_alt, res, kG);
+  // The scalar multiplications are long, and the unwind test, where it is
+  // enabled (x86_64 Linux with libunwind), single-steps every instruction,
+  // so they are checked without it.
+  CHECK_ABI_NO_UNWIND(p521_jscalarmul_alt, res, kA, kG);
+  CHECK_ABI_NO_UNWIND(p521_jscalarmulbase_alt, res, kA);
+  CHECK_ABI_NO_UNWIND(p521_jscalarmuldouble_VARIABLE_TIME_alt, res, kA, kG,
+                      kB);
+
+  // On x86_64 the non-_alt versions need BMI2 and ADX, and
+  // p521_jscalarmulbase also AVX2.
+#if defined(OPENSSL_X86_64)
+  const bool bmi2_adx = CRYPTO_is_BMI2_capable() && CRYPTO_is_ADX_capable();
+  const bool avx2 = CRYPTO_is_AVX2_capable();
+#else
+  const bool bmi2_adx = true, avx2 = true;
+#endif
+  if (bmi2_adx) {
+    CHECK_ABI(bignum_mul_p521, z, kA, kB);
+    CHECK_ABI(bignum_sqr_p521, z, kA);
+    CHECK_ABI(p521_jdouble, res, kG);
+    CHECK_ABI_NO_UNWIND(p521_jscalarmul, res, kA, kG);
+    CHECK_ABI_NO_UNWIND(p521_jscalarmuldouble_VARIABLE_TIME, res, kA, kG, kB);
+    if (avx2) {
+      CHECK_ABI_NO_UNWIND(p521_jscalarmulbase, res, kA);
+    }
+  }
+}
+#endif  // SUPPORTS_ABI_TEST && EC_NISTP_USE_S2N_BIGNUM && !OPENSSL_SMALL
 
 // This a regression test for a P-224 bug, but we may as well run it for all
 // curves.

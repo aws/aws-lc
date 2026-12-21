@@ -18,7 +18,8 @@
  * non-"alt" versions, but can be better suited to some microarchitectures:
  *
  *      - On x86, the "_alt" forms avoid BMI and ADX instruction set
- *        extensions, so will run on any x86_64 machine, even older ones
+ *        extensions, so will run on any x86_64 machine, even older ones.
+ *        Where a non-"alt" form also needs AVX2, its comment says so.
  *
  *      - On ARM, the "_alt" forms target machines with higher multiplier
  *        throughput, generally offering higher performance there.
@@ -744,6 +745,11 @@ extern void bignum_mul_p25519_alt (uint64_t z[4], const uint64_t x[4], const uin
 extern void bignum_mul_p256k1 (uint64_t z[4], const uint64_t x[4], const uint64_t y[4]);
 extern void bignum_mul_p256k1_alt (uint64_t z[4], const uint64_t x[4], const uint64_t y[4]);
 
+/* Multiply modulo p_384, z := (x * y) mod p_384 */
+/* Inputs x[6], y[6]; output z[6] */
+extern void bignum_mul_p384 (uint64_t z[6], const uint64_t x[6], const uint64_t y[6]);
+extern void bignum_mul_p384_alt (uint64_t z[6], const uint64_t x[6], const uint64_t y[6]);
+
 /* Multiply modulo p_521, z := (x * y) mod p_521, assuming x and y reduced */
 /* Inputs x[9], y[9]; output z[9] */
 extern void bignum_mul_p521 (uint64_t z[9], const uint64_t x[9], const uint64_t y[9]);
@@ -901,6 +907,11 @@ extern void bignum_sqr_p25519_alt (uint64_t z[4], const uint64_t x[4]);
 /* Input x[4]; output z[4] */
 extern void bignum_sqr_p256k1 (uint64_t z[4], const uint64_t x[4]);
 extern void bignum_sqr_p256k1_alt (uint64_t z[4], const uint64_t x[4]);
+
+/* Square modulo p_384, z := (x^2) mod p_384 */
+/* Input x[6]; output z[6] */
+extern void bignum_sqr_p384 (uint64_t z[6], const uint64_t x[6]);
+extern void bignum_sqr_p384_alt (uint64_t z[6], const uint64_t x[6]);
 
 /* Square modulo p_521, z := (x^2) mod p_521, assuming x reduced */
 /* Input x[9]; output z[9] */
@@ -1304,6 +1315,38 @@ extern void p256_scalarmul_alt(uint64_t res[8],const uint64_t scalar[4],const ui
 extern void p256_scalarmulbase(uint64_t res[8],const uint64_t scalar[4],uint64_t blocksize,const uint64_t *table);
 extern void p256_scalarmulbase_alt(uint64_t res[8],const uint64_t scalar[4],uint64_t blocksize,const uint64_t *table);
 
+/* Point addition on NIST curve P-384 in Jacobian coordinates */
+/* Inputs p1[18], p2[18]; output p3[18] */
+extern void p384_jadd(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[18]);
+extern void p384_jadd_alt(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[18]);
+
+/* Point doubling on NIST curve P-384 in Jacobian coordinates */
+/* Input p1[18]; output p3[18] */
+extern void p384_jdouble(uint64_t p3[18],const uint64_t p1[18]);
+extern void p384_jdouble_alt(uint64_t p3[18],const uint64_t p1[18]);
+
+/* Point mixed addition on NIST curve P-384 in Jacobian coordinates */
+/* Inputs p1[18], p2[12]; output p3[18] */
+extern void p384_jmixadd(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[12]);
+extern void p384_jmixadd_alt(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[12]);
+
+/* Jacobian form scalar multiplication for P-384 */
+/* Input scalar[6], point[18]; output res[18] */
+extern void p384_jscalarmul(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18]);
+extern void p384_jscalarmul_alt(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18]);
+
+/* Jacobian form scalar multiplication for the P-384 generator */
+/* On x86 the non-alt form also requires AVX2 (the _alt form needs neither BMI/ADX nor AVX2) */
+/* Input scalar[6]; output res[18] */
+extern void p384_jscalarmulbase(uint64_t res[18],const uint64_t scalar[6]);
+extern void p384_jscalarmulbase_alt(uint64_t res[18],const uint64_t scalar[6]);
+
+/* Jacobian form double scalar multiplication for P-384, scalar * point + bscalar * G, variable time */
+/* NOT constant-time: run time and memory accesses depend on the inputs, for public data only */
+/* Inputs scalar[6], point[18], bscalar[6]; output res[18] */
+extern void p384_jscalarmuldouble_VARIABLE_TIME(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18],const uint64_t bscalar[6]);
+extern void p384_jscalarmuldouble_VARIABLE_TIME_alt(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18],const uint64_t bscalar[6]);
+
 /* Point addition on NIST curve P-384 in Montgomery-Jacobian coordinates */
 /* Inputs p1[18], p2[18]; output p3[18] */
 extern void p384_montjadd(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[18]);
@@ -1324,6 +1367,18 @@ extern void p384_montjmixadd_alt(uint64_t p3[18],const uint64_t p1[18],const uin
 extern void p384_montjscalarmul(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18]);
 extern void p384_montjscalarmul_alt(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18]);
 
+/* Montgomery-Jacobian form scalar multiplication for the P-384 generator */
+/* On x86 the non-alt form also requires AVX2 (the _alt form needs neither BMI/ADX nor AVX2) */
+/* Input scalar[6]; output res[18] */
+extern void p384_montjscalarmulbase(uint64_t res[18],const uint64_t scalar[6]);
+extern void p384_montjscalarmulbase_alt(uint64_t res[18],const uint64_t scalar[6]);
+
+/* Double scalar multiplication for P-384, scalar * point + bscalar * G, variable time */
+/* NOT constant-time: run time and memory accesses depend on the inputs, for public data only */
+/* Inputs scalar[6], point[18], bscalar[6]; output res[18] */
+extern void p384_montjscalarmuldouble_VARIABLE_TIME(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18],const uint64_t bscalar[6]);
+extern void p384_montjscalarmuldouble_VARIABLE_TIME_alt(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18],const uint64_t bscalar[6]);
+
 /* Point addition on NIST curve P-521 in Jacobian coordinates */
 /* Inputs p1[27], p2[27]; output p3[27] */
 extern void p521_jadd(uint64_t p3[27],const uint64_t p1[27],const uint64_t p2[27]);
@@ -1343,6 +1398,18 @@ extern void p521_jmixadd_alt(uint64_t p3[27],const uint64_t p1[27],const uint64_
 /* Input scalar[9], point[27]; output res[27] */
 extern void p521_jscalarmul(uint64_t res[27],const uint64_t scalar[9],const uint64_t point[27]);
 extern void p521_jscalarmul_alt(uint64_t res[27],const uint64_t scalar[9],const uint64_t point[27]);
+
+/* Jacobian form scalar multiplication for the P-521 generator */
+/* On x86 the non-alt form also requires AVX2 (the _alt form needs neither BMI/ADX nor AVX2) */
+/* Input scalar[9]; output res[27] */
+extern void p521_jscalarmulbase(uint64_t res[27],const uint64_t scalar[9]);
+extern void p521_jscalarmulbase_alt(uint64_t res[27],const uint64_t scalar[9]);
+
+/* Jacobian form double scalar multiplication for P-521, scalar * point + bscalar * G, variable time */
+/* NOT constant-time: run time and memory accesses depend on the inputs, for public data only */
+/* Inputs scalar[9], point[27], bscalar[9]; output res[27] */
+extern void p521_jscalarmuldouble_VARIABLE_TIME(uint64_t res[27],const uint64_t scalar[9],const uint64_t point[27],const uint64_t bscalar[9]);
+extern void p521_jscalarmuldouble_VARIABLE_TIME_alt(uint64_t res[27],const uint64_t scalar[9],const uint64_t point[27],const uint64_t bscalar[9]);
 
 /* Point addition on SECG curve secp256k1 in Jacobian coordinates */
 /* Inputs p1[12], p2[12]; output p3[12] */

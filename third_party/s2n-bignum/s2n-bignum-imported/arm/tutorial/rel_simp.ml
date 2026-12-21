@@ -49,8 +49,8 @@ let SIMP_EQUIV = prove(
                   aligned_bytes_loaded s2 (word pc2) simp2_mc /\
                   read PC s2 = word (pc2 + 8) /\
                   // They finish with an equal value.
-                  (?k. read X0 s1 = k /\ read X0 s2 = k) /\
-                  (?k2. read X1 s1 = k2 /\ read X1 s2 = k2))
+                  (exists k. read X0 s1 = k /\ read X0 s2 = k) /\
+                  (exists k2. read X1 s1 = k2 /\ read X1 s2 = k2))
       // State components that may change.
       (\(s1,s2) (s1',s2').
         // PC,X0,X1 may change in the left program

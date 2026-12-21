@@ -299,9 +299,9 @@ static void p521_point_add(p521_felem x3, p521_felem y3, p521_felem z3,
   ec_nistp_point_add(p521_methods(), x3, y3, z3, x1, y1, z1, mixed, x2, y2, z2);
 }
 
-#include "p521_table.h"
-
 #if defined(EC_NISTP_USE_S2N_BIGNUM)
+// The s2n-bignum scalar multiplications used below have their own
+// precomputed tables, so |scalar_mul_base_table| is not set here.
 DEFINE_METHOD_FUNCTION(ec_nistp_meth, p521_methods) {
     out->felem_num_limbs = P521_NLIMBS;
     out->felem_num_bits = 521;
@@ -314,9 +314,10 @@ DEFINE_METHOD_FUNCTION(ec_nistp_meth, p521_methods) {
     out->felem_one = p521_felem_one;
     out->point_dbl = p521_point_double;
     out->point_add = p521_point_add;
-    out->scalar_mul_base_table = (const ec_nistp_felem_limb*) p521_g_pre_comp;
 }
 #else
+#include "p521_table.h"
+
 DEFINE_METHOD_FUNCTION(ec_nistp_meth, p521_methods) {
     out->felem_num_limbs = P521_NLIMBS;
     out->felem_num_bits = 521;
@@ -425,7 +426,11 @@ static void ec_GFp_nistp521_point_mul_base(const EC_GROUP *group,
                                            const EC_SCALAR *scalar) {
   p521_felem res[3] = {{0}, {0}, {0}};
 
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+  p521_jscalarmulbase_selector((uint64_t*)res, scalar->words);
+#else
   ec_nistp_scalar_mul_base(p521_methods(), res[0], res[1], res[2], scalar);
+#endif
 
   p521_to_generic(&r->X, res[0]);
   p521_to_generic(&r->Y, res[1]);
@@ -447,7 +452,14 @@ static void ec_GFp_nistp521_point_mul_public(const EC_GROUP *group,
   p521_from_generic(tmp[1], &p->Y);
   p521_from_generic(tmp[2], &p->Z);
 
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+  // p521_jscalarmuldouble_VARIABLE_TIME(res, scalar, point, bscalar) computes
+  // [scalar]point + [bscalar]G.
+  p521_jscalarmuldouble_VARIABLE_TIME_selector(
+      (uint64_t*)res, p_scalar->words, (uint64_t*)tmp, g_scalar->words);
+#else
   ec_nistp_scalar_mul_public(p521_methods(), res[0], res[1], res[2], g_scalar, tmp[0], tmp[1], tmp[2], p_scalar);
+#endif
 
   // Copy the result to the output.
   p521_to_generic(&r->X, res[0]);
@@ -484,9 +496,15 @@ DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp521_method) {
   out->felem_sqr = ec_GFp_nistp521_felem_sqr;
   out->felem_to_bytes = ec_GFp_simple_felem_to_bytes;
   out->felem_from_bytes = ec_GFp_simple_felem_from_bytes;
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+  out->scalar_inv0_montgomery = ec_nistp_scalar_inv0_montgomery;
+  out->scalar_to_montgomery_inv_vartime =
+      ec_nistp_scalar_to_montgomery_inv_vartime;
+#else
   out->scalar_inv0_montgomery = ec_simple_scalar_inv0_montgomery;
   out->scalar_to_montgomery_inv_vartime =
       ec_simple_scalar_to_montgomery_inv_vartime;
+#endif
   out->cmp_x_coordinate = ec_GFp_simple_cmp_x_coordinate;
 }
 

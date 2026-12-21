@@ -17,12 +17,20 @@
 // |----------------------------|
 // | 1. |   x   |   x   |   x*  |
 // | 2. |   x   |   x   |   x*  |
-// | 3. |   x   |   x   |   x*  |
-// | 4. |   x   |   x   |   x*  |
-// | 5. |   x   |   x   |   x*  |
+// | 3. |   x** |   x** |   x*  |
+// | 4. |   x** |   x** |   x*  |
+// | 5. |   x** |   x** |   x*  |
 //  * For P-256, only the Fiat-crypto implementation in p256.c is replaced. 
+//  ** P-384 and P-521 use 3., 4. and 5. only without s2n-bignum
+//     (EC_NISTP_USE_S2N_BIGNUM); with it, p384.c and p521.c call
+//     s2n-bignum's scalar multiplications instead.
 
 #include "ec_nistp.h"
+
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
+#include "../../../third_party/s2n-bignum/s2n-bignum_aws-lc.h"
+#include "internal.h"
+#endif
 
 // Some of the functions below need temporary field element variables.
 // To avoid dynamic allocation we define nistp_felem type to have the maximum
@@ -791,3 +799,61 @@ void ec_nistp_coordinates_to_point(ec_nistp_felem_limb *xyz_out,
   OPENSSL_memcpy(&xyz_out[num_limbs_per_coord], y_in, num_bytes_per_coord);
   OPENSSL_memcpy(&xyz_out[num_limbs_per_coord * 2], z_in, num_bytes_per_coord);
 }
+
+#if defined(EC_NISTP_USE_S2N_BIGNUM) && !defined(OPENSSL_SMALL)
+// Scalar inversion modulo the group order n, using s2n-bignum's
+// |bignum_modinv|. It computes a^-1 mod n for |a| coprime to the odd modulus
+// n. Its branches and memory accesses depend only on the width, so it is
+// constant-time by design, though s2n-bignum proves only its correctness.
+// The |_vartime| function differs only in returning early for zero.
+
+void ec_nistp_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,
+                                     const EC_SCALAR *a) {
+  const BIGNUM *order = &group->order.N;
+  size_t width = (size_t)order->width;
+  uint64_t tmp[3 * EC_MAX_WORDS];
+  EC_SCALAR inv;
+  OPENSSL_memset(&inv, 0, sizeof(inv));
+
+  // inv = a^-1 mod n. |bignum_modinv| does not specify the result when
+  // a = 0, so mask it to zero in that case, as |scalar_inv0_montgomery|
+  // requires.
+  bignum_modinv(width, inv.words, a->words, order->d, tmp);
+  crypto_word_t a_nonzero = 0;
+  for (size_t i = 0; i < width; i++) {
+    a_nonzero |= a->words[i];
+  }
+  // Without the barrier, Clang may see that the mask is all zeros or all ones
+  // and replace the masking with a branch on |a| around a |memset|.
+  crypto_word_t mask = value_barrier_w(~constant_time_is_zero_w(a_nonzero));
+  for (size_t i = 0; i < width; i++) {
+    inv.words[i] &= mask;
+  }
+
+  // The input is in Montgomery form, a = x * R, and the result must be the
+  // Montgomery form of x^-1, i.e. x^-1 * R = a^-1 * R^2.
+  ec_scalar_to_montgomery(group, &inv, &inv);
+  ec_scalar_to_montgomery(group, r, &inv);
+
+  OPENSSL_cleanse(&inv, sizeof(inv));
+  OPENSSL_cleanse(tmp, sizeof(tmp));
+}
+
+int ec_nistp_scalar_to_montgomery_inv_vartime(const EC_GROUP *group,
+                                              EC_SCALAR *r,
+                                              const EC_SCALAR *a) {
+  if (ec_scalar_is_zero(group, a)) {
+    return 0;
+  }
+
+  const BIGNUM *order = &group->order.N;
+  uint64_t tmp[3 * EC_MAX_WORDS];
+  EC_SCALAR inv;
+  OPENSSL_memset(&inv, 0, sizeof(inv));
+
+  // r = a^-1 * R, the Montgomery form of a^-1.
+  bignum_modinv((size_t)order->width, inv.words, a->words, order->d, tmp);
+  ec_scalar_to_montgomery(group, r, &inv);
+  return 1;
+}
+#endif  // EC_NISTP_USE_S2N_BIGNUM && !OPENSSL_SMALL

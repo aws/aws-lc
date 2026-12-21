@@ -93,8 +93,14 @@ the C declarations in `s2n-bignum.h` and the formal specifications
 
 s2n-bignum functions are written using a strict constant-time discipline:
 the instruction sequence and memory-access pattern depend only on nominal
-sizes, never on secret data values (with the single explicit exception,
-telegraphed in the function name, of `mlkem_rej_uniform_VARIABLE_TIME`).
+sizes, never on secret data values. The explicit exceptions are telegraphed
+by the suffix `_VARIABLE_TIME` in their names: the ML-KEM and ML-DSA
+rejection samplers, the P-384 double scalar multiplications
+`p384_jscalarmuldouble_VARIABLE_TIME` and
+`p384_montjscalarmuldouble_VARIABLE_TIME` (with their `_alt` forms) and the
+P-521 double scalar multiplication `p521_jscalarmuldouble_VARIABLE_TIME`
+(with its `_alt` form), which are intended for public data only, as in
+signature verification.
 
 **Formal proofs.** Since late 2025, s2n-bignum has included formal HOL Light
 proofs of the constant-time property alongside functional correctness. The
@@ -152,11 +158,10 @@ extended to the full library.
 
 - Functions not yet covered by the safety proof rely on the simplicity of
   their memory-access patterns and the partial protection of the frame
-  condition. In addition, `mlkem_rej_uniform_VARIABLE_TIME` currently lacks a
-  memory-safety proof because the safety and constant-time properties are
-  proved together and this function is by design not constant-time. This is
-  not an essential limitation of the proof infrastructure, and adding a
-  standalone memory-safety proof for this function is planned.
+  condition. The `_VARIABLE_TIME` functions (see A3) are by design not
+  constant-time, so they have standalone memory-safety proofs instead of
+  the combined constant-time and memory-safety ones. The x86 Windows ABI
+  version of `mlkem_rej_uniform_VARIABLE_TIME` does not have one yet.
 - **Stack discipline.** For thread safety, code must not read or write below
   the stack pointer (beyond the red zone on platforms that define one). The
   formal model does track the stack pointer register, so this property could
@@ -223,6 +228,15 @@ instruction cases and memory states are generated:
 
 - [Arm instruction modeling](arm/INSTRUCTION.md)
 - [x86-64 instruction modeling](x86/INSTRUCTION.md)
+
+**Mitigation: formal comparison with Sail models.** In addition to
+testing against real hardware, we gain confidence in the correctness of
+our models through formal comparison with other models. Specifically,
+this repository contains a HOL Light backend for the Sail compiler,
+which exports architecture models from Sail to HOL Light, and proofs
+that relate them to s2n-bignum's instruction models.
+[tools/sail](tools/sail/docs/CLAIMS.md) says which instructions are covered,
+under which assumptions, and where the models differ.
 
 ### B2. ELF object-code loader
 
