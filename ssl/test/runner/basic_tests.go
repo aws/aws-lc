@@ -1371,9 +1371,17 @@ read alert 1 0
 			config: Config{
 				MaxVersion: VersionTLS12,
 				Bugs: ProtocolBugs{
-					MaxHandshakeRecordLength:  2,
-					ReorderHandshakeFragments: true,
-					SendExtraFinished:         true,
+					SendExtraFinished: true,
+					WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+						if next[len(next)-1].Type == typeFinished {
+							// Reorder such that the extra Finished is sent first.
+							if len(next) < 2 || next[len(next)-2].Type != typeFinished {
+								panic("expected two Finished messages")
+							}
+							next[len(next)-2], next[len(next)-1] = next[len(next)-1], next[len(next)-2]
+						}
+						c.WriteFlight(next)
+					},
 				},
 			},
 			shouldFail:         true,
@@ -1413,9 +1421,17 @@ read alert 1 0
 			config: Config{
 				MaxVersion: VersionTLS13,
 				Bugs: ProtocolBugs{
-					MaxHandshakeRecordLength:  2,
-					ReorderHandshakeFragments: true,
-					SendExtraFinished:         true,
+					SendExtraFinished: true,
+					WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+						if next[len(next)-1].Type == typeFinished {
+							// Reorder such that the extra Finished is sent first.
+							if len(next) < 2 || next[len(next)-2].Type != typeFinished {
+								panic("expected two Finished messages")
+							}
+							next[len(next)-2], next[len(next)-1] = next[len(next)-1], next[len(next)-2]
+						}
+						c.WriteFlight(next)
+					},
 				},
 			},
 			shouldFail:         true,
