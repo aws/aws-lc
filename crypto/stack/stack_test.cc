@@ -14,6 +14,8 @@
 
 #include <openssl/mem.h>
 
+#include "internal.h"
+
 
 // Define a custom stack type for testing.
 using TEST_INT = int;
@@ -322,6 +324,141 @@ TEST(StackTest, Sorted) {
     EXPECT_EQ(6u, index);
     EXPECT_EQ((int) index, sk_TEST_INT_find(sk.get(), ten.get()));
   } while (std::next_permutation(vec.begin(), vec.end()));
+}
+
+static size_t InsertSorted(STACK_OF(TEST_INT) *sk, TEST_INT *p) {
+  return OPENSSL_sk_insert_sorted(reinterpret_cast<OPENSSL_STACK *>(sk), p,
+                                  sk_TEST_INT_call_cmp_func);
+}
+
+// Inserting into a sorted stack with |OPENSSL_sk_insert_sorted| gives the same
+// order as pushing every element and then stable sorting, and keeps the stack
+// sorted, so sorting is a no-op and finding uses binary search.
+TEST(StackTest, InsertSorted) {
+  std::vector<int> vec = {0, 1, 1, 2, 3, 3, 3};
+  do {
+    std::vector<bssl::UniquePtr<TEST_INT>> values;
+    ShallowStack sk(sk_TEST_INT_new(compare));
+    ASSERT_TRUE(sk);
+    std::vector<TEST_INT *> expected;
+    for (int v : vec) {
+      values.push_back(TEST_INT_new(v));
+      ASSERT_TRUE(values.back());
+      TEST_INT *p = values.back().get();
+      size_t num = sk_TEST_INT_num(sk.get());
+      uint64_t old_compare_count = g_compare_count;
+      ASSERT_EQ(num + 1, InsertSorted(sk.get(), p));
+      // A binary search over at most six elements makes at most three
+      // comparisons.
+      EXPECT_LE(g_compare_count - old_compare_count, 3u);
+      EXPECT_TRUE(sk_TEST_INT_is_sorted(sk.get()));
+
+      expected.push_back(p);
+      std::stable_sort(
+          expected.begin(), expected.end(),
+          [](const TEST_INT *a, const TEST_INT *b) { return *a < *b; });
+      ASSERT_EQ(expected.size(), sk_TEST_INT_num(sk.get()));
+      for (size_t i = 0; i < expected.size(); i++) {
+        EXPECT_EQ(expected[i], sk_TEST_INT_value(sk.get(), i));
+      }
+    }
+
+    uint64_t old_compare_count = g_compare_count;
+    sk_TEST_INT_sort(sk.get());
+    EXPECT_EQ(old_compare_count, g_compare_count);
+
+    // Find returns the first of the equal elements, which is the first one
+    // inserted.
+    auto three = TEST_INT_new(3);
+    ASSERT_TRUE(three);
+    size_t index = 0;
+    ASSERT_TRUE(sk_TEST_INT_find_awslc(sk.get(), &index, three.get()));
+    EXPECT_EQ(4u, index);
+    EXPECT_EQ(expected[4], sk_TEST_INT_value(sk.get(), index));
+  } while (std::next_permutation(vec.begin(), vec.end()));
+}
+
+// Exhaustively test where |OPENSSL_sk_insert_sorted| inserts into runs of
+// equal elements.
+TEST(StackTest, InsertSortedPosition) {
+  static const size_t kCount = 20;
+  for (size_t i = 0; i <= kCount; i++) {
+    SCOPED_TRACE(i);
+    for (size_t j = i; j <= kCount; j++) {
+      SCOPED_TRACE(j);
+      // Make a stack where [0, i) are below, [i, j) match, and [j, kCount) are
+      // above.
+      bssl::UniquePtr<STACK_OF(TEST_INT)> sk(sk_TEST_INT_new(compare));
+      ASSERT_TRUE(sk);
+      for (size_t k = 0; k < kCount; k++) {
+        auto value = TEST_INT_new(k < i ? -1 : k < j ? 0 : 1);
+        ASSERT_TRUE(value);
+        ASSERT_TRUE(bssl::PushToStack(sk.get(), std::move(value)));
+      }
+      sk_TEST_INT_sort(sk.get());
+
+      // An element equal to the run goes after it.
+      auto zero = TEST_INT_new(0);
+      ASSERT_TRUE(zero);
+      TEST_INT *zero_ptr = zero.get();
+      ASSERT_EQ(kCount + 1, InsertSorted(sk.get(), zero_ptr));
+      zero.release();  // |sk| takes ownership.
+      EXPECT_TRUE(sk_TEST_INT_is_sorted(sk.get()));
+      EXPECT_EQ(zero_ptr, sk_TEST_INT_value(sk.get(), j));
+
+      // Smaller and larger elements go after the elements equal to them.
+      auto minus_one = TEST_INT_new(-1);
+      ASSERT_TRUE(minus_one);
+      TEST_INT *minus_one_ptr = minus_one.get();
+      ASSERT_EQ(kCount + 2, InsertSorted(sk.get(), minus_one_ptr));
+      minus_one.release();
+      EXPECT_EQ(minus_one_ptr, sk_TEST_INT_value(sk.get(), i));
+
+      auto two = TEST_INT_new(2);
+      ASSERT_TRUE(two);
+      TEST_INT *two_ptr = two.get();
+      ASSERT_EQ(kCount + 3, InsertSorted(sk.get(), two_ptr));
+      two.release();
+      EXPECT_EQ(two_ptr, sk_TEST_INT_value(sk.get(), kCount + 2));
+      EXPECT_TRUE(sk_TEST_INT_is_sorted(sk.get()));
+    }
+  }
+}
+
+// If the stack is not sorted, or has no comparison function,
+// |OPENSSL_sk_insert_sorted| appends.
+TEST(StackTest, InsertSortedUnsorted) {
+  TEST_INT values[] = {3, 1, 0, 2};
+  ShallowStack sk(sk_TEST_INT_new(compare));
+  ASSERT_TRUE(sk);
+  ASSERT_TRUE(sk_TEST_INT_push(sk.get(), &values[0]));
+  ASSERT_TRUE(sk_TEST_INT_push(sk.get(), &values[1]));
+  EXPECT_FALSE(sk_TEST_INT_is_sorted(sk.get()));
+  EXPECT_EQ(3u, InsertSorted(sk.get(), &values[2]));
+  EXPECT_FALSE(sk_TEST_INT_is_sorted(sk.get()));
+  ExpectStackEquals(sk.get(), {3, 1, 0});
+
+  // Once sorted, it inserts in order.
+  sk_TEST_INT_sort(sk.get());
+  EXPECT_EQ(4u, InsertSorted(sk.get(), &values[3]));
+  EXPECT_TRUE(sk_TEST_INT_is_sorted(sk.get()));
+  ExpectStackEquals(sk.get(), {0, 1, 2, 3});
+
+  // Changing the comparison function makes it append again.
+  sk_TEST_INT_set_cmp_func(sk.get(), compare_reverse);
+  EXPECT_EQ(5u, InsertSorted(sk.get(), &values[1]));
+  EXPECT_FALSE(sk_TEST_INT_is_sorted(sk.get()));
+  ExpectStackEquals(sk.get(), {0, 1, 2, 3, 1});
+
+  ShallowStack no_cmp(sk_TEST_INT_new_null());
+  ASSERT_TRUE(no_cmp);
+  EXPECT_EQ(1u, InsertSorted(no_cmp.get(), &values[0]));
+  EXPECT_EQ(2u, InsertSorted(no_cmp.get(), &values[1]));
+  EXPECT_FALSE(sk_TEST_INT_is_sorted(no_cmp.get()));
+  ExpectStackEquals(no_cmp.get(), {3, 1});
+
+  EXPECT_EQ(0u, OPENSSL_sk_insert_sorted(nullptr, &values[0],
+                                         sk_TEST_INT_call_cmp_func));
 }
 
 TEST(StackTest, SetInvalidatesSortedness) {
