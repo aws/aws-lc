@@ -190,6 +190,15 @@ UniquePtr<T> MakeUnique(Args &&...args) {
 #define CONSTEXPR_ARRAY constexpr
 #endif
 
+// spans_alias returns one if |a| and |b| alias, and zero otherwise.
+template <typename T>
+inline int spans_alias(Span<const T> a, Span<const T> b) {
+  return buffers_alias(reinterpret_cast<const uint8_t *>(a.data()),
+                       a.size() * sizeof(T),
+                       reinterpret_cast<const uint8_t *>(b.data()),
+                       b.size() * sizeof(T));
+}
+
 // Array<T> is an owning array of elements of |T|.
 template <typename T>
 class Array {
@@ -294,7 +303,10 @@ class Array {
 
   // CopyFrom replaces the array with a newly-allocated copy of |in|. It returns
   // true on success and false on error.
+  //
+  // |in| may not alias |this|.
   bool CopyFrom(Span<const T> in) {
+    BSSL_CHECK(!spans_alias(Span<const T>(data_, size_), in));
     if (!InitForOverwrite(in.size())) {
       return false;
     }
@@ -514,7 +526,10 @@ class InplaceVector {
 
   // TryCopyFrom sets the vector to a copy of |in| and returns true, or returns
   // false if |in| is too large.
+  //
+  // |in| may not alias |this|.
   bool TryCopyFrom(Span<const T> in) {
+    BSSL_CHECK(!spans_alias(Span<const T>(data(), size()), in));
     if (in.size() > capacity()) {
       return false;
     }
