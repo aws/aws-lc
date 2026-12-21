@@ -170,44 +170,114 @@ DTLSMessageBitmap::Range DTLSMessageBitmap::NextUnmarkedRange(
 
 // Receiving handshake messages.
 
-static UniquePtr<DTLSIncomingMessage> dtls_new_incoming_message(
-    const struct hm_header_st *msg_hdr) {
-  ScopedCBB cbb;
-  UniquePtr<DTLSIncomingMessage> frag = MakeUnique<DTLSIncomingMessage>();
-  if (!frag) {
-    return nullptr;
-  }
-  frag->type = msg_hdr->type;
-  frag->seq = msg_hdr->seq;
+DTLSIncomingMessage::DTLSIncomingMessage(const DTLSHandshakeHeader &hdr)
+    : type_(hdr.type), seq_(hdr.seq), msg_len_(hdr.msg_len) {}
 
-  // Allocate space for the reassembled message and fill in the header.
-  if (!frag->data.Init(DTLS1_HM_HEADER_LENGTH + msg_hdr->msg_len)) {
-    return nullptr;
+static bool AppendU24(GrowableArray<uint8_t> *out, uint32_t v) {
+  uint8_t bytes[3] = {static_cast<uint8_t>(v >> 16),
+                      static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+  return out->Append(bytes);
+}
+
+bool DTLSIncomingMessage::AddFragment(uint32_t offset,
+                                      Span<const uint8_t> data) {
+  assert(offset <= msg_len_);
+  assert(data.size() <= msg_len_ - offset);
+
+  if (!HasReassemblyBuffer()) {
+    if (fragments_.size() + data.size() < msg_len_) {
+      // Including this new fragment, it is not yet possible for the message to
+      // be complete yet. Avoid allocating a reassembly buffer.
+      //
+      // |fragments_.size()| includes a six-byte header per fragment, so this
+      // comparison is loose. We may switch to the reassembly buffer before it
+      // is possible to have a complete message, but this is fine.
+      //
+      // If an append fails, |fragments_| may hold a partial entry, but the
+      // caller treats failure as fatal for the connection.
+      return AppendU24(&fragments_, offset) &&
+             AppendU24(&fragments_, static_cast<uint32_t>(data.size())) &&
+             fragments_.Append(data);
+    }
+
+    // Convert the saved fragments to a reassembly buffer. We have received
+    // enough that the memory use is proportional to data received.
+    Array<uint8_t> new_msg;
+    DTLSMessageBitmap new_reassembly;
+    if (!new_msg.InitForOverwrite(DTLS1_HM_HEADER_LENGTH + msg_len_) ||
+        !new_reassembly.Init(msg_len_)) {
+      return false;
+    }
+
+    // Reconstruct an unfragmented message header.
+    CBB cbb;
+    BSSL_CHECK(CBB_init_fixed(&cbb, new_msg.data(), new_msg.size()));
+    BSSL_CHECK(CBB_add_u8(&cbb, type_));
+    BSSL_CHECK(CBB_add_u24(&cbb, msg_len_));
+    BSSL_CHECK(CBB_add_u16(&cbb, seq_));
+    BSSL_CHECK(CBB_add_u24(&cbb, 0 /* frag_off */));
+    BSSL_CHECK(CBB_add_u24(&cbb, msg_len_));
+
+    msg_ = std::move(new_msg);
+    reassembly_ = std::move(new_reassembly);
+
+    // Replay the saved fragments.
+    CBS fragments;
+    CBS_init(&fragments, fragments_.data(), fragments_.size());
+    while (CBS_len(&fragments) != 0) {
+      uint32_t saved_offset;
+      CBS saved_data;
+      BSSL_CHECK(CBS_get_u24(&fragments, &saved_offset));
+      BSSL_CHECK(CBS_get_u24_length_prefixed(&fragments, &saved_data));
+      AddFragmentToBuffer(saved_offset, saved_data);
+    }
+    fragments_.clear();
   }
 
-  if (!CBB_init_fixed(cbb.get(), frag->data.data(), DTLS1_HM_HEADER_LENGTH) ||
-      !CBB_add_u8(cbb.get(), msg_hdr->type) ||
-      !CBB_add_u24(cbb.get(), msg_hdr->msg_len) ||
-      !CBB_add_u16(cbb.get(), msg_hdr->seq) ||
-      !CBB_add_u24(cbb.get(), 0 /* frag_off */) ||
-      !CBB_add_u24(cbb.get(), msg_hdr->msg_len) ||
-      !CBB_finish(cbb.get(), NULL, NULL)) {
-    return nullptr;
+  AddFragmentToBuffer(offset, data);
+  return true;
+}
+
+bool DTLSIncomingMessage::IsComplete() const {
+  return HasReassemblyBuffer() && reassembly_.IsComplete();
+}
+
+bool DTLSIncomingMessage::GetMessage(SSLMessage *out) const {
+  if (!IsComplete()) {
+    return false;
   }
 
-  if (!frag->reassembly.Init(msg_hdr->msg_len)) {
-    return nullptr;
+  out->type = type_;
+  out->raw = CBS(msg_);
+  out->body = CBS(MakeConstSpan(msg_).subspan(DTLS1_HM_HEADER_LENGTH));
+  out->is_v2_hello = false;
+  return true;
+}
+
+void DTLSIncomingMessage::AddFragmentToBuffer(uint32_t offset,
+                                              Span<const uint8_t> data) {
+  assert(HasReassemblyBuffer());
+  if (reassembly_.IsComplete()) {
+    // The message is already assembled.
+    return;
   }
 
-  return frag;
+  // Copy the body into the fragment.
+  Span<uint8_t> dest = MakeSpan(msg_)
+                           .subspan(DTLS1_HM_HEADER_LENGTH)
+                           .subspan(offset, data.size());
+  assert(dest.size() == data.size());
+  OPENSSL_memcpy(dest.data(), data.data(), data.size());
+  reassembly_.MarkRange(offset, offset + data.size());
 }
 
 // dtls1_is_current_message_complete returns whether the current handshake
-// message is complete.
-static bool dtls1_is_current_message_complete(const SSL *ssl) {
+// message is complete. It is only used in assertions, so it is unused in
+// release builds.
+OPENSSL_UNUSED static bool dtls1_is_current_message_complete(const SSL *ssl) {
   size_t idx = ssl->d1->handshake_read_seq % SSL_MAX_HANDSHAKE_FLIGHT;
-  DTLSIncomingMessage *frag = ssl->d1->incoming_messages[idx].get();
-  return frag != nullptr && frag->reassembly.IsComplete();
+  const DTLSIncomingMessage *frag = ssl->d1->incoming_messages[idx].get();
+  return frag != nullptr && frag->IsComplete();
 }
 
 // dtls1_get_incoming_message returns the incoming message corresponding to
@@ -215,21 +285,20 @@ static bool dtls1_is_current_message_complete(const SSL *ssl) {
 // queue. Otherwise, it checks |msg_hdr| is consistent with the existing one. It
 // returns NULL on failure. The caller does not take ownership of the result.
 static DTLSIncomingMessage *dtls1_get_incoming_message(
-    SSL *ssl, uint8_t *out_alert, const struct hm_header_st *msg_hdr) {
-  if (msg_hdr->seq < ssl->d1->handshake_read_seq ||
-      msg_hdr->seq - ssl->d1->handshake_read_seq >= SSL_MAX_HANDSHAKE_FLIGHT) {
+    SSL *ssl, uint8_t *out_alert, const DTLSHandshakeHeader &msg_hdr) {
+  if (msg_hdr.seq < ssl->d1->handshake_read_seq ||
+      msg_hdr.seq - ssl->d1->handshake_read_seq >= SSL_MAX_HANDSHAKE_FLIGHT) {
     *out_alert = SSL_AD_ILLEGAL_PARAMETER;
     return NULL;
   }
 
-  size_t idx = msg_hdr->seq % SSL_MAX_HANDSHAKE_FLIGHT;
+  size_t idx = msg_hdr.seq % SSL_MAX_HANDSHAKE_FLIGHT;
   DTLSIncomingMessage *frag = ssl->d1->incoming_messages[idx].get();
   if (frag != NULL) {
-    assert(frag->seq == msg_hdr->seq);
+    assert(frag->seq() == msg_hdr.seq);
     // The new fragment must be compatible with the previous fragments from this
     // message.
-    if (frag->type != msg_hdr->type ||
-        frag->msg_len() != msg_hdr->msg_len) {
+    if (frag->type() != msg_hdr.type || frag->msg_len() != msg_hdr.msg_len) {
       OPENSSL_PUT_ERROR(SSL, SSL_R_FRAGMENT_MISMATCH);
       *out_alert = SSL_AD_ILLEGAL_PARAMETER;
       return NULL;
@@ -238,7 +307,7 @@ static DTLSIncomingMessage *dtls1_get_incoming_message(
   }
 
   // This is the first fragment from this message.
-  ssl->d1->incoming_messages[idx] = dtls_new_incoming_message(msg_hdr);
+  ssl->d1->incoming_messages[idx] = MakeUnique<DTLSIncomingMessage>(msg_hdr);
   if (!ssl->d1->incoming_messages[idx]) {
     *out_alert = SSL_AD_INTERNAL_ERROR;
     return NULL;
@@ -255,7 +324,7 @@ bool dtls1_process_handshake_fragments(SSL *ssl, uint8_t *out_alert,
   CBS_init(&cbs, record.data(), record.size());
   while (CBS_len(&cbs) > 0) {
     // Read a handshake fragment.
-    struct hm_header_st msg_hdr;
+    DTLSHandshakeHeader msg_hdr;
     CBS body;
     if (!dtls1_parse_fragment(&cbs, &msg_hdr, &body)) {
       OPENSSL_PUT_ERROR(SSL, SSL_R_BAD_HANDSHAKE_RECORD);
@@ -321,23 +390,14 @@ bool dtls1_process_handshake_fragments(SSL *ssl, uint8_t *out_alert,
     }
 
     DTLSIncomingMessage *frag =
-        dtls1_get_incoming_message(ssl, out_alert, &msg_hdr);
+        dtls1_get_incoming_message(ssl, out_alert, msg_hdr);
     if (frag == NULL) {
       return false;
     }
-    assert(frag->msg_len() == msg_len);
-
-    if (frag->reassembly.IsComplete()) {
-      // The message is already assembled.
-      continue;
+    if (!frag->AddFragment(static_cast<uint32_t>(frag_off), body)) {
+      *out_alert = SSL_AD_INTERNAL_ERROR;
+      return false;
     }
-    assert(msg_len > 0);
-
-    // Copy the body into the fragment.
-    Span<uint8_t> dest = frag->msg().subspan(frag_off, CBS_len(&body));
-    assert(dest.size() == CBS_len(&body));
-    OPENSSL_memcpy(dest.data(), CBS_data(&body), CBS_len(&body));
-    frag->reassembly.MarkRange(frag_off, frag_off + frag_len);
   }
 
   if (implicit_ack) {
@@ -430,16 +490,18 @@ ssl_open_record_t dtls1_open_handshake(SSL *ssl, size_t *out_consumed,
 }
 
 bool dtls1_get_message(const SSL *ssl, SSLMessage *out) {
-  if (!dtls1_is_current_message_complete(ssl)) {
+  size_t idx = ssl->d1->handshake_read_seq % SSL_MAX_HANDSHAKE_FLIGHT;
+  const DTLSIncomingMessage *frag = ssl->d1->incoming_messages[idx].get();
+  if (frag == nullptr) {
+    assert(!dtls1_is_current_message_complete(ssl));
     return false;
   }
 
-  size_t idx = ssl->d1->handshake_read_seq % SSL_MAX_HANDSHAKE_FLIGHT;
-  const DTLSIncomingMessage *frag = ssl->d1->incoming_messages[idx].get();
-  out->type = frag->type;
-  out->raw = CBS(frag->data);
-  out->body = CBS(frag->msg());
-  out->is_v2_hello = false;
+  bool complete = frag->GetMessage(out);
+  assert(dtls1_is_current_message_complete(ssl) == complete);
+  if (!complete) {
+    return false;
+  }
   if (!ssl->s3->has_message) {
     ssl_do_msg_callback(ssl, 0 /* read */, SSL3_RT_HANDSHAKE, out->raw);
     ssl->s3->has_message = true;
@@ -479,9 +541,9 @@ bool dtls_has_unprocessed_handshake_data(const SSL *ssl) {
   return false;
 }
 
-bool dtls1_parse_fragment(CBS *cbs, struct hm_header_st *out_hdr,
+bool dtls1_parse_fragment(CBS *cbs, DTLSHandshakeHeader *out_hdr,
                           CBS *out_body) {
-  OPENSSL_memset(out_hdr, 0x00, sizeof(struct hm_header_st));
+  *out_hdr = DTLSHandshakeHeader();
 
   if (!CBS_get_u8(cbs, &out_hdr->type) ||
       !CBS_get_u24(cbs, &out_hdr->msg_len) ||
@@ -741,7 +803,7 @@ static seal_result_t seal_next_record(SSL *ssl, Span<uint8_t> out,
 
     // Decode |msg|'s header.
     CBS cbs(msg.data), body_cbs;
-    struct hm_header_st hdr;
+    DTLSHandshakeHeader hdr;
     if (!dtls1_parse_fragment(&cbs, &hdr, &body_cbs) ||  //
         hdr.frag_off != 0 ||                             //
         hdr.frag_len != CBS_len(&body_cbs) ||            //

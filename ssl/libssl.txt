@@ -619,6 +619,7 @@ TLSv1_client_method AWS_LC_1.0 PUBLIC
 TLSv1_method AWS_LC_1.0 PUBLIC
 TLSv1_server_method AWS_LC_1.0 PUBLIC
 bssl::CBBFinishArray AWS_LC_1.0 PRIVATE_CXX
+bssl::DTLSIncomingMessage AWS_LC_1.0 PRIVATE_CXX_CLASS
 bssl::DTLSMessageBitmap AWS_LC_1.0 PRIVATE_CXX_CLASS
 bssl::HybridGroups AWS_LC_1.0 PRIVATE_CXX
 bssl::SSLAEADContext AWS_LC_1.0 PRIVATE_CXX_CLASS
