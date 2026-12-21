@@ -1075,7 +1075,11 @@ int RSA_pkey_ctx_ctrl(EVP_PKEY_CTX *ctx, int optype, int cmd, int p1, void *p2) 
 }
 
 // ------------- KEY CHECKING FUNCTIONS ----------------
-//
+
+// RSA_CHECK_KEY_MAX_BITS is the largest size, in bits, that |RSA_check_key|
+// accepts for the modulus and for the private exponent.
+#define RSA_CHECK_KEY_MAX_BITS (16 * 1024)
+
 // Performs several checks on the public component of the given RSA key.
 // The key must have at least the public modulus n, the public exponent e is
 // optional (this is to support the special case of JCA stripped private keys
@@ -1095,7 +1099,7 @@ int is_public_component_of_rsa_key_good(const RSA *key) {
   }
 
   unsigned int n_bits = BN_num_bits(key->n);
-  if (n_bits > 16 * 1024) {
+  if (n_bits > RSA_CHECK_KEY_MAX_BITS) {
     OPENSSL_PUT_ERROR(RSA, RSA_R_MODULUS_TOO_LARGE);
     return 0;
   }
@@ -1208,6 +1212,16 @@ static enum rsa_key_type_for_checking determine_key_type_for_checking(const RSA 
     return RSA_KEY_TYPE_FOR_CHECKING_INVALID;
 }
 
+// bn_bounded_view sets |out| to a view of |bn| that omits any words beyond
+// |max_words|. The caller must have checked that |bn| is not negative and fits
+// in |max_words| words. |out| borrows the words of |bn|, so it must not outlive
+// |bn| and need not be freed.
+static void bn_bounded_view(BIGNUM *out, const BIGNUM *bn, int max_words) {
+  BN_init(out);
+  bn_set_static_words(out, bn->d,
+                      bn->width < max_words ? bn->width : max_words);
+}
+
 // Performs certain checks on the given RSA key. The key can be a key pair
 // consisting of public and private component, but it can also be only the
 // public component. The public component is
@@ -1228,6 +1242,7 @@ static enum rsa_key_type_for_checking determine_key_type_for_checking(const RSA 
 //   - 1 < log(e, 2) <= 33,
 //   - n and e are odd,
 //   - n > e,
+//   - d is not negative and fits in 16k bits,
 //   - p * q = n,
 //   - (d * e) mod (p - 1) = 1,
 //   - (d * e) mod (q - 1) = 1,
@@ -1252,10 +1267,24 @@ int RSA_check_key(const RSA *key) {
     return 0;
   }
 
-  // Nothing else to check for public keys (n, e) and private keys in minimal
-  // or stripped format, (n, e, d) and (n, d), resp.
-  if (key_type == RSA_KEY_TYPE_FOR_CHECKING_PUBLIC ||
-      key_type == RSA_KEY_TYPE_FOR_CHECKING_PRIVATE_MIN ||
+  if (key_type == RSA_KEY_TYPE_FOR_CHECKING_PUBLIC) {
+    return 1;
+  }
+
+  // |d| must not be negative, and it has the same size limit as |n|, which
+  // bounds the cost of the arithmetic on it below. It need not be less than
+  // |n|, or even as narrow: some keys have an unreduced |d|, and callers import
+  // them. Private key operations do need |d| to fit in the width of |n| (see
+  // |freeze_private_key|), so a wider |d| passes this check but cannot be used.
+  if (BN_is_negative(key->d) ||
+      constant_time_declassify_int(
+          !bn_fits_in_words(key->d, RSA_CHECK_KEY_MAX_BITS / BN_BITS2))) {
+    OPENSSL_PUT_ERROR(RSA, RSA_R_D_OUT_OF_RANGE);
+    return 0;
+  }
+
+  // Nothing else to check for minimal (n, e, d) or stripped (n, d) keys.
+  if (key_type == RSA_KEY_TYPE_FOR_CHECKING_PRIVATE_MIN ||
       key_type == RSA_KEY_TYPE_FOR_CHECKING_PRIVATE_STRIP) {
     return 1;
   }
@@ -1296,7 +1325,19 @@ int RSA_check_key(const RSA *key) {
     OPENSSL_PUT_ERROR(RSA, RSA_R_BAD_RSA_PARAMETERS);
     goto out;
   }
-  if (!bn_mul_consttime(&tmp, key->p, key->q, ctx)) {
+
+  // The values of |d|, |e|, |p| and |q| are now bounded, but multiplication and
+  // division take time in the stored width, which may include any number of
+  // zero words. Use views without the excess words. This leaves the key
+  // unmodified and does not compute the minimal width of a secret.
+  const int n_width = bn_minimal_width(key->n);
+  BIGNUM d, e, p, q;
+  bn_bounded_view(&d, key->d, RSA_CHECK_KEY_MAX_BITS / BN_BITS2);
+  bn_bounded_view(&e, key->e, bn_minimal_width(key->e));
+  bn_bounded_view(&p, key->p, n_width);
+  bn_bounded_view(&q, key->q, n_width);
+
+  if (!bn_mul_consttime(&tmp, &p, &q, ctx)) {
     OPENSSL_PUT_ERROR(RSA, ERR_LIB_BN);
     goto out;
   }
@@ -1309,14 +1350,14 @@ int RSA_check_key(const RSA *key) {
   // may be unreduced because other implementations use the Euler totient. We
   // simply check that d * e is one mod p-1 and mod q-1. Note d and e were bound
   // by earlier checks in this function.
-  if (!bn_usub_consttime(&pm1, key->p, BN_value_one()) ||
-      !bn_usub_consttime(&qm1, key->q, BN_value_one())) {
+  if (!bn_usub_consttime(&pm1, &p, BN_value_one()) ||
+      !bn_usub_consttime(&qm1, &q, BN_value_one())) {
     OPENSSL_PUT_ERROR(RSA, ERR_LIB_BN);
     goto out;
   }
   const unsigned pm1_bits = BN_num_bits(&pm1);
   const unsigned qm1_bits = BN_num_bits(&qm1);
-  if (!bn_mul_consttime(&de, key->d, key->e, ctx) ||
+  if (!bn_mul_consttime(&de, &d, &e, ctx) ||
       !bn_div_consttime(NULL, &tmp, &de, &pm1, pm1_bits, ctx) ||
       !bn_div_consttime(NULL, &de, &de, &qm1, qm1_bits, ctx)) {
     OPENSSL_PUT_ERROR(RSA, ERR_LIB_BN);
@@ -1341,8 +1382,8 @@ int RSA_check_key(const RSA *key) {
   //   - dmq1 == d mod (q - 1),
   //   - (iqmp * q) mod (p) == 1.
 
-  if (!bn_div_consttime(NULL, &tmp, key->d, &pm1, pm1_bits, ctx) ||
-      !bn_div_consttime(NULL, &de, key->d, &qm1, qm1_bits, ctx)) {
+  if (!bn_div_consttime(NULL, &tmp, &d, &pm1, pm1_bits, ctx) ||
+      !bn_div_consttime(NULL, &de, &d, &qm1, qm1_bits, ctx)) {
     OPENSSL_PUT_ERROR(RSA, ERR_LIB_BN);
     goto out;
   }
@@ -1354,14 +1395,18 @@ int RSA_check_key(const RSA *key) {
   }
 
   // Check that iqmp is fully reduced modulo p.
-  if (BN_cmp(key->iqmp, key->p) >= 0) {
+  if (BN_is_negative(key->iqmp) || BN_cmp(key->iqmp, key->p) >= 0) {
     OPENSSL_PUT_ERROR(RSA, RSA_R_CRT_VALUES_INCORRECT);
     goto out;
   }
 
-  if (!bn_mul_consttime(&tmp, key->q, key->iqmp, ctx) ||
+  // As above, |iqmp| is now bounded, so ignore any excess zero words.
+  BIGNUM iqmp;
+  bn_bounded_view(&iqmp, key->iqmp, n_width);
+
+  if (!bn_mul_consttime(&tmp, &q, &iqmp, ctx) ||
       // p is odd, so pm1 and p have the same bit width.
-      !bn_div_consttime(NULL, &tmp, &tmp, key->p, pm1_bits, ctx)) {
+      !bn_div_consttime(NULL, &tmp, &tmp, &p, pm1_bits, ctx)) {
     OPENSSL_PUT_ERROR(RSA, ERR_LIB_BN);
     goto out;
   }
