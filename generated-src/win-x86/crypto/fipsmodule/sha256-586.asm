@@ -4390,6 +4390,7 @@ db	102,15,58,15,249,4
 	pop	ebx
 	pop	ebp
 	ret
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 global	_sha256_block_data_order_avx
 align	16
 _sha256_block_data_order_avx:
@@ -5593,6 +5594,7 @@ L$012avx_00_47:
 	pop	ebx
 	pop	ebp
 	ret
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

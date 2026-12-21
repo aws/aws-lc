@@ -4063,6 +4063,7 @@ L$seal_sse_128_rounds:
 	jmp	L$seal_sse_128_tail_xor
 
 
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 
 .globl	_chacha20_poly1305_open_avx2
@@ -8900,4 +8901,5 @@ L$seal_avx2_exit:
 	jmp	L$seal_sse_tail_16
 
 
+#endif
 #endif

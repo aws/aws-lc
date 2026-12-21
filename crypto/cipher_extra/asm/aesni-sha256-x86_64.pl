@@ -275,6 +275,7 @@ if ($avx) {{
 # XOP code path
 #
 $code.=<<___;
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	${func}_xop
 .type	${func}_xop,\@function,6
 .align	64
@@ -1241,6 +1242,7 @@ $code.=<<___;
 .size	${func}_avx2,.-${func}_avx2
 ___
 }}
+$code.="#endif\n";
 }}
 {{
 my ($in0,$out,$len,$key,$ivp,$ctx,$inp)=("%rdi","%rsi","%rdx","%rcx","%r8","%r9","%r10");
@@ -1539,6 +1541,7 @@ $context="%r8";
 $disp="%r9";
 
 $code.=<<___;
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .extern	__imp_RtlVirtualUnwind
 .type	se_handler,\@abi-omnipotent
 .align	16
@@ -1704,6 +1707,7 @@ $code.=<<___ if ($shaext);
 	.rva	se_handler
 	.rva	.Lprologue_shaext,.Lepilogue_shaext	# HandlerData[]
 ___
+$code.="#endif\n";
 }
 
 ####################################################################

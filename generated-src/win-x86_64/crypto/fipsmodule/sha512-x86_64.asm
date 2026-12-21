@@ -1829,6 +1829,7 @@ K512:
 	DB	111,114,103,62,0
 section	.text
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 global	sha512_block_data_order_avx
 
 ALIGN	64
@@ -3018,6 +3019,7 @@ $L$epilogue_avx:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_sha512_block_data_order_avx:
+%endif
 EXTERN	__imp_RtlVirtualUnwind
 
 ALIGN	16
@@ -3119,20 +3121,24 @@ ALIGN	4
 	DD	$L$SEH_begin_sha512_block_data_order_nohw wrt ..imagebase
 	DD	$L$SEH_end_sha512_block_data_order_nohw wrt ..imagebase
 	DD	$L$SEH_info_sha512_block_data_order_nohw wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_sha512_block_data_order_avx wrt ..imagebase
 	DD	$L$SEH_end_sha512_block_data_order_avx wrt ..imagebase
 	DD	$L$SEH_info_sha512_block_data_order_avx wrt ..imagebase
+%endif
 section	.xdata rdata align=4
 ALIGN	4
 $L$SEH_info_sha512_block_data_order_nohw:
 	DB	9,0,0,0
 	DD	se_handler wrt ..imagebase
 	DD	$L$prologue wrt ..imagebase,$L$epilogue wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_sha512_block_data_order_avx:
 	DB	9,0,0,0
 	DD	se_handler wrt ..imagebase
 	DD	$L$prologue_avx wrt ..imagebase,$L$epilogue_avx wrt ..imagebase
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

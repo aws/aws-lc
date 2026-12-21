@@ -4140,6 +4140,7 @@ DB	102,69,15,58,15,246,4
 	jmp	NEAR $L$seal_sse_128_tail_xor
 $L$SEH_end_chacha20_poly1305_seal_sse41:
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 
 global	chacha20_poly1305_open_avx2
@@ -9021,6 +9022,7 @@ $L$seal_avx2_exit:
 	jmp	NEAR $L$seal_sse_tail_16
 
 $L$SEH_end_chacha20_poly1305_seal_avx2:
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret
