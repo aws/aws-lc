@@ -50,7 +50,49 @@ typedef struct {
 
   int (*pqdsa_pack_pk_from_sk)(uint8_t *public_key,
                                const uint8_t *private_key);
+
+  // The members below are optional, and NULL for ML-DSA.
+
+  // pqdsa_sign_with_context and pqdsa_verify_with_context, if set, are used
+  // by |EVP_PKEY_sign| and |EVP_PKEY_verify| in place of |pqdsa_sign| and
+  // |pqdsa_verify|, for algorithms whose digest mode takes the context
+  // string, such as HashSLH-DSA (FIPS 205, Algorithms 23 and 25). An algorithm
+  // that sets none of the four has no digest mode.
+  int (*pqdsa_sign_with_context)(const uint8_t *private_key,
+                                 uint8_t *sig,
+                                 size_t *sig_len,
+                                 const uint8_t *digest,
+                                 size_t digest_len,
+                                 const uint8_t *ctx_string,
+                                 size_t ctx_string_len);
+
+  int (*pqdsa_verify_with_context)(const uint8_t *public_key,
+                                   const uint8_t *sig,
+                                   size_t sig_len,
+                                   const uint8_t *digest,
+                                   size_t digest_len,
+                                   const uint8_t *ctx_string,
+                                   size_t ctx_string_len);
+
+  // pqdsa_check_private_key, if set, checks that |private_key| is consistent.
+  // It is run when a raw private key is imported and by |EVP_PKEY_check|, but
+  // not when a private key is parsed from PKCS #8.
+  int (*pqdsa_check_private_key)(const uint8_t *private_key);
 } PQDSA_METHOD;
+
+// PQDSA_PRIVATE_KEY_* select how a PQDSA algorithm's private key is encoded,
+// in PKCS #8 and by |EVP_PKEY_pqdsa_new_raw_private_key|.
+//
+// PQDSA_PRIVATE_KEY_SEED_OR_EXPANDED is ML-DSA's: PKCS #8 holds the CHOICE of
+// seed, expanded key, or both (draft-ietf-lamps-dilithium-certificates), and a
+// raw private key may be the seed or the expanded key. It is zero, so it is the
+// default.
+//
+// PQDSA_PRIVATE_KEY_RAW is SLH-DSA's (RFC 9909, Section 7): PKCS #8 holds the
+// raw private key, and the key has no seed form, so |EVP_PKEY_get_private_seed|
+// fails and a raw private key must be the full private key.
+#define PQDSA_PRIVATE_KEY_SEED_OR_EXPANDED 0
+#define PQDSA_PRIVATE_KEY_RAW 1
 
 // PQDSA structure and helper functions.
 typedef struct {
@@ -65,6 +107,15 @@ typedef struct {
   size_t sign_seed_len;
   size_t digest_len;
   const PQDSA_METHOD *method;
+  // The members below default to zero, which is ML-DSA's behaviour.
+  //
+  // private_key_format is one of the |PQDSA_PRIVATE_KEY_*| values.
+  int private_key_format;
+  // prehash_nid is the pre-hash function of a HashSLH-DSA algorithm, which
+  // |EVP_PKEY_CTX_set_signature_md| accepts and
+  // |EVP_PKEY_CTX_get_signature_md| returns. It is |NID_undef| for other
+  // algorithms, which take no digest.
+  int prehash_nid;
 } PQDSA;
 
 // PQDSA_KEY structure and helper functions.
