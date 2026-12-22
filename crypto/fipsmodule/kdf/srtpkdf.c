@@ -8,9 +8,7 @@
 #include "../../internal.h"
 #include "../service_indicator/internal.h"
 
-// The low 16 bits of the counter block start at zero, so a single derivation
-// can produce at most 2^16 blocks. This is the 2^23-bit limit in RFC 3711,
-// Section 4.3.3.
+// RFC 3711, Section 4.3.3 limits the output to 2^23 bits.
 #define SRTPKDF_MAX_OUTPUT_LEN (AES_BLOCK_SIZE << 16)
 
 int SRTPKDF(uint8_t *out, size_t out_len, const uint8_t *key, size_t key_len,
@@ -31,8 +29,7 @@ int SRTPKDF(uint8_t *out, size_t out_len, const uint8_t *key, size_t key_len,
     return 0;
   }
 
-  // iv = ((label || (index DIV kdr)) XOR salt) || 0x0000, where "DIV 0" is
-  // defined to be zero and the operands of the XOR are right-aligned.
+  // iv = ((label || (index DIV kdr)) XOR salt) || 0x0000
   uint8_t iv[AES_BLOCK_SIZE] = {0};
   const uint64_t r = kdr == 0 ? 0 : index / kdr;
   CRYPTO_store_u64_be(&iv[SRTPKDF_SALT_LEN - 8], ((uint64_t)label << 48) | r);
@@ -40,8 +37,6 @@ int SRTPKDF(uint8_t *out, size_t out_len, const uint8_t *key, size_t key_len,
     iv[i] ^= salt[i];
   }
 
-  // |AES_ctr128_encrypt| updates the indicator state itself, so lock the state
-  // to count the derivation as one service.
   FIPS_service_indicator_lock_state();
   uint8_t ecount_buf[AES_BLOCK_SIZE];
   unsigned int num = 0;

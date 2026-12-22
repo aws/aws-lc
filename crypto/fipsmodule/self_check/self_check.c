@@ -3093,8 +3093,7 @@ static OPENSSL_NOINLINE int boringssl_self_test_fast(void) {
     goto err;
   }
 
-  // SRTP KDF KAT: the first 20 bytes of the session authentication key in RFC
-  // 3711, Appendix B.3.
+  // SRTP KDF KAT from RFC 3711, Appendix B.3.
   static const uint8_t kSRTPKDFKey[16] = {
       0xe1, 0xf9, 0x7a, 0x0d, 0x3e, 0x01, 0x8b, 0xe0,
       0xd6, 0x4f, 0xa3, 0x2c, 0x06, 0xde, 0x41, 0x39,

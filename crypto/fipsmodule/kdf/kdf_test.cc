@@ -178,8 +178,7 @@ TEST(KBKDFCounterTest, NegativeTests) {
 }
 
 TEST(SRTPKDFTest, TestVectors) {
-  // The keys are in hexadecimal so that util/fipstools/break-kat.go finds only
-  // the self-test's copy of the RFC 3711 key.
+  // Hex, so that break-kat.go only finds the self-test's copy of the key.
   static const struct {
     const char *key;
     const char *salt;
@@ -193,7 +192,6 @@ TEST(SRTPKDFTest, TestVectors) {
        SRTPKDF_LABEL_SRTP_ENCRYPTION, 0, 0, "c61e7a93744f39ee10734afe3ff7a087"},
       {"e1f97a0d3e018be0d64fa32c06de4139", "0ec675ad498afeebb6960b3aabe6",
        SRTPKDF_LABEL_SRTP_SALT, 0, 0, "30cbbc08863d8c85d49db34a9ae1"},
-      // A zero key derivation rate ignores the index.
       {"e1f97a0d3e018be0d64fa32c06de4139", "0ec675ad498afeebb6960b3aabe6",
        SRTPKDF_LABEL_SRTP_SALT, 0xffffffffffff, 0,
        "30cbbc08863d8c85d49db34a9ae1"},
@@ -210,7 +208,7 @@ TEST(SRTPKDFTest, TestVectors) {
       {"f0f04914b513f2763a1b1fa130f10e2998f6f6e43e4309d1e622a0e332b9f1b6",
        "3b04803de51ee7c96423ab5b78d2", SRTPKDF_LABEL_SRTP_ENCRYPTION, 0, 0,
        "5ba1064e30ec51613cad926c5a28ef731ec7fb397f70a960653caf06554cd8c4"},
-      // NIST ACVP sample vectors for kdf-components, mode srtp, tcId 621.
+      // NIST ACVP sample vectors, tcId 621.
       {"fc4dc412290891ba1ad24e2a5452910b46c43febcdf18715a6e5f0cb01f44055",
        "0b0dd1422552c32d6780741cd8b1", SRTPKDF_LABEL_SRTP_SALT,
        0xfe3d7735bb2d, 0x100, "f8fda1c3e199a243ade4976c6f02"},
@@ -238,30 +236,23 @@ TEST(SRTPKDFTest, NegativeTests) {
   const size_t kMaxOutput = 1 << 20;
   std::vector<uint8_t> out(kMaxOutput + 1);
 
-  // The largest valid inputs.
   EXPECT_TRUE(SRTPKDF(out.data(), kMaxOutput, key, sizeof(key), salt,
                       sizeof(salt), SRTPKDF_LABEL_SRTCP_SALT,
                       (UINT64_C(1) << 48) - 1, 1 << 24));
 
-  // Invalid output.
   EXPECT_FALSE(SRTPKDF(nullptr, 16, key, 16, salt, sizeof(salt), 0, 0, 0));
   EXPECT_FALSE(SRTPKDF(out.data(), 0, key, 16, salt, sizeof(salt), 0, 0, 0));
   EXPECT_FALSE(SRTPKDF(out.data(), kMaxOutput + 1, key, 16, salt, sizeof(salt),
                        0, 0, 0));
-  // Invalid master key.
   EXPECT_FALSE(SRTPKDF(out.data(), 16, nullptr, 16, salt, sizeof(salt), 0, 0,
                        0));
   EXPECT_FALSE(SRTPKDF(out.data(), 16, key, 17, salt, sizeof(salt), 0, 0, 0));
-  // Invalid master salt, including an unpadded AES-GCM one.
   EXPECT_FALSE(SRTPKDF(out.data(), 16, key, 16, nullptr, sizeof(salt), 0, 0,
                        0));
   EXPECT_FALSE(SRTPKDF(out.data(), 16, key, 16, salt, 12, 0, 0, 0));
-  // Invalid label.
   EXPECT_FALSE(SRTPKDF(out.data(), 16, key, 16, salt, sizeof(salt), 6, 0, 0));
-  // Index longer than 48 bits.
   EXPECT_FALSE(SRTPKDF(out.data(), 16, key, 16, salt, sizeof(salt), 0,
                        UINT64_C(1) << 48, 0));
-  // Key derivation rate that is not a power of two, or is over 2^24.
   EXPECT_FALSE(SRTPKDF(out.data(), 16, key, 16, salt, sizeof(salt), 0, 0, 3));
   EXPECT_FALSE(SRTPKDF(out.data(), 16, key, 16, salt, sizeof(salt), 0, 0,
                        1 << 25));

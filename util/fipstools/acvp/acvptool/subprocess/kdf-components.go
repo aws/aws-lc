@@ -334,7 +334,6 @@ func HandleSRTP(test kdfCompTest, m Transactable, method string, group kdfCompTe
 		return err
 	}
 
-	// An empty KDR means a rate of zero.
 	var kdr uint64
 	if len(group.KDRHex) != 0 {
 		kdr, err = strconv.ParseUint(group.KDRHex, 16, 32)

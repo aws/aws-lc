@@ -122,7 +122,7 @@ OPENSSL_EXPORT int KBKDF_ctr_hmac(uint8_t *out_key, size_t out_len,
                                   size_t secret_len, const uint8_t *info,
                                   size_t info_len);
 
-// The following are the valid |label| values for |SRTPKDF|.
+// The following defines are the valid |label| values for |SRTPKDF|.
 #define SRTPKDF_LABEL_SRTP_ENCRYPTION 0x00
 #define SRTPKDF_LABEL_SRTP_AUTHENTICATION 0x01
 #define SRTPKDF_LABEL_SRTP_SALT 0x02
@@ -130,27 +130,18 @@ OPENSSL_EXPORT int KBKDF_ctr_hmac(uint8_t *out_key, size_t out_len,
 #define SRTPKDF_LABEL_SRTCP_AUTHENTICATION 0x04
 #define SRTPKDF_LABEL_SRTCP_SALT 0x05
 
-// SRTPKDF_SALT_LEN is the length, in bytes, of the master salt.
+// SRTPKDF_SALT_LEN is the valid |salt_len| for |SRTPKDF|.
 #define SRTPKDF_SALT_LEN 14
 
-// SRTPKDF derives an SRTP or SRTCP session key, as defined in RFC 3711, Section
-// 4.3, RFC 6188, Section 3 and NIST Special Publication 800-135 Revision 1,
-// Section 5.3. It writes |out_len| bytes of the session key selected by |label|
-// to |out|. It returns one on success and zero on error.
+// SRTPKDF derives |out_len| bytes of the SRTP session key |label| from the
+// master key |key| and master salt |salt|, as defined in Section 4.3 of RFC
+// 3711 and in RFC 6188. |index| is the packet index and |kdr| is the key
+// derivation rate, either zero or a power of two up to 2^24. It returns one on
+// success and zero on error.
 //
-// * |out_len| must be between 1 and 2^20.
-// * |key| is the master key. |key_len| must be 16, 24 or 32, which selects
-//   AES-128, AES-192 or AES-256 respectively.
-// * |salt| is the master salt. |salt_len| must be |SRTPKDF_SALT_LEN|. The
-//   96-bit master salt of the AES-GCM profiles in RFC 7714 must be padded on
-//   the right with two zero bytes (RFC Errata 7858).
-// * |index| is the 48-bit SRTP packet index or the 31-bit SRTCP index. The
-//   SRTCP index is treated as a 48-bit value (RFC Errata 3712).
-// * |kdr| is the key derivation rate. It must be zero or a power of two no
-//   greater than 2^24. If it is zero, |index| does not affect the output.
+// For AES-GCM (RFC 7714), append two zero bytes to the 12-byte master salt.
 //
-// This KDF should only be called from SRTP code; it's not a general-purpose KDF
-// and is only Approved for FIPS 140-3 use specifically in SRTP.
+// SRTPKDF is only FIPS 140-3 Approved for use in SRTP.
 OPENSSL_EXPORT int SRTPKDF(uint8_t *out, size_t out_len, const uint8_t *key,
                            size_t key_len, const uint8_t *salt, size_t salt_len,
                            uint8_t label, uint64_t index, uint32_t kdr);
