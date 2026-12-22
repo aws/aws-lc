@@ -1565,6 +1565,45 @@ TEST(AEADTest, WycheproofXChaCha20Poly1305) {
       });
 }
 
+#if defined(OPENSSL_64_BIT)
+TEST(AEADTest, ChaCha20Poly1305ScatterRejectsCounterWrap) {
+  static const uint8_t kKey[32] = {0};
+  static const uint8_t kNonce[24] = {0};
+  static const size_t kInputLimit = (UINT64_C(1) << 32) * 64 - 64;
+  uint8_t input = 0;
+  uint8_t extra_input = 0;
+  uint8_t output = 0;
+  uint8_t output_tag[17] = {0};
+  const struct {
+    size_t in_len;
+    size_t extra_in_len;
+  } kCases[] = {
+      {kInputLimit - 1, 1},
+      {0, kInputLimit},
+  };
+
+  for (const EVP_AEAD *aead :
+       {EVP_aead_chacha20_poly1305(), EVP_aead_xchacha20_poly1305()}) {
+    bssl::ScopedEVP_AEAD_CTX ctx;
+    ASSERT_TRUE(EVP_AEAD_CTX_init(ctx.get(), aead, kKey, sizeof(kKey),
+                                  EVP_AEAD_DEFAULT_TAG_LENGTH, nullptr));
+
+    for (const auto &c : kCases) {
+      SCOPED_TRACE(c.in_len);
+      size_t output_tag_len = 0;
+      ERR_clear_error();
+      ASSERT_FALSE(aead->seal_scatter(
+          ctx.get(), &output, output_tag, &output_tag_len,
+          EVP_AEAD_max_overhead(aead) + c.extra_in_len, kNonce,
+          EVP_AEAD_nonce_length(aead), &input, c.in_len, &extra_input,
+          c.extra_in_len, nullptr, 0));
+      EXPECT_TRUE(
+          ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER, CIPHER_R_TOO_LARGE));
+    }
+  }
+}
+#endif
+
 TEST(AEADTest, FreeNull) { EVP_AEAD_CTX_free(nullptr); }
 
 // The implicit-IV TLS CBC AEADs chain the CBC IV from one record into the next,
