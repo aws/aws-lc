@@ -963,6 +963,9 @@ static enum ssl_hs_wait_t do_send_half_rtt_ticket(SSL_HANDSHAKE *hs) {
 
     // Feed the predicted Finished into the transcript. This allows us to derive
     // the resumption secret early and send half-RTT tickets.
+    //
+    // TODO(crbug.com/42290594): Queuing up half-RTT tickets with DTLS will also
+    // make implicit ACKing more subtle.
     assert(!SSL_is_dtls(hs->ssl));
     assert(hs->expected_client_finished.size() <= 0xff);
     uint8_t header[4] = {
@@ -1228,7 +1231,7 @@ static enum ssl_hs_wait_t do_read_client_finished(SSL_HANDSHAKE *hs) {
   }
 
   ssl->method->next_message(ssl);
-  return ssl_hs_ok;
+  return ssl_hs_ack;
 }
 
 static enum ssl_hs_wait_t do_send_new_session_ticket(SSL_HANDSHAKE *hs) {
@@ -1244,14 +1247,14 @@ static enum ssl_hs_wait_t do_send_new_session_ticket(SSL_HANDSHAKE *hs) {
   // to the client will need to do a zero-byte write if they wish to flush the
   // tickets, or opt into flushing them as part of the handshake with
   // |SSL_MODE_FLUSH_TLS13_TICKETS|.
-  if ((hs->ssl->quic_method != nullptr || SSL_is_dtls(hs->ssl)) &&
-      sent_tickets) {
-    return ssl_hs_flush;
+  if (!sent_tickets) {
+    return ssl_hs_ok;
   }
-  if ((hs->ssl->mode & SSL_MODE_FLUSH_TLS13_TICKETS) && sent_tickets) {
+  if ((hs->ssl->mode & SSL_MODE_FLUSH_TLS13_TICKETS) &&
+      hs->ssl->quic_method == nullptr && !SSL_is_dtls(hs->ssl)) {
     return ssl_hs_flush_tickets;
   }
-  return ssl_hs_ok;
+  return ssl_hs_flush_post_handshake;
 }
 
 enum ssl_hs_wait_t tls13_server_handshake(SSL_HANDSHAKE *hs) {

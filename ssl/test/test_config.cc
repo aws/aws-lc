@@ -414,6 +414,7 @@ std::vector<Flag> SortedFlags() {
       BoolFlag("-do-ssl-transfer", &TestConfig::do_ssl_transfer),
       IntFlag("-read-ahead-buffer-size",
           &TestConfig::read_ahead_buffer_size),
+      IntFlag("-private-key-delay-ms", &TestConfig::private_key_delay_ms),
       StringFlag("-ssl-fuzz-seed-path-prefix", &TestConfig::ssl_fuzz_seed_path_prefix),
       StringFlag("-tls13-ciphersuites", &TestConfig::tls13_ciphersuites),
       StringPairVectorFlag("-multiple-certs-slot", &TestConfig::multiple_certs_slot),
@@ -764,6 +765,10 @@ static void MessageCallback(int is_write, int version, int content_type,
       char text[16];
       snprintf(text, sizeof(text), "alert %d %d\n", buf_u8[0], buf_u8[1]);
       state->msg_callback_text += text;
+      return;
+
+    case SSL3_RT_ACK:
+      state->msg_callback_text += "ack\n";
       return;
 
     default:

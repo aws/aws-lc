@@ -1530,6 +1530,12 @@ func (hs *clientHandshakeState) doTLS13Handshake(msg interface{}) error {
 		}
 	}
 
+	if c.isDTLS && len(c.expectedACK) != 0 {
+		if err := c.readRecord(recordTypeACK); err != nil {
+			return err
+		}
+	}
+
 	return nil
 }
 

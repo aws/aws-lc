@@ -7,6 +7,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-lc/ssl/test/runner/hpke"
@@ -431,9 +432,15 @@ write hs 11
 write hs 15
 write hs 20
 read hs 20
+write ack
 write hs 4
 write hs 4
+read ack
 `
+			if protocol != dtls {
+				expectMsgCallback = strings.ReplaceAll(expectMsgCallback, "write ack\n", "")
+				expectMsgCallback = strings.ReplaceAll(expectMsgCallback, "read ack\n", "")
+			}
 			testCases = append(testCases, testCase{
 				testType: serverTest,
 				protocol: protocol,
@@ -2253,9 +2260,13 @@ read hs 11
 read hs 15
 read hs 20
 write hs 20
+read ack
 read hs 4
 read hs 4
 `
+		if protocol != dtls {
+			finishHandshake = strings.ReplaceAll(finishHandshake, "read ack\n", "")
+		}
 		testCases = append(testCases, testCase{
 			testType: clientTest,
 			protocol: protocol,
