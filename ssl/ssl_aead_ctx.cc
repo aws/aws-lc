@@ -29,8 +29,7 @@ SSLAEADContext::SSLAEADContext(const SSL_CIPHER *cipher_arg)
       random_variable_nonce_(false),
       xor_fixed_nonce_(false),
       omit_length_in_ad_(false),
-      ad_is_header_(false) {
-}
+      ad_is_header_(false) {}
 
 SSLAEADContext::~SSLAEADContext() {}
 
