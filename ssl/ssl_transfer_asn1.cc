@@ -1057,6 +1057,15 @@ static int SSL_parse(SSL *ssl, CBS *cbs, SSL_CTX *ctx) {
   int quiet_shutdown;
   int ssl_config_present = 0;
 
+  // Transfer only supports TLS. |SSL_to_bytes| refuses DTLS and QUIC
+  // connections, so a blob can never legitimately be restored into one. The
+  // DTLS and QUIC state (e.g. the absent |aead_read_ctx| in DTLS) does not
+  // match what the decoder below expects.
+  if (SSL_is_dtls(ssl) || SSL_is_quic(ssl)) {
+    OPENSSL_PUT_ERROR(SSL, SSL_R_SERIALIZATION_UNSUPPORTED);
+    return 0;
+  }
+
   if (!CBS_get_asn1(cbs, &ssl_cbs, CBS_ASN1_SEQUENCE) || CBS_len(cbs) != 0) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_SERIALIZATION_INVALID_SSL);
     return 0;
@@ -1086,8 +1095,11 @@ static int SSL_parse(SSL *ssl, CBS *cbs, SSL_CTX *ctx) {
 
   // These fields are serialized from narrower types, so reject anything that
   // would not round-trip rather than silently truncating it. Otherwise, for
-  // instance, a |version| of 0x10303 would be accepted as TLS 1.2.
-  if (version > UINT16_MAX) {
+  // instance, a |version| of 0x10303 would be accepted as TLS 1.2. Only the
+  // versions |ssl_transfer_supported| allows are accepted; in particular, DTLS
+  // wire versions would otherwise map to TLS versions in
+  // |ssl_protocol_version_from_wire|.
+  if (version != TLS1_2_VERSION && version != TLS1_3_VERSION) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_SERIALIZATION_INVALID_SSL);
     return 0;
   }

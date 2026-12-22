@@ -26,6 +26,15 @@
 
 BSSL_NAMESPACE_BEGIN
 
+TEST(ArrayTest, InitValueConstructs) {
+  Array<uint8_t> array;
+  ASSERT_TRUE(array.Init(10));
+  EXPECT_EQ(array.size(), 10u);
+  for (size_t i = 0; i < 10u; i++) {
+    EXPECT_EQ(0u, array[i]);
+  }
+}
+
 TEST(GrowableArrayTest, Resize) {
   GrowableArray<size_t> array;
   ASSERT_TRUE(array.empty());
@@ -424,7 +433,7 @@ TEST(InplaceVectorDeathTest, BoundsChecks) {
   EXPECT_DEATH_IF_SUPPORTED(vec[1000], "");
   // The vector cannot be resized past the capacity.
   EXPECT_DEATH_IF_SUPPORTED(vec.Resize(5), "");
-  EXPECT_DEATH_IF_SUPPORTED(vec.ResizeMaybeUninit(5), "");
+  EXPECT_DEATH_IF_SUPPORTED(vec.ResizeForOverwrite(5), "");
   int too_much_data[] = {1, 2, 3, 4, 5};
   EXPECT_DEATH_IF_SUPPORTED(vec.CopyFrom(too_much_data), "");
   vec.Resize(4);
@@ -967,6 +976,174 @@ TEST(SSLTest, SerializedSSLRejectsOutOfRangeFields) {
         SSL_from_bytes(der.data(), der.size(), ctx.get()));
     ASSERT_TRUE(ssl);
     EXPECT_EQ(ssl->max_send_fragment, fragment);
+  }
+}
+
+// MakeTransferBlob completes a TLS handshake at |version| and serializes the
+// server with |SSL_to_bytes|.
+static bool MakeTransferBlob(std::vector<uint8_t> *out, uint16_t version) {
+  bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
+  bssl::UniquePtr<SSL_CTX> server_ctx =
+      CreateContextWithTestCertificate(TLS_method());
+  if (!client_ctx || !server_ctx ||
+      !SSL_CTX_set_min_proto_version(client_ctx.get(), version) ||
+      !SSL_CTX_set_max_proto_version(client_ctx.get(), version) ||
+      !SSL_CTX_set_min_proto_version(server_ctx.get(), version) ||
+      !SSL_CTX_set_max_proto_version(server_ctx.get(), version)) {
+    return false;
+  }
+  bssl::UniquePtr<SSL> client, server;
+  if (!ConnectClientAndServer(&client, &server, client_ctx.get(),
+                              server_ctx.get())) {
+    return false;
+  }
+  uint8_t *der = nullptr;
+  size_t der_len = 0;
+  if (!SSL_to_bytes(server.get(), &der, &der_len)) {
+    return false;
+  }
+  out->assign(der, der + der_len);
+  OPENSSL_free(der);
+  return true;
+}
+
+// Transfer only supports TLS. A valid TLS blob must not be restored into a
+// DTLS or QUIC context.
+TEST(SSLTest, TransferRejectsDTLSAndQUICContexts) {
+  static const SSL_QUIC_METHOD kQUICMethod = {};
+  for (uint16_t version :
+       {uint16_t{TLS1_2_VERSION}, uint16_t{TLS1_3_VERSION}}) {
+    SCOPED_TRACE(version);
+    std::vector<uint8_t> blob;
+    ASSERT_TRUE(MakeTransferBlob(&blob, version));
+
+    const struct {
+      const char *name;
+      const SSL_METHOD *method;
+      uint16_t min_version, max_version;
+      bool quic;
+    } kContexts[] = {
+        {"DTLS_method", DTLS_method(), 0, 0, false},
+        {"DTLS_server_method", DTLS_server_method(), 0, 0, false},
+        {"DTLS_client_method", DTLS_client_method(), 0, 0, false},
+        {"DTLS_server_method, DTLS 1.2 only", DTLS_server_method(),
+         DTLS1_2_VERSION, DTLS1_2_VERSION, false},
+        {"DTLS_server_method, DTLS 1.3 only", DTLS_server_method(),
+         DTLS1_3_VERSION, DTLS1_3_VERSION, false},
+        {"DTLS_client_method, DTLS 1.2 only", DTLS_client_method(),
+         DTLS1_2_VERSION, DTLS1_2_VERSION, false},
+        {"DTLS_client_method, DTLS 1.3 only", DTLS_client_method(),
+         DTLS1_3_VERSION, DTLS1_3_VERSION, false},
+        {"TLS_method with QUIC", TLS_method(), 0, 0, true},
+    };
+    for (const auto &t : kContexts) {
+      SCOPED_TRACE(t.name);
+      bssl::UniquePtr<SSL_CTX> ctx(SSL_CTX_new(t.method));
+      ASSERT_TRUE(ctx);
+      if (t.min_version != 0) {
+        ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx.get(), t.min_version));
+        ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx.get(), t.max_version));
+      }
+      if (t.quic) {
+        ASSERT_TRUE(SSL_CTX_set_quic_method(ctx.get(), &kQUICMethod));
+      }
+      ERR_clear_error();
+      EXPECT_FALSE(bssl::UniquePtr<SSL>(
+          SSL_from_bytes(blob.data(), blob.size(), ctx.get())));
+      EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_SSL,
+                              SSL_R_SERIALIZATION_UNSUPPORTED));
+      ERR_clear_error();
+    }
+
+    // The same blob still decodes into a TLS context.
+    for (const SSL_METHOD *method : {TLS_method(), TLS_server_method()}) {
+      bssl::UniquePtr<SSL_CTX> ctx = CreateContextWithTestCertificate(method);
+      ASSERT_TRUE(ctx);
+      bssl::UniquePtr<SSL> ssl(
+          SSL_from_bytes(blob.data(), blob.size(), ctx.get()));
+      ASSERT_TRUE(ssl);
+      EXPECT_FALSE(SSL_is_dtls(ssl.get()));
+      EXPECT_EQ(SSL_version(ssl.get()), version);
+    }
+  }
+}
+
+// The serialized |version| must be TLS 1.2 or TLS 1.3, the versions
+// |SSL_to_bytes| produces. In particular, DTLS wire versions, which
+// |ssl_protocol_version_from_wire| maps to TLS versions, must be rejected.
+TEST(SSLTest, TransferRejectsNonTLSVersions) {
+  for (uint16_t version :
+       {uint16_t{TLS1_2_VERSION}, uint16_t{TLS1_3_VERSION}}) {
+    SCOPED_TRACE(version);
+    std::vector<uint8_t> blob;
+    ASSERT_TRUE(MakeTransferBlob(&blob, version));
+
+    bssl::UniquePtr<SSL_CTX> ctx =
+        CreateContextWithTestCertificate(TLS_method());
+    ASSERT_TRUE(ctx);
+    for (uint64_t forged :
+         {uint64_t{0}, uint64_t{SSL3_VERSION}, uint64_t{TLS1_VERSION},
+          uint64_t{TLS1_1_VERSION}, uint64_t{0x0305}, uint64_t{DTLS1_VERSION},
+          uint64_t{DTLS1_2_VERSION}, uint64_t{DTLS1_3_VERSION}}) {
+      SCOPED_TRACE(forged);
+      std::vector<uint8_t> der;
+      ASSERT_TRUE(ReplaceSerializedSSLField(&der, blob, kVersionField, forged));
+      ERR_clear_error();
+      EXPECT_FALSE(bssl::UniquePtr<SSL>(
+          SSL_from_bytes(der.data(), der.size(), ctx.get())));
+      EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_SSL,
+                              SSL_R_SERIALIZATION_INVALID_SSL));
+      ERR_clear_error();
+    }
+
+    // Rewriting the version to its own value leaves a blob that still decodes.
+    std::vector<uint8_t> der;
+    ASSERT_TRUE(ReplaceSerializedSSLField(&der, blob, kVersionField, version));
+    bssl::UniquePtr<SSL> ssl(SSL_from_bytes(der.data(), der.size(), ctx.get()));
+    ASSERT_TRUE(ssl);
+    EXPECT_EQ(SSL_version(ssl.get()), version);
+  }
+}
+
+// |SSL_to_bytes| refuses DTLS connections, on both sides and at every DTLS
+// version, and a refused call leaves the connection usable.
+TEST(SSLTest, TransferRefusesDTLS) {
+  for (uint16_t version :
+       {uint16_t{DTLS1_2_VERSION}, uint16_t{DTLS1_3_VERSION}}) {
+    SCOPED_TRACE(version);
+    bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(DTLS_method()));
+    bssl::UniquePtr<SSL_CTX> server_ctx =
+        CreateContextWithTestCertificate(DTLS_method());
+    ASSERT_TRUE(client_ctx);
+    ASSERT_TRUE(server_ctx);
+    for (SSL_CTX *ctx : {client_ctx.get(), server_ctx.get()}) {
+      ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx, version));
+      ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx, version));
+    }
+    bssl::UniquePtr<SSL> client, server;
+    ASSERT_TRUE(ConnectClientAndServer(&client, &server, client_ctx.get(),
+                                       server_ctx.get()));
+    ASSERT_EQ(SSL_version(server.get()), version);
+
+    for (SSL *ssl : {server.get(), client.get()}) {
+      uint8_t *der = nullptr;
+      size_t der_len = 0;
+      ERR_clear_error();
+      EXPECT_FALSE(SSL_to_bytes(ssl, &der, &der_len));
+      EXPECT_EQ(der, nullptr);
+      EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_SSL,
+                              SSL_R_SERIALIZATION_UNSUPPORTED));
+      ERR_clear_error();
+    }
+
+    // The connection still works.
+    uint8_t byte = 42, buf;
+    ASSERT_EQ(SSL_write(server.get(), &byte, 1), 1);
+    ASSERT_EQ(SSL_read(client.get(), &buf, 1), 1);
+    EXPECT_EQ(buf, byte);
+    ASSERT_EQ(SSL_write(client.get(), &byte, 1), 1);
+    ASSERT_EQ(SSL_read(server.get(), &buf, 1), 1);
+    EXPECT_EQ(buf, byte);
   }
 }
 
