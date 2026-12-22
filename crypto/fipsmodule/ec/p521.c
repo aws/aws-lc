@@ -505,13 +505,13 @@ static int ec_GFp_nistp521_cmp_x_coordinate(const EC_GROUP *group,
 
 // Inversion modulo the group order n.
 //
-// With s2n-bignum on AArch64, use its constant-time Bernstein-Yang divstep
-// inversion, bignum_inv_n521, instead of exponentiation. It serves both
+// With s2n-bignum (AArch64 and x86-64), use its constant-time Bernstein-Yang
+// divstep inversion, bignum_inv_n521, instead of exponentiation. It serves both
 // ECDSA signing (k^-1, secret) and verification (s^-1, public): the generic
 // |ec_simple_scalar_to_montgomery_inv_vartime| calls
 // |ec_scalar_inv0_montgomery|.
 
-#if defined(EC_NISTP_USE_S2N_BIGNUM) && defined(OPENSSL_AARCH64)
+#if defined(EC_NISTP_USE_S2N_BIGNUM)
 #define EC_P521_SCALAR_INV_DIVSTEP
 
 // R^3 mod n with R = 2^576, the Montgomery radix of the scalar field.
