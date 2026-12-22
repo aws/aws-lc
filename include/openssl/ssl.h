@@ -5187,8 +5187,9 @@ OPENSSL_EXPORT int SSL_get_peer_signature_nid(const SSL *ssl, int *psig_nid);
 
 // SSL_get_peer_signature_type_nid sets |psigtype_nid| to the signature type
 // used by the peer to sign their TLS messages. The signature type is the NID of
-// the public key type used for signing. Returns one on success and zero on
-// failure.
+// the public key type used for signing, except for RSA-PSS signature schemes,
+// where it is |EVP_PKEY_RSA_PSS| to match OpenSSL. Returns one on success and
+// zero on failure.
 OPENSSL_EXPORT int SSL_get_peer_signature_type_nid(const SSL *ssl,
                                                    int *psigtype_nid);
 

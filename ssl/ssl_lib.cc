@@ -3377,6 +3377,13 @@ int SSL_get_peer_signature_type_nid(const SSL *ssl, int *psigtype_nid) {
     return 0;
   }
 
+  if (SSL_is_signature_algorithm_rsa_pss(sig_alg)) {
+    // OpenSSL reports |EVP_PKEY_RSA_PSS| (NID_rsassaPss) for the RSA-PSS
+    // schemes, not the RSA key type.
+    *psigtype_nid = EVP_PKEY_RSA_PSS;
+    return 1;
+  }
+
   int sig_type = SSL_get_signature_algorithm_key_type(sig_alg);
 
   if (sig_type == EVP_PKEY_NONE) {
