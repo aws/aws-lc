@@ -150,11 +150,13 @@ struct evp_cipher_st {
 // aes_ctr_set_key initialises |*aes_key| using |key_bytes| bytes from |key|,
 // where |key_bytes| must either be 16, 24 or 32. If not NULL, |*out_block| is
 // set to a function that encrypts single blocks. If not NULL, |*gcm_key| is
-// initialised to do GHASH with the given key. It returns a function for
-// optimised CTR-mode, or NULL if CTR-mode should be built using |*out_block|.
-ctr128_f aes_ctr_set_key(AES_KEY *aes_key, GCM128_KEY *gcm_key,
-                         block128_f *out_block, const uint8_t *key,
-                         size_t key_bytes);
+// initialised to do GHASH with the given key. |*out_ctr| is set to a function
+// for optimised CTR-mode, or NULL if CTR-mode should be built using
+// |*out_block|. It returns one on success and zero if the key setup fails, in
+// which case none of the outputs may be used.
+OPENSSL_WARN_UNUSED_RESULT int aes_ctr_set_key(
+    AES_KEY *aes_key, GCM128_KEY *gcm_key, block128_f *out_block,
+    ctr128_f *out_ctr, const uint8_t *key, size_t key_bytes);
 
 // aead_ctx_copy_state_trivial is a ready-made |copy| callback (see
 // |evp_aead_st|) for AEADs whose per-key state is fully self-contained within

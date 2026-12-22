@@ -1231,6 +1231,25 @@ TEST_P(PerAEADTest, Overflow) {
   // as the input.)
 }
 
+// Initializing with a NULL key fails, rather than leaving the context without
+// a key.
+TEST_P(PerAEADTest, NullKey) {
+  const size_t key_len = EVP_AEAD_key_length(aead());
+  ASSERT_NE(0u, key_len);
+  for (evp_aead_direction_t dir : {evp_aead_open, evp_aead_seal}) {
+    SCOPED_TRACE(dir);
+    bssl::ScopedEVP_AEAD_CTX ctx;
+    ERR_clear_error();
+    EXPECT_FALSE(EVP_AEAD_CTX_init_with_direction(
+        ctx.get(), aead(), nullptr, key_len, EVP_AEAD_DEFAULT_TAG_LENGTH, dir));
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER,
+                            ERR_R_PASSED_NULL_PARAMETER));
+  }
+  EXPECT_FALSE(
+      EVP_AEAD_CTX_new(aead(), nullptr, key_len, EVP_AEAD_DEFAULT_TAG_LENGTH));
+  ERR_clear_error();
+}
+
 TEST_P(PerAEADTest, InvalidNonceLength) {
   size_t valid_nonce_len = EVP_AEAD_nonce_length(aead());
   std::vector<size_t> nonce_lens;

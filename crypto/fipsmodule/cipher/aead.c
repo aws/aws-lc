@@ -74,6 +74,11 @@ int EVP_AEAD_CTX_init_with_direction(EVP_AEAD_CTX *ctx, const EVP_AEAD *aead,
     ctx->aead = NULL;
     return 0;
   }
+  if (key == NULL && key_len != 0) {
+    OPENSSL_PUT_ERROR(CIPHER, ERR_R_PASSED_NULL_PARAMETER);
+    ctx->aead = NULL;
+    return 0;
+  }
 
   ctx->aead = aead;
 
