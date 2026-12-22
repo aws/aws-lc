@@ -99,6 +99,7 @@ typedef struct {
     AES_KEY ks;
   } ks;
   int iv_set;  // Nonzero if ctx->iv holds an explicit wrap IV.
+  int key_direction;  // For padded wrap: -1 if unset, else the key's direction.
 } EVP_AES_WRAP_CTX;
 
 static int aes_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
@@ -685,6 +686,7 @@ static int aes_wrap_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
       AES_set_decrypt_key(key, EVP_CIPHER_CTX_key_length(ctx) * 8,
                           &wctx->ks.ks);
     }
+    wctx->key_direction = enc;
     if (iv == NULL) {
       wctx->iv_set = 0;
     }
@@ -722,6 +724,16 @@ static int aes_wrap_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
 
 // kWrapPadIV is the constant half of the RFC 5649 alternative initial value.
 static const uint8_t kWrapPadIV[4] = {0xa6, 0x59, 0x59, 0xa6};
+
+static int aes_wrap_pad_ctrl(EVP_CIPHER_CTX *ctx, int type, int arg,
+                             void *ptr) {
+  if (type != EVP_CTRL_INIT) {
+    return -1;
+  }
+  EVP_AES_WRAP_CTX *wctx = ctx->cipher_data;
+  wctx->key_direction = -1;
+  return 1;
+}
 
 static int aes_wrap_pad_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
                                  const uint8_t *iv, int enc) {
@@ -762,16 +774,35 @@ static int aes_wrap_pad_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out,
     return (int)max_out;
   }
 
-  // See |aes_wrap_cipher| for why the service indicator is locked.
-  int ok;
-  size_t out_len;
-  FIPS_service_indicator_lock_state();
-  if (ctx->encrypt) {
-    ok = AES_wrap_key_padded(&wctx->ks.ks, out, &out_len, max_out, in, inlen);
-  } else {
-    ok = AES_unwrap_key_padded(&wctx->ks.ks, out, &out_len, max_out, in, inlen);
+  if (wctx->key_direction != ctx->encrypt) {
+    OPENSSL_PUT_ERROR(CIPHER, CIPHER_R_INPUT_NOT_INITIALIZED);
+    return -1;
   }
+
+  // See |aes_wrap_cipher| for why the service indicator is locked.
+  size_t out_len;
+  if (ctx->encrypt) {
+    FIPS_service_indicator_lock_state();
+    int ok =
+        AES_wrap_key_padded(&wctx->ks.ks, out, &out_len, max_out, in, inlen);
+    FIPS_service_indicator_unlock_state();
+    return ok ? (int)out_len : -1;
+  }
+
+  // The low-level unwrap writes the padding too. EVP_DecryptUpdate must leave
+  // everything after the reported plaintext untouched, including in-place.
+  uint8_t *padded = OPENSSL_malloc(max_out);
+  if (padded == NULL) {
+    return -1;
+  }
+  FIPS_service_indicator_lock_state();
+  int ok =
+      AES_unwrap_key_padded(&wctx->ks.ks, padded, &out_len, max_out, in, inlen);
   FIPS_service_indicator_unlock_state();
+  if (ok) {
+    OPENSSL_memcpy(out, padded, out_len);
+  }
+  OPENSSL_free(padded);
   return ok ? (int)out_len : -1;
 }
 
@@ -976,46 +1007,30 @@ DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_256_wrap) {
   out->cipher = aes_wrap_cipher;
 }
 
-DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_128_wrap_pad) {
+static void aes_wrap_pad_method(EVP_CIPHER *out, int nid, unsigned key_len) {
   memset(out, 0, sizeof(EVP_CIPHER));
-
-  out->nid = NID_id_aes128_wrap_pad;
+  out->nid = nid;
   out->block_size = 8;
-  out->key_len = 16;
+  out->key_len = key_len;
   out->iv_len = sizeof(kWrapPadIV);
   out->ctx_size = sizeof(EVP_AES_WRAP_CTX);
-  out->flags = EVP_CIPH_WRAP_MODE | EVP_CIPH_CUSTOM_IV |
+  out->flags = EVP_CIPH_WRAP_MODE | EVP_CIPH_CUSTOM_IV | EVP_CIPH_CTRL_INIT |
                EVP_CIPH_FLAG_CUSTOM_CIPHER | EVP_CIPH_ALWAYS_CALL_INIT;
   out->init = aes_wrap_pad_init_key;
   out->cipher = aes_wrap_pad_cipher;
+  out->ctrl = aes_wrap_pad_ctrl;
+}
+
+DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_128_wrap_pad) {
+  aes_wrap_pad_method(out, NID_id_aes128_wrap_pad, 16);
 }
 
 DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_192_wrap_pad) {
-  memset(out, 0, sizeof(EVP_CIPHER));
-
-  out->nid = NID_id_aes192_wrap_pad;
-  out->block_size = 8;
-  out->key_len = 24;
-  out->iv_len = sizeof(kWrapPadIV);
-  out->ctx_size = sizeof(EVP_AES_WRAP_CTX);
-  out->flags = EVP_CIPH_WRAP_MODE | EVP_CIPH_CUSTOM_IV |
-               EVP_CIPH_FLAG_CUSTOM_CIPHER | EVP_CIPH_ALWAYS_CALL_INIT;
-  out->init = aes_wrap_pad_init_key;
-  out->cipher = aes_wrap_pad_cipher;
+  aes_wrap_pad_method(out, NID_id_aes192_wrap_pad, 24);
 }
 
 DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_256_wrap_pad) {
-  memset(out, 0, sizeof(EVP_CIPHER));
-
-  out->nid = NID_id_aes256_wrap_pad;
-  out->block_size = 8;
-  out->key_len = 32;
-  out->iv_len = sizeof(kWrapPadIV);
-  out->ctx_size = sizeof(EVP_AES_WRAP_CTX);
-  out->flags = EVP_CIPH_WRAP_MODE | EVP_CIPH_CUSTOM_IV |
-               EVP_CIPH_FLAG_CUSTOM_CIPHER | EVP_CIPH_ALWAYS_CALL_INIT;
-  out->init = aes_wrap_pad_init_key;
-  out->cipher = aes_wrap_pad_cipher;
+  aes_wrap_pad_method(out, NID_id_aes256_wrap_pad, 32);
 }
 
 DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_256_gcm) {

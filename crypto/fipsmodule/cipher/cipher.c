@@ -372,11 +372,12 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, uint8_t *out, int *out_len,
   }
 
 
-  // Ciphers that use blocks may write up to |bl| extra bytes. Ensure the output
-  // does not overflow |*out_len|.
+  // Buffered block ciphers may output an extra block. Key unwrap never
+  // expands its input, so even the largest wrapped value fits in |*out_len|.
   GUARD_PTR(ctx->cipher);
   unsigned int b = ctx->cipher->block_size;
-  if (b > 1 && in_len > INT_MAX - (int)b) {
+  if (b > 1 && in_len > INT_MAX - (int)b &&
+      (ctx->encrypt || EVP_CIPHER_CTX_mode(ctx) != EVP_CIPH_WRAP_MODE)) {
     OPENSSL_PUT_ERROR(CIPHER, ERR_R_OVERFLOW);
     return 0;
   }

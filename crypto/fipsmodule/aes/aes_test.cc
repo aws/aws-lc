@@ -524,8 +524,15 @@ TEST(AESTest, EVPKeyWrapWithPadding) {
       std::vector<uint8_t> out;
       ASSERT_TRUE(EVPWrapPad(enc.get(), &out, in));
       EXPECT_EQ(Bytes(expected), Bytes(out));
-      ASSERT_TRUE(EVPWrapPad(dec.get(), &out, expected));
-      EXPECT_EQ(Bytes(in), Bytes(out));
+      // The low-level unwrap also writes the padding. EVP must leave that
+      // part of the caller's buffer unchanged.
+      out.assign(expected.size() - 8, 0xa5);
+      ASSERT_TRUE(EVP_DecryptUpdate(dec.get(), out.data(), &len,
+                                    expected.data(), expected.size()));
+      ASSERT_EQ(in_len, static_cast<size_t>(len));
+      EXPECT_EQ(Bytes(in), Bytes(out.data(), len));
+      EXPECT_TRUE(std::all_of(out.begin() + len, out.end(),
+                              [](uint8_t b) { return b == 0xa5; }));
 
       // Test in-place operation.
       std::vector<uint8_t> buf = in;
@@ -535,7 +542,10 @@ TEST(AESTest, EVPKeyWrapWithPadding) {
       EXPECT_EQ(Bytes(expected), Bytes(buf.data(), len));
       ASSERT_TRUE(EVP_DecryptUpdate(dec.get(), buf.data(), &len, buf.data(),
                                     static_cast<int>(buf.size())));
+      ASSERT_EQ(in_len, static_cast<size_t>(len));
       EXPECT_EQ(Bytes(in), Bytes(buf.data(), len));
+      EXPECT_EQ(Bytes(expected.data() + len, expected.size() - len),
+                Bytes(buf.data() + len, buf.size() - len));
     }
 
     // Ciphertexts must be a multiple of eight bytes and at least 16 bytes.
@@ -549,12 +559,59 @@ TEST(AESTest, EVPKeyWrapWithPadding) {
           EVP_DecryptUpdate(dec.get(), nullptr, &len, in.data(), in_len));
     }
 
-    // Lengths whose output would overflow an |int| are rejected before |in| is
-    // read.
+    // Size queries don't read the input. The largest plaintext with a
+    // representable wrapped length must be accepted in both directions.
     uint8_t byte = 0;
-    int len;
+    int wrapped_len, len;
+    ASSERT_TRUE(EVP_EncryptUpdate(enc.get(), nullptr, &wrapped_len, &byte,
+                                  INT_MAX - 15));
+    ASSERT_EQ(INT_MAX - 7, wrapped_len);
+    ASSERT_TRUE(
+        EVP_DecryptUpdate(dec.get(), nullptr, &len, &byte, wrapped_len));
+    EXPECT_EQ(INT_MAX - 15, len);
     EXPECT_FALSE(
-        EVP_EncryptUpdate(enc.get(), nullptr, &len, &byte, INT_MAX - 8));
+        EVP_EncryptUpdate(enc.get(), nullptr, &len, &byte, INT_MAX - 14));
+  }
+}
+
+TEST(AESTest, EVPWrapPadStagedInit) {
+  const uint8_t key[32] = {1}, plaintext[] = {0x42};
+  for (size_t key_len : {16, 24, 32}) {
+    SCOPED_TRACE(key_len);
+    const EVP_CIPHER *cipher = GetWrapPadCipher(key_len);
+    bssl::ScopedEVP_CIPHER_CTX ctx;
+    uint8_t wrapped[16], out[8];
+    int len;
+    ASSERT_TRUE(
+        EVP_EncryptInit_ex(ctx.get(), cipher, nullptr, nullptr, nullptr));
+    ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), nullptr, &len, plaintext, 1));
+    EXPECT_EQ(16, len);
+    EXPECT_FALSE(EVP_EncryptUpdate(ctx.get(), wrapped, &len, plaintext, 1));
+    ERR_clear_error();
+    ASSERT_TRUE(EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, key, nullptr));
+    ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), wrapped, &len, plaintext, 1));
+    ASSERT_EQ(16, len);
+
+    // An encryption key schedule cannot be reused for decryption.
+    ASSERT_TRUE(
+        EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, nullptr, nullptr));
+    EXPECT_FALSE(
+        EVP_DecryptUpdate(ctx.get(), out, &len, wrapped, sizeof(wrapped)));
+    EXPECT_EQ(CIPHER_R_INPUT_NOT_INITIALIZED, ERR_GET_REASON(ERR_get_error()));
+
+    ASSERT_TRUE(
+        EVP_DecryptInit_ex(ctx.get(), cipher, nullptr, nullptr, nullptr));
+    ASSERT_TRUE(
+        EVP_DecryptUpdate(ctx.get(), nullptr, &len, wrapped, sizeof(wrapped)));
+    EXPECT_EQ(8, len);
+    EXPECT_FALSE(
+        EVP_DecryptUpdate(ctx.get(), out, &len, wrapped, sizeof(wrapped)));
+    ERR_clear_error();
+    ASSERT_TRUE(EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, key, nullptr));
+    ASSERT_TRUE(
+        EVP_DecryptUpdate(ctx.get(), out, &len, wrapped, sizeof(wrapped)));
+    ASSERT_EQ(1, len);
+    EXPECT_EQ(Bytes(plaintext), Bytes(out, len));
   }
 }
 

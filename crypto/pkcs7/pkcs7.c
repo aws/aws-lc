@@ -316,6 +316,11 @@ int PKCS7_set_cipher(PKCS7 *p7, const EVP_CIPHER *cipher) {
     OPENSSL_PUT_ERROR(PKCS7, PKCS7_R_CIPHER_HAS_NO_OBJECT_IDENTIFIER);
     return 0;
   }
+  // Key wrap ciphers process complete inputs, not streaming PKCS#7 content.
+  if (EVP_CIPHER_mode(cipher) == EVP_CIPH_WRAP_MODE) {
+    OPENSSL_PUT_ERROR(PKCS7, PKCS7_R_UNSUPPORTED_CIPHER_TYPE);
+    return 0;
+  }
 
   PKCS7_ENC_CONTENT *ec;
   switch (OBJ_obj2nid(p7->type)) {
@@ -1339,7 +1344,7 @@ static BIO *pkcs7_data_decode(PKCS7 *p7, EVP_PKEY *pkey, X509 *pcert) {
       // |data_body| is NULL if the optional EncryptedContent is missing.
       data_body = p7->d.enveloped->enc_data->enc_data;
       cipher = EVP_get_cipherbynid(OBJ_obj2nid(enc_alg->algorithm));
-      if (cipher == NULL) {
+      if (cipher == NULL || EVP_CIPHER_mode(cipher) == EVP_CIPH_WRAP_MODE) {
         OPENSSL_PUT_ERROR(PKCS7, PKCS7_R_UNSUPPORTED_CIPHER_TYPE);
         goto err;
       }

@@ -25,18 +25,21 @@ static const struct {
     {NID_aes_128_ecb, "aes-128-ecb", EVP_aes_128_ecb},
     {NID_aes_128_gcm, "aes-128-gcm", EVP_aes_128_gcm},
     {NID_aes_128_ofb128, "aes-128-ofb", EVP_aes_128_ofb},
+    {NID_id_aes128_wrap_pad, SN_id_aes128_wrap_pad, EVP_aes_128_wrap_pad},
     {NID_aes_192_cbc, "aes-192-cbc", EVP_aes_192_cbc},
     {NID_aes_192_cfb128, "aes-192-cfb", EVP_aes_192_cfb},
     {NID_aes_192_ctr, "aes-192-ctr", EVP_aes_192_ctr},
     {NID_aes_192_ecb, "aes-192-ecb", EVP_aes_192_ecb},
     {NID_aes_192_gcm, "aes-192-gcm", EVP_aes_192_gcm},
     {NID_aes_192_ofb128, "aes-192-ofb", EVP_aes_192_ofb},
+    {NID_id_aes192_wrap_pad, SN_id_aes192_wrap_pad, EVP_aes_192_wrap_pad},
     {NID_aes_256_cbc, "aes-256-cbc", EVP_aes_256_cbc},
     {NID_aes_256_cfb128, "aes-256-cfb", EVP_aes_256_cfb},
     {NID_aes_256_ctr, "aes-256-ctr", EVP_aes_256_ctr},
     {NID_aes_256_ecb, "aes-256-ecb", EVP_aes_256_ecb},
     {NID_aes_256_gcm, "aes-256-gcm", EVP_aes_256_gcm},
     {NID_aes_256_ofb128, "aes-256-ofb", EVP_aes_256_ofb},
+    {NID_id_aes256_wrap_pad, SN_id_aes256_wrap_pad, EVP_aes_256_wrap_pad},
     {NID_aes_256_xts, "aes-256-xts", EVP_aes_256_xts},
     {NID_chacha20, "chacha20", EVP_chacha20},
     {NID_chacha20_poly1305, "chacha20-poly1305", EVP_chacha20_poly1305},
@@ -62,7 +65,13 @@ static const struct {
     {"aes128", "aes-128-cbc"},
     {"id-aes128-gcm", "aes-128-gcm"},
     {"id-aes192-gcm", "aes-192-gcm"},
-    {"id-aes256-gcm", "aes-256-gcm"}
+    {"id-aes256-gcm", "aes-256-gcm"},
+    {"aes-128-wrap-pad", SN_id_aes128_wrap_pad},
+    {"aes-192-wrap-pad", SN_id_aes192_wrap_pad},
+    {"aes-256-wrap-pad", SN_id_aes256_wrap_pad},
+    {"aes128-wrap-pad", SN_id_aes128_wrap_pad},
+    {"aes192-wrap-pad", SN_id_aes192_wrap_pad},
+    {"aes256-wrap-pad", SN_id_aes256_wrap_pad},
 };
 
 const EVP_CIPHER *EVP_get_cipherbynid(int nid) {
@@ -96,9 +105,8 @@ const EVP_CIPHER *EVP_get_cipherbyname(const char *name) {
     return ec;
   }
 
-  // These are not names used by OpenSSL, but tcpdump registers it with
-  // |EVP_add_cipher_alias|. Our |EVP_add_cipher_alias| is a no-op, so we
-  // support the name here.
+  // Include both OpenSSL aliases and aliases that callers such as tcpdump
+  // register with |EVP_add_cipher_alias|, which is a no-op in AWS-LC.
   for(size_t i = 0; i < OPENSSL_ARRAY_SIZE(kCipherAliases); i++) {
     if (OPENSSL_strcasecmp(name, kCipherAliases[i].alias) == 0) {
       name = kCipherAliases[i].name;
