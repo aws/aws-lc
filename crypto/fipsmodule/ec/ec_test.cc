@@ -1883,6 +1883,68 @@ TEST_P(ECCurveTest, ScalarMontgomeryReference) {
   }
 }
 
+// Checks |ec_cmp_x_coordinate| on Jacobian points with Z != 1, including
+// affine x in [n, p), where the matching scalar is r = x - n.
+TEST_P(ECCurveTest, CmpXCoordinate) {
+  bssl::UniquePtr<BN_CTX> ctx(BN_CTX_new());
+  bssl::UniquePtr<BIGNUM> p(BN_new()), x(BN_new()), r(BN_new()),
+      lambda(BN_new()), gap(BN_new());
+  bssl::UniquePtr<EC_POINT> point(EC_POINT_new(group()));
+  ASSERT_TRUE(ctx && p && x && r && lambda && gap && point);
+  ASSERT_TRUE(
+      EC_GROUP_get_curve_GFp(group(), p.get(), nullptr, nullptr, ctx.get()));
+  const BIGNUM *n = EC_GROUP_get0_order(group());
+  // Points with x >= n exist only when p > n.
+  const bool high_x = BN_cmp(p.get(), n) > 0;
+  if (high_x) {
+    ASSERT_TRUE(BN_sub(gap.get(), p.get(), n));
+  }
+
+  size_t checked = 0, checked_high = 0;
+  for (unsigned i = 0; i < 256; i++) {
+    SCOPED_TRACE(i);
+    const bool want_high = high_x && i % 2 == 0;
+    if (want_high) {
+      ASSERT_TRUE(BN_rand_range(x.get(), gap.get()));
+      ASSERT_TRUE(BN_add(x.get(), x.get(), n));
+    } else {
+      ASSERT_TRUE(BN_rand_range(x.get(), p.get()));
+    }
+    if (!EC_POINT_set_compressed_coordinates_GFp(group(), point.get(), x.get(),
+                                                 i & 1, ctx.get())) {
+      ERR_clear_error();  // x^3 + ax + b is not a square.
+      continue;
+    }
+
+    // Rescale to (X, Y, Z) = (l^2 x, l^3 y, l) for a random l != 0.
+    ASSERT_TRUE(BN_rand_range_ex(lambda.get(), 1, p.get()));
+    EC_FELEM l, l2, l3;
+    ASSERT_TRUE(ec_bignum_to_felem(group(), &l, lambda.get()));
+    group()->meth->felem_sqr(group(), &l2, &l);
+    group()->meth->felem_mul(group(), &l3, &l2, &l);
+    EC_JACOBIAN jacobian = point->raw;
+    group()->meth->felem_mul(group(), &jacobian.X, &jacobian.X, &l2);
+    group()->meth->felem_mul(group(), &jacobian.Y, &jacobian.Y, &l3);
+    group()->meth->felem_mul(group(), &jacobian.Z, &jacobian.Z, &l);
+
+    EC_SCALAR scalar;
+    ASSERT_TRUE(BN_nnmod(r.get(), x.get(), n, ctx.get()));
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &scalar, r.get()));
+    EXPECT_TRUE(ec_cmp_x_coordinate(group(), &jacobian, &scalar));
+
+    ASSERT_TRUE(BN_add_word(r.get(), 1));
+    ASSERT_TRUE(BN_nnmod(r.get(), r.get(), n, ctx.get()));
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &scalar, r.get()));
+    EXPECT_FALSE(ec_cmp_x_coordinate(group(), &jacobian, &scalar));
+    checked++;
+    checked_high += want_high;
+  }
+  EXPECT_GT(checked, 0u);
+  if (high_x) {
+    EXPECT_GT(checked_high, 0u);
+  }
+}
+
 TEST_P(ECCurveTest, MulZero) {
   bssl::UniquePtr<EC_POINT> point(EC_POINT_new(group()));
   ASSERT_TRUE(point);

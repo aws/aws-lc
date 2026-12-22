@@ -473,6 +473,36 @@ static void ec_GFp_nistp521_felem_sqr(const EC_GROUP *group, EC_FELEM *r,
   p521_to_generic(r, felem2);
 }
 
+static int ec_GFp_nistp521_cmp_x_coordinate(const EC_GROUP *group,
+                                            const EC_JACOBIAN *point,
+                                            const EC_SCALAR *r) {
+  if (ec_GFp_simple_is_at_infinity(group, point)) {
+    return 0;
+  }
+
+  // Compare X with r*Z^2 in the base field instead of computing affine x.
+  // P-521's generic field elements and scalars are both ordinary residues.
+  EC_FELEM z2, candidate, product;
+  ec_GFp_nistp521_felem_sqr(group, &z2, &point->Z);
+  OPENSSL_memcpy(candidate.words, r->words,
+                 P521_EC_FELEM_WORDS * sizeof(BN_ULONG));
+  ec_GFp_nistp521_felem_mul(group, &product, &candidate, &z2);
+  if (ec_felem_equal(group, &product, &point->X)) {
+    return 1;
+  }
+
+  // Since n < p < 2*n, the only other possible affine x is r+n. Its
+  // sum fits in P521_EC_FELEM_WORDS, but must be strictly below p.
+  bn_add_words(candidate.words, r->words, group->order.N.d,
+               P521_EC_FELEM_WORDS);
+  if (!bn_less_than_words(candidate.words, group->field.N.d,
+                          P521_EC_FELEM_WORDS)) {
+    return 0;
+  }
+  ec_GFp_nistp521_felem_mul(group, &product, &candidate, &z2);
+  return ec_felem_equal(group, &product, &point->X);
+}
+
 DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp521_method) {
   out->point_get_affine_coordinates =
       ec_GFp_nistp521_point_get_affine_coordinates;
@@ -488,7 +518,7 @@ DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp521_method) {
   out->scalar_inv0_montgomery = ec_simple_scalar_inv0_montgomery;
   out->scalar_to_montgomery_inv_vartime =
       ec_simple_scalar_to_montgomery_inv_vartime;
-  out->cmp_x_coordinate = ec_GFp_simple_cmp_x_coordinate;
+  out->cmp_x_coordinate = ec_GFp_nistp521_cmp_x_coordinate;
 }
 
 // ----------------------------------------------------------------------------
