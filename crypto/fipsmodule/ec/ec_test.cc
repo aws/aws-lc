@@ -1883,6 +1883,88 @@ TEST_P(ECCurveTest, ScalarMontgomeryReference) {
   }
 }
 
+// Checks |ec_scalar_inv0_montgomery| and |ec_scalar_to_montgomery_inv_vartime|
+// against BIGNUM on boundary values and random inputs, including aliased
+// outputs. P-521 gets many more random inputs because it has a dedicated
+// divstep inversion.
+TEST_P(ECCurveTest, ScalarInversionReference) {
+  const BIGNUM *n = EC_GROUP_get0_order(group());
+  const size_t num = group()->order.N.width;
+  bssl::UniquePtr<BN_CTX> ctx(BN_CTX_new());
+  bssl::UniquePtr<BIGNUM> radix(BN_new()), x(BN_new()), expected(BN_new()),
+      actual(BN_new());
+  ASSERT_TRUE(ctx && radix && x && expected && actual);
+  ASSERT_TRUE(BN_set_bit(radix.get(), num * BN_BITS2));
+
+  std::vector<bssl::UniquePtr<BIGNUM>> values;
+  for (BN_ULONG small : {0, 1, 2, 3}) {
+    values.emplace_back(BN_new());
+    ASSERT_TRUE(values.back() && BN_set_word(values.back().get(), small));
+  }
+  for (BN_ULONG small : {1, 2, 3}) {
+    values.emplace_back(BN_dup(n));
+    ASSERT_TRUE(values.back() && BN_sub_word(values.back().get(), small));
+  }
+  for (unsigned bit = 1; bit < (unsigned)BN_num_bits(n); bit += 7) {
+    values.emplace_back(BN_new());
+    ASSERT_TRUE(values.back() && BN_set_bit(values.back().get(), bit));
+  }
+  // R mod n, R^-1 mod n and n - (R mod n).
+  values.emplace_back(BN_new());
+  ASSERT_TRUE(values.back() &&
+              BN_nnmod(values.back().get(), radix.get(), n, ctx.get()));
+  values.emplace_back(BN_new());
+  ASSERT_TRUE(values.back() && BN_mod_inverse(values.back().get(), radix.get(),
+                                              n, ctx.get()));
+  values.emplace_back(BN_new());
+  ASSERT_TRUE(values.back() &&
+              BN_sub(values.back().get(), n, values[values.size() - 3].get()));
+
+  const size_t randoms = EC_GROUP_get_curve_name(group()) == NID_secp521r1
+                             ? 20000 : 500;
+  for (size_t i = 0; i < values.size() + randoms; i++) {
+    SCOPED_TRACE(i);
+    if (i < values.size()) {
+      ASSERT_TRUE(BN_copy(x.get(), values[i].get()));
+    } else {
+      ASSERT_TRUE(BN_rand_range(x.get(), n));
+    }
+    EC_SCALAR a = {}, out = {};
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &a, x.get()));
+
+    // ec_scalar_to_montgomery_inv_vartime(x) = x^-1 * R, failing on zero.
+    if (BN_is_zero(x.get())) {
+      EXPECT_FALSE(ec_scalar_to_montgomery_inv_vartime(group(), &out, &a));
+      BN_zero(expected.get());
+    } else {
+      ASSERT_TRUE(BN_mod_inverse(expected.get(), x.get(), n, ctx.get()));
+      ASSERT_TRUE(BN_mod_mul(expected.get(), expected.get(), radix.get(), n,
+                             ctx.get()));
+      ASSERT_TRUE(ec_scalar_to_montgomery_inv_vartime(group(), &out, &a));
+      ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+      ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+      out = a;
+      ASSERT_TRUE(ec_scalar_to_montgomery_inv_vartime(group(), &out, &out));
+      ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+      ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+    }
+
+    // Interpreting a as the Montgomery form of x * R^-1, the Montgomery
+    // inverse is (x * R^-1)^-1 * R = x^-1 * R^2 (and zero for zero).
+    if (!BN_is_zero(x.get())) {
+      ASSERT_TRUE(BN_mod_mul(expected.get(), expected.get(), radix.get(), n,
+                             ctx.get()));
+    }
+    ec_scalar_inv0_montgomery(group(), &out, &a);
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+    out = a;
+    ec_scalar_inv0_montgomery(group(), &out, &out);
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+  }
+}
+
 // Checks |ec_cmp_x_coordinate| on Jacobian points with Z != 1, including
 // affine x in [n, p), where the matching scalar is r = x - n.
 TEST_P(ECCurveTest, CmpXCoordinate) {

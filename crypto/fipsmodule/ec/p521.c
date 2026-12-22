@@ -503,6 +503,37 @@ static int ec_GFp_nistp521_cmp_x_coordinate(const EC_GROUP *group,
   return ec_felem_equal(group, &product, &point->X);
 }
 
+// Inversion modulo the group order n.
+//
+// With s2n-bignum on AArch64, use its constant-time Bernstein-Yang divstep
+// inversion, bignum_inv_n521, instead of exponentiation. It serves both
+// ECDSA signing (k^-1, secret) and verification (s^-1, public): the generic
+// |ec_simple_scalar_to_montgomery_inv_vartime| calls
+// |ec_scalar_inv0_montgomery|.
+
+#if defined(EC_NISTP_USE_S2N_BIGNUM) && defined(OPENSSL_AARCH64)
+#define EC_P521_SCALAR_INV_DIVSTEP
+
+// R^3 mod n with R = 2^576, the Montgomery radix of the scalar field.
+static const BN_ULONG kP521OrderRRR[P521_NLIMBS] = {
+    0xd35f2816760f23e2, 0x2767143c8c3184c1, 0xb268ad5bac58d935,
+    0x3f3deb9609930765, 0x6d4af6cb8e6b92ea, 0xdf0f66f966e917a0,
+    0xc99c43fc5f7321ce, 0xdb25b1117a1814fd, 0x0000000000000097};
+
+static void ec_GFp_nistp521_scalar_inv0_montgomery(const EC_GROUP *group,
+                                                   EC_SCALAR *r,
+                                                   const EC_SCALAR *a) {
+  // |a| holds x*R. bignum_inv_n521 returns a^-1 = x^-1 * R^-1 in constant
+  // time (zero for zero), and a Montgomery multiplication by R^3 gives
+  // x^-1 * R.
+  EC_SCALAR inv, rrr;
+  bignum_inv_n521(inv.words, a->words);
+  OPENSSL_memcpy(rrr.words, kP521OrderRRR, sizeof(kP521OrderRRR));
+  ec_scalar_mul_montgomery(group, r, &inv, &rrr);
+  OPENSSL_cleanse(&inv, sizeof(inv));
+}
+#endif
+
 DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp521_method) {
   out->point_get_affine_coordinates =
       ec_GFp_nistp521_point_get_affine_coordinates;
@@ -515,7 +546,11 @@ DEFINE_METHOD_FUNCTION(EC_METHOD, EC_GFp_nistp521_method) {
   out->felem_sqr = ec_GFp_nistp521_felem_sqr;
   out->felem_to_bytes = ec_GFp_simple_felem_to_bytes;
   out->felem_from_bytes = ec_GFp_simple_felem_from_bytes;
+#if defined(EC_P521_SCALAR_INV_DIVSTEP)
+  out->scalar_inv0_montgomery = ec_GFp_nistp521_scalar_inv0_montgomery;
+#else
   out->scalar_inv0_montgomery = ec_simple_scalar_inv0_montgomery;
+#endif
   out->scalar_to_montgomery_inv_vartime =
       ec_simple_scalar_to_montgomery_inv_vartime;
   out->cmp_x_coordinate = ec_GFp_nistp521_cmp_x_coordinate;
