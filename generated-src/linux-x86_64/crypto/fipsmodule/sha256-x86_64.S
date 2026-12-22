@@ -3090,6 +3090,7 @@ _CET_ENDBR
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	sha256_block_data_order_ssse3,.-sha256_block_data_order_ssse3
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	sha256_block_data_order_avx
 .hidden sha256_block_data_order_avx
 .type	sha256_block_data_order_avx,@function
@@ -4167,4 +4168,5 @@ _CET_ENDBR
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	sha256_block_data_order_avx,.-sha256_block_data_order_avx
+#endif
 #endif

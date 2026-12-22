@@ -10,8 +10,8 @@
 // There are two, because a provider sees a different library context in each and
 // only one of them is what a deployed consumer has:
 //
-//   ProviderTest       a private OSSL_LIB_CTX per test, so cells are isolated and
-//                      a test can assert precisely which providers are present.
+//   ProviderTest       one OSSL_LIB_CTX shared by the whole binary, holding the
+//                      provider and default.
 //   DefaultLibCtxTest  OpenSSL's default library context, which it names with a
 //                      NULL pointer. Almost every real consumer is here.
 
@@ -20,6 +20,7 @@
 #include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
+#include <openssl/indicator.h>
 #include <openssl/provider.h>
 
 #include <memory>
@@ -67,6 +68,35 @@ using LibCtxPtr = std::unique_ptr<OSSL_LIB_CTX, LibCtxDeleter>;
 using ProviderPtr = std::unique_ptr<OSSL_PROVIDER, ProviderDeleter>;
 using MdPtr = std::unique_ptr<EVP_MD, MdDeleter>;
 using MdCtxPtr = std::unique_ptr<EVP_MD_CTX, MdCtxDeleter>;
+
+// Counts calls to the FIPS indicator callback on |libctx| while in scope, and
+// removes the callback when it goes out of scope, so a failed assertion cannot
+// leave it installed. The callback takes no user argument, so the count is one
+// process-wide value: keep a single counter alive at a time.
+class UnapprovedCallCounter {
+ public:
+  explicit UnapprovedCallCounter(OSSL_LIB_CTX *libctx) : libctx_(libctx) {
+    calls() = 0;
+    OSSL_INDICATOR_set_callback(libctx_, Count);
+  }
+  ~UnapprovedCallCounter() { OSSL_INDICATOR_set_callback(libctx_, nullptr); }
+  UnapprovedCallCounter(const UnapprovedCallCounter &) = delete;
+  UnapprovedCallCounter &operator=(const UnapprovedCallCounter &) = delete;
+
+  int count() const { return calls(); }
+
+ private:
+  static int &calls() {
+    static int calls = 0;
+    return calls;
+  }
+  static int Count(const char *, const char *, const OSSL_PARAM[]) {
+    calls()++;
+    return 1;
+  }
+
+  OSSL_LIB_CTX *libctx_;
+};
 
 // One drained OpenSSL error record. In the shared fixture because any operation
 // with a failure path owes the queue an explanation.
@@ -126,44 +156,26 @@ inline std::vector<ErrorRecord> ProviderErrors(
   return ours;
 }
 
-// Loads the provider into a private libctx alongside the default provider, which
-// is the fallback leg that makes '?provider=awslc' safe.
+// Owned by the environment in test_main.cc, for the life of the binary.
+OSSL_LIB_CTX *SharedLibCtx();
+OSSL_PROVIDER *SharedAwslc();
+
+// Borrows the shared libctx, where the provider sits alongside the default
+// provider, the fallback leg that makes '?provider=awslc' safe. A test that
+// changes libctx-wide state, such as an indicator callback, undoes it on exit.
 class ProviderTest : public ::testing::Test {
  protected:
   void SetUp() override {
-    libctx_.reset(OSSL_LIB_CTX_new());
-    ASSERT_TRUE(libctx_) << "could not create a library context";
-
-    ASSERT_TRUE(OSSL_PROVIDER_set_default_search_path(
-        libctx_.get(), AWSLC_PROVIDER_MODULE_DIR))
-        << "could not point OpenSSL at " << AWSLC_PROVIDER_MODULE_DIR;
-
-    awslc_.reset(OSSL_PROVIDER_load(libctx_.get(), kProviderName));
-    ASSERT_TRUE(awslc_) << "could not load the provider from "
-                        << AWSLC_PROVIDER_MODULE_DIR
-                        << "; OSSL_provider_init may have failed";
-
-    default_.reset(OSSL_PROVIDER_load(libctx_.get(), "default"));
-    ASSERT_TRUE(default_) << "could not load the default provider";
-
+    ASSERT_NE(nullptr, SharedAwslc())
+        << "the shared library context was not set up";
     // The queue is per-thread and process-wide, so each test starts from empty.
     ERR_clear_error();
   }
 
-  void TearDown() override {
-    ERR_clear_error();
-    default_.reset();
-    awslc_.reset();
-    libctx_.reset();
-  }
+  void TearDown() override { ERR_clear_error(); }
 
-  OSSL_LIB_CTX *libctx() { return libctx_.get(); }
-  OSSL_PROVIDER *awslc() { return awslc_.get(); }
-
- private:
-  LibCtxPtr libctx_;
-  ProviderPtr awslc_;
-  ProviderPtr default_;
+  OSSL_LIB_CTX *libctx() { return SharedLibCtx(); }
+  OSSL_PROVIDER *awslc() { return SharedAwslc(); }
 };
 
 // Loads the provider into OpenSSL's default library context. This is process

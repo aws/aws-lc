@@ -11,6 +11,7 @@ default	rel
 %include "openssl/boringssl_prefix_symbols_nasm.inc"
 section	.text code align=64
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 global	rsaz_1024_sqr_avx2
 
@@ -1981,6 +1982,33 @@ $L$SEH_info_rsaz_1024_gather5:
 	DB	0x09,0x68,0x00,0x00
 	DB	0x04,0x01,0x15,0x00
 	DB	0x00,0xb3,0x00,0x00
+%endif
+%ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+global	rsaz_avx2_eligible
+
+rsaz_avx2_eligible:
+	xor	eax,eax
+	DB	0F3h,0C3h		;repret
+
+
+global	rsaz_1024_sqr_avx2
+global	rsaz_1024_mul_avx2
+global	rsaz_1024_norm2red_avx2
+global	rsaz_1024_red2norm_avx2
+global	rsaz_1024_scatter5_avx2
+global	rsaz_1024_gather5_avx2
+
+rsaz_1024_sqr_avx2:
+rsaz_1024_mul_avx2:
+rsaz_1024_norm2red_avx2:
+rsaz_1024_red2norm_avx2:
+rsaz_1024_scatter5_avx2:
+rsaz_1024_gather5_avx2:
+	DB	0x0f,0x0b
+	DB	0F3h,0C3h		;repret
+
+
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

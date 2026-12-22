@@ -767,3 +767,83 @@ TEST(DigestTest, HMACReuseOfSmallerDigestContext) {
   // |ctx->digest->ctx_size| bytes of it.
   EVP_MD_CTX_cleanse(ctx.get());
 }
+
+TEST(DigestTest, InitWithNullTypeRestartsCurrentDigest) {
+  static const uint8_t kAbc[] = {'a', 'b', 'c'};
+  static const uint8_t kAbcSHA256[] = {
+      0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
+      0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+      0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
+  uint8_t out[EVP_MAX_MD_SIZE];
+  unsigned out_len;
+
+  // A fresh context has no digest to restart.
+  bssl::ScopedEVP_MD_CTX ctx;
+  EXPECT_FALSE(EVP_DigestInit_ex(ctx.get(), nullptr, nullptr));
+  EXPECT_EQ(DIGEST_R_INPUT_NOT_INITIALIZED,
+            ERR_GET_REASON(ERR_peek_last_error()));
+  ERR_clear_error();
+  EXPECT_FALSE(EVP_DigestInit(ctx.get(), nullptr));
+  ERR_clear_error();
+
+  // After a complete operation, a NULL |type| restarts the same digest.
+  ASSERT_TRUE(EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr));
+  ASSERT_TRUE(EVP_DigestUpdate(ctx.get(), "unrelated", 9));
+  ASSERT_TRUE(EVP_DigestFinal_ex(ctx.get(), out, &out_len));
+  ASSERT_TRUE(EVP_DigestInit_ex(ctx.get(), nullptr, nullptr));
+  EXPECT_EQ(EVP_sha256(), EVP_MD_CTX_md(ctx.get()));
+  ASSERT_TRUE(EVP_DigestUpdate(ctx.get(), kAbc, sizeof(kAbc)));
+  ASSERT_TRUE(EVP_DigestFinal_ex(ctx.get(), out, &out_len));
+  EXPECT_EQ(Bytes(kAbcSHA256), Bytes(out, out_len));
+
+  // Mid-operation, a NULL |type| discards the partial state.
+  ASSERT_TRUE(EVP_DigestInit_ex(ctx.get(), nullptr, nullptr));
+  ASSERT_TRUE(EVP_DigestUpdate(ctx.get(), "unrelated", 9));
+  ASSERT_TRUE(EVP_DigestInit_ex(ctx.get(), nullptr, nullptr));
+  ASSERT_TRUE(EVP_DigestUpdate(ctx.get(), kAbc, sizeof(kAbc)));
+  ASSERT_TRUE(EVP_DigestFinal_ex(ctx.get(), out, &out_len));
+  EXPECT_EQ(Bytes(kAbcSHA256), Bytes(out, out_len));
+
+  // |EVP_MD_CTX_reset| forgets the digest.
+  ASSERT_TRUE(EVP_MD_CTX_reset(ctx.get()));
+  EXPECT_FALSE(EVP_DigestInit_ex(ctx.get(), nullptr, nullptr));
+  ERR_clear_error();
+
+  // So do |EVP_DigestFinal| and |EVP_DigestFinalXOF|, which clean up |ctx|.
+  // (OpenSSL keeps the digest across |EVP_DigestFinalXOF|.)
+  ASSERT_TRUE(EVP_DigestInit_ex(ctx.get(), EVP_sha256(), nullptr));
+  ASSERT_TRUE(EVP_DigestFinal(ctx.get(), out, &out_len));
+  EXPECT_FALSE(EVP_DigestInit_ex(ctx.get(), nullptr, nullptr));
+  ERR_clear_error();
+  ASSERT_TRUE(EVP_DigestInit_ex(ctx.get(), EVP_shake256(), nullptr));
+  ASSERT_TRUE(EVP_DigestFinalXOF(ctx.get(), out, sizeof(out)));
+  EXPECT_FALSE(EVP_DigestInit_ex(ctx.get(), nullptr, nullptr));
+  ERR_clear_error();
+
+  // The same applies to a context set up for HMAC by |EVP_DigestSignInit|.
+  static const uint8_t kKey[16] = {'k'};
+  bssl::UniquePtr<EVP_PKEY> pkey(
+      EVP_PKEY_new_mac_key(EVP_PKEY_HMAC, nullptr, kKey, sizeof(kKey)));
+  ASSERT_TRUE(pkey);
+  uint8_t expected[EVP_MAX_MD_SIZE];
+  unsigned expected_len;
+  ASSERT_TRUE(HMAC(EVP_sha256(), kKey, sizeof(kKey), kAbc, sizeof(kAbc),
+                   expected, &expected_len));
+  ASSERT_TRUE(EVP_DigestSignInit(ctx.get(), nullptr, EVP_sha256(), nullptr,
+                                 pkey.get()));
+  ASSERT_TRUE(EVP_DigestSignUpdate(ctx.get(), "unrelated", 9));
+  ASSERT_TRUE(EVP_DigestInit_ex(ctx.get(), nullptr, nullptr));
+  ASSERT_TRUE(EVP_DigestSignUpdate(ctx.get(), kAbc, sizeof(kAbc)));
+  uint8_t sig[EVP_MAX_MD_SIZE];
+  size_t sig_len = sizeof(sig);
+  ASSERT_TRUE(EVP_DigestSignFinal(ctx.get(), sig, &sig_len));
+  EXPECT_EQ(Bytes(expected, expected_len), Bytes(sig, sig_len));
+}
+
+TEST(DigestTest, OneShotWithNullType) {
+  uint8_t out[EVP_MAX_MD_SIZE];
+  unsigned out_len;
+  EXPECT_FALSE(EVP_Digest("abc", 3, out, &out_len, nullptr, nullptr));
+  EXPECT_EQ(ERR_R_PASSED_NULL_PARAMETER, ERR_GET_REASON(ERR_peek_last_error()));
+  ERR_clear_error();
+}

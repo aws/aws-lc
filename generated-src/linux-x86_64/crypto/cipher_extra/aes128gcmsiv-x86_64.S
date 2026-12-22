@@ -4,6 +4,7 @@
 #include <openssl/asm_base.h>
 
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__ELF__)
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .section	.rodata
 
 .align	16
@@ -38,7 +39,9 @@ con3:
 .byte	-1,-1,-1,-1,-1,-1,-1,-1,4,5,6,7,4,5,6,7
 and_mask:
 .long	0,0xffffffff, 0xffffffff, 0xffffffff
+#endif
 .text	
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .type	GFMUL,@function
 .align	16
 GFMUL:
@@ -3088,4 +3091,5 @@ _CET_ENDBR
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	aes256gcmsiv_kdf, .-aes256gcmsiv_kdf
+#endif
 #endif

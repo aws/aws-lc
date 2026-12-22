@@ -4,6 +4,7 @@
 #include <openssl/asm_base.h>
 
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__APPLE__)
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .section	__DATA,__const
 
 .p2align	4
@@ -38,7 +39,9 @@ con3:
 .byte	-1,-1,-1,-1,-1,-1,-1,-1,4,5,6,7,4,5,6,7
 and_mask:
 .long	0,0xffffffff, 0xffffffff, 0xffffffff
+#endif
 .text	
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 .p2align	4
 GFMUL:
@@ -3078,4 +3081,5 @@ _CET_ENDBR
 	.byte	0xf3,0xc3
 
 
+#endif
 #endif

@@ -24,317 +24,312 @@
         .text
         .balign 4
 
-// ---------------------------------------------------------------------------
-// Core one-step "short" Montgomery reduction macro. Takes input in
-// [d5;d4;d3;d2;d1;d0] and returns result in [d6;d5;d4;d3;d2;d1],
-// adding to the existing contents of [d5;d4;d3;d2;d1]. It is fine
-// for d6 to be the same register as d0.
-//
-// We want to add (2^384 - 2^128 - 2^96 + 2^32 - 1) * w
-// where w = [d0 + (d0<<32)] mod 2^64
-// ---------------------------------------------------------------------------
-
-#define montreds(d6,d5,d4,d3,d2,d1,d0, t3,t2,t1)                            \
-/* Our correction multiplier is w = [d0 + (d0<<32)] mod 2^64            */  \
-/* Store it in d6 to make the 2^384 * w contribution already            */  \
-        lsl     t1, d0, #32 __LF                                       \
-        add     d6, t1, d0 __LF                                        \
-/* Now let [t3;t2;t1;-] = (2^384 - p_384) * w                    */         \
-/* We know the lowest word will cancel d0 so we don't need it    */         \
-        mov     t1, #0xffffffff00000001 __LF                           \
-        umulh   t1, t1, d6 __LF                                        \
-        mov     t2, #0x00000000ffffffff __LF                           \
-        mul     t3, t2, d6 __LF                                        \
-        umulh   t2, t2, d6 __LF                                        \
-        adds    t1, t1, t3 __LF                                        \
-        adcs    t2, t2, d6 __LF                                        \
-        adc     t3, xzr, xzr __LF                                      \
-/* Now add it, by subtracting from 2^384 * w + x */                         \
-        subs    d1, d1, t1 __LF                                        \
-        sbcs    d2, d2, t2 __LF                                        \
-        sbcs    d3, d3, t3 __LF                                        \
-        sbcs    d4, d4, xzr __LF                                       \
-        sbcs    d5, d5, xzr __LF                                       \
-        sbc     d6, d6, xzr
-
-
-#define z x0
-#define x x1
-#define y x2
-
-// These are repeated mod 2 as we load pairs of inputs
-
-#define a0 x3
-#define a1 x4
-#define a2 x3
-#define a3 x4
-#define a4 x3
-#define a5 x4
-
-#define b0 x5
-#define b1 x6
-#define b2 x7
-#define b3 x8
-#define b4 x9
-#define b5 x10
-
-#define l x11
-
-#define u0 x12
-#define u1 x13
-#define u2 x14
-#define u3 x15
-#define u4 x16
-#define u5 x17
-#define u6 x19
-#define u7 x20
-#define u8 x21
-#define u9 x22
-#define u10 x2 // same as y
-#define u11 x1 // same as x
-#define h b5 // same as b5
-
 S2N_BN_SYMBOL(bignum_montmul_p384_alt):
         CFI_START
 
-// Save more registers
+// Save registers
 
-        CFI_PUSH2(x19,x20)
-        CFI_PUSH2(x21,x22)
+        CFI_PUSH2N(x19,x20,80)
+        CFI_STACKSAVE2X(x21,x22,16,24)
+        CFI_STACKSAVE2X(x23,x24,32,40)
+        CFI_STACKSAVE2X(x25,x26,48,56)
+        CFI_STACKSAVE2X(x27,x28,64,72)
 
-// Load operands and set up row 0 = [u6;...;u0] = a0 * [b5;...;b0]
+// Main computation
+//
+// The product is formed by operand scanning, one row x * y[i] at a time,
+// with one Montgomery step interleaved after each row.
+//
+// Each Montgomery step needs no multiplications. Since -p_384^-1 == 2^32 + 1
+// (mod 2^64), the multiplier for the bottom word t is w = t + (t << 32)
+// (mod 2^64), and adding w * p_384 = w * 2^384 - w * c, where
+// c = 2^384 - p_384 = 2^128 + 2^96 - 2^32 + 1, is done by subtracting the
+// three-word value (w * c - t) / 2^64 = [w + h; l - h'] from the next three
+// words, where l = t << 32, h = w >> 32 and h' = h + carry(t + l). The borrow
+// out of that subtraction is deferred to the next step, and the w * 2^384
+// terms are all added at the end, followed by a final conditional subtraction
+// of p_384. The next bottom word is also computed directly as the low word
+// of the subtraction, off the borrow chain, to shorten the critical path.
+//
+// The instruction order was chosen by a simple list scheduler targeting
+// Neoverse V2, which overlaps the rows and the Montgomery steps considerably,
+// and the register allocation is arbitrary. Each Montgomery step starts with
+// the lsl #32 of its bottom word. Only the final borrow propagation, the
+// addition of the w * 2^384 terms and the final correction appear as
+// contiguous blocks, at the end.
 
-        ldp     a0, a1, [x]
-        ldp     b0, b1, [y]
-
-        mul     u0, a0, b0
-        umulh   u1, a0, b0
-        mul     l, a0, b1
-        umulh   u2, a0, b1
-        adds    u1, u1, l
-
-        ldp     b2, b3, [y, #16]
-
-        mul     l, a0, b2
-        umulh   u3, a0, b2
-        adcs    u2, u2, l
-
-        mul     l, a0, b3
-        umulh   u4, a0, b3
-        adcs    u3, u3, l
-
-        ldp     b4, b5, [y, #32]
-
-        mul     l, a0, b4
-        umulh   u5, a0, b4
-        adcs    u4, u4, l
-
-        mul     l, a0, b5
-        umulh   u6, a0, b5
-        adcs    u5, u5, l
-
-        adc     u6, u6, xzr
-
-// Row 1 = [u7;...;u0] = [a1;a0] * [b5;...;b0]
-
-        mul     l, a1, b0
-        adds    u1, u1, l
-        mul     l, a1, b1
-        adcs    u2, u2, l
-        mul     l, a1, b2
-        adcs    u3, u3, l
-        mul     l, a1, b3
-        adcs    u4, u4, l
-        mul     l, a1, b4
-        adcs    u5, u5, l
-        mul     l, a1, b5
-        adcs    u6, u6, l
-        cset    u7, cs
-
-        umulh   l, a1, b0
-        adds    u2, u2, l
-        umulh   l, a1, b1
-        adcs    u3, u3, l
-        umulh   l, a1, b2
-        adcs    u4, u4, l
-        umulh   l, a1, b3
-        adcs    u5, u5, l
-        umulh   l, a1, b4
-        adcs    u6, u6, l
-        umulh   l, a1, b5
-        adc     u7, u7, l
-
-// Row 2 = [u8;...;u0] = [a2;a1;a0] * [b5;...;b0]
-
-        ldp     a2, a3, [x, #16]
-
-        mul     l, a2, b0
-        adds    u2, u2, l
-        mul     l, a2, b1
-        adcs    u3, u3, l
-        mul     l, a2, b2
-        adcs    u4, u4, l
-        mul     l, a2, b3
-        adcs    u5, u5, l
-        mul     l, a2, b4
-        adcs    u6, u6, l
-        mul     l, a2, b5
-        adcs    u7, u7, l
-        cset    u8, cs
-
-        umulh   l, a2, b0
-        adds    u3, u3, l
-        umulh   l, a2, b1
-        adcs    u4, u4, l
-        umulh   l, a2, b2
-        adcs    u5, u5, l
-        umulh   l, a2, b3
-        adcs    u6, u6, l
-        umulh   l, a2, b4
-        adcs    u7, u7, l
-        umulh   l, a2, b5
-        adc     u8, u8, l
-
-// Row 3 = [u9;...;u0] = [a3;a2;a1;a0] * [b5;...;b0]
-
-        mul     l, a3, b0
-        adds    u3, u3, l
-        mul     l, a3, b1
-        adcs    u4, u4, l
-        mul     l, a3, b2
-        adcs    u5, u5, l
-        mul     l, a3, b3
-        adcs    u6, u6, l
-        mul     l, a3, b4
-        adcs    u7, u7, l
-        mul     l, a3, b5
-        adcs    u8, u8, l
-        cset    u9, cs
-
-        umulh   l, a3, b0
-        adds    u4, u4, l
-        umulh   l, a3, b1
-        adcs    u5, u5, l
-        umulh   l, a3, b2
-        adcs    u6, u6, l
-        umulh   l, a3, b3
-        adcs    u7, u7, l
-        umulh   l, a3, b4
-        adcs    u8, u8, l
-        umulh   l, a3, b5
-        adc     u9, u9, l
-
-// Row 4 = [u10;...;u0] = [a4;a3;a2;a1;a0] * [b5;...;b0]
-
-        ldp     a4, a5, [x, #32]
-
-        mul     l, a4, b0
-        adds    u4, u4, l
-        mul     l, a4, b1
-        adcs    u5, u5, l
-        mul     l, a4, b2
-        adcs    u6, u6, l
-        mul     l, a4, b3
-        adcs    u7, u7, l
-        mul     l, a4, b4
-        adcs    u8, u8, l
-        mul     l, a4, b5
-        adcs    u9, u9, l
-        cset    u10, cs
-
-        umulh   l, a4, b0
-        adds    u5, u5, l
-        umulh   l, a4, b1
-        adcs    u6, u6, l
-        umulh   l, a4, b2
-        adcs    u7, u7, l
-        umulh   l, a4, b3
-        adcs    u8, u8, l
-        umulh   l, a4, b4
-        adcs    u9, u9, l
-        umulh   l, a4, b5
-        adc     u10, u10, l
-
-// Row 5 = [u11;...;u0] = [a5;a4;a3;a2;a1;a0] * [b5;...;b0]
-
-        mul     l, a5, b0
-        adds    u5, u5, l
-        mul     l, a5, b1
-        adcs    u6, u6, l
-        mul     l, a5, b2
-        adcs    u7, u7, l
-        mul     l, a5, b3
-        adcs    u8, u8, l
-        mul     l, a5, b4
-        adcs    u9, u9, l
-        mul     l, a5, b5
-        adcs    u10, u10, l
-        cset    u11, cs
-
-        umulh   l, a5, b0
-        adds    u6, u6, l
-        umulh   l, a5, b1
-        adcs    u7, u7, l
-        umulh   l, a5, b2
-        adcs    u8, u8, l
-        umulh   l, a5, b3
-        adcs    u9, u9, l
-        umulh   l, a5, b4
-        adcs    u10, u10, l
-        umulh   l, a5, b5
-        adc     u11, u11, l
-
-// Montgomery rotate the low half
-
-        montreds(u0,u5,u4,u3,u2,u1,u0, b0,b1,b2)
-        montreds(u1,u0,u5,u4,u3,u2,u1, b0,b1,b2)
-        montreds(u2,u1,u0,u5,u4,u3,u2, b0,b1,b2)
-        montreds(u3,u2,u1,u0,u5,u4,u3, b0,b1,b2)
-        montreds(u4,u3,u2,u1,u0,u5,u4, b0,b1,b2)
-        montreds(u5,u4,u3,u2,u1,u0,u5, b0,b1,b2)
-
-// Add up the high and low parts as [h; u5;u4;u3;u2;u1;u0] = z
-
-        adds    u0, u0, u6
-        adcs    u1, u1, u7
-        adcs    u2, u2, u8
-        adcs    u3, u3, u9
-        adcs    u4, u4, u10
-        adcs    u5, u5, u11
-        adc     h, xzr, xzr
-
-// Now add [h; u11;u10;u9;u8;u7;u6] = z + (2^384 - p_384)
-
-        mov     l, #0xffffffff00000001
-        adds    u6, u0, l
-        mov     l, #0x00000000ffffffff
-        adcs    u7, u1, l
-        mov     l, #0x0000000000000001
-        adcs    u8, u2, l
-        adcs    u9, u3, xzr
-        adcs    u10, u4, xzr
-        adcs    u11, u5, xzr
-        adcs    h, h, xzr
-
-// Now z >= p_384 iff h is nonzero, so select accordingly
-
-        csel    u0, u0, u6, eq
-        csel    u1, u1, u7, eq
-        csel    u2, u2, u8, eq
-        csel    u3, u3, u9, eq
-        csel    u4, u4, u10, eq
-        csel    u5, u5, u11, eq
-
-// Store back final result
-
-        stp     u0, u1, [z]
-        stp     u2, u3, [z, #16]
-        stp     u4, u5, [z, #32]
+        ldp     x3, x4, [x1]
+        ldr     x5, [x2]
+        ldr     x6, [x2, #8]
+        mov     x7, #0xffffffff
+        mov     x8, #1
+        ldp     x9, x10, [x1, #16]
+        ldp     x1, x11, [x1, #32]
+        ldr     x12, [x2, #16]
+        ldr     x13, [x2, #24]
+        ldr     x14, [x2, #32]
+        ldr     x2, [x2, #40]
+        mul     x15, x3, x5
+        umulh   x16, x3, x5
+        mul     x17, x4, x5
+        umulh   x19, x4, x5
+        mul     x20, x9, x5
+        lsl     x21, x15, #32
+        mul     x22, x3, x6
+        umulh   x23, x9, x5
+        mul     x24, x4, x6
+        adds    x16, x17, x16
+        adcs    x17, x20, x19
+        mul     x19, x10, x5
+        adcs    x19, x19, x23
+        mul     x20, x1, x5
+        umulh   x23, x10, x5
+        adcs    x20, x20, x23
+        mul     x23, x11, x5
+        umulh   x25, x1, x5
+        adcs    x23, x23, x25
+        umulh   x5, x11, x5
+        adc     x5, x5, xzr
+        adds    x15, x15, x21
+        lsr     x25, x15, #32
+        cinc    x26, x25, cs
+        umulh   x27, x3, x6
+        sub     x28, x16, x21
+        subs    x21, x21, x26
+        sbc     x25, x25, xzr
+        add     x26, x28, x26
+        adds    x25, x25, x15
+        adc     x28, xzr, xzr
+        cmp     x16, x21
+        sbcs    x16, x17, x25
+        sbcs    x17, x19, x28
+        cset    x19, lo
+        adds    x21, x26, x22
+        adcs    x16, x16, x24
+        mul     x22, x9, x6
+        adcs    x17, x17, x22
+        mul     x22, x10, x6
+        adcs    x20, x20, x22
+        mul     x22, x1, x6
+        adcs    x22, x23, x22
+        mul     x23, x11, x6
+        adcs    x5, x5, x23
+        adc     x23, xzr, xzr
+        umulh   x24, x4, x6
+        mul     x25, x3, x12
+        adds    x16, x16, x27
+        adcs    x17, x17, x24
+        umulh   x24, x9, x6
+        adcs    x20, x20, x24
+        umulh   x24, x10, x6
+        adcs    x22, x22, x24
+        umulh   x24, x1, x6
+        adcs    x5, x5, x24
+        umulh   x6, x11, x6
+        adc     x6, x23, x6
+        mul     x23, x4, x12
+        lsl     x24, x21, #32
+        adds    x21, x21, x24
+        lsr     x26, x21, #32
+        cinc    x27, x26, cs
+        sub     x28, x16, x24
+        subs    x24, x24, x27
+        sbc     x26, x26, xzr
+        add     x27, x28, x27
+        adds    x26, x26, x21
+        adc     x19, x19, xzr
+        cmp     x16, x24
+        sbcs    x16, x17, x26
+        sbcs    x17, x20, x19
+        cset    x19, lo
+        adds    x20, x27, x25
+        adcs    x16, x16, x23
+        mul     x23, x9, x12
+        adcs    x17, x17, x23
+        mul     x23, x10, x12
+        adcs    x22, x22, x23
+        mul     x23, x1, x12
+        adcs    x5, x5, x23
+        mul     x23, x11, x12
+        adcs    x6, x6, x23
+        adc     x23, xzr, xzr
+        lsl     x24, x20, #32
+        adds    x20, x20, x24
+        lsr     x25, x20, #32
+        cinc    x26, x25, cs
+        umulh   x27, x3, x12
+        adds    x16, x16, x27
+        umulh   x27, x4, x12
+        adcs    x17, x17, x27
+        umulh   x27, x9, x12
+        adcs    x22, x22, x27
+        umulh   x27, x10, x12
+        adcs    x5, x5, x27
+        umulh   x27, x1, x12
+        adcs    x6, x6, x27
+        umulh   x12, x11, x12
+        adc     x12, x23, x12
+        sub     x23, x16, x24
+        subs    x24, x24, x26
+        sbc     x25, x25, xzr
+        add     x23, x23, x26
+        adds    x25, x25, x20
+        adc     x19, x19, xzr
+        cmp     x16, x24
+        sbcs    x16, x17, x25
+        sbcs    x17, x22, x19
+        cset    x19, lo
+        mul     x22, x3, x13
+        adds    x22, x23, x22
+        mul     x23, x4, x13
+        adcs    x16, x16, x23
+        mul     x23, x9, x13
+        adcs    x17, x17, x23
+        mul     x23, x10, x13
+        adcs    x5, x5, x23
+        mul     x23, x1, x13
+        adcs    x6, x6, x23
+        mul     x23, x11, x13
+        adcs    x12, x12, x23
+        adc     x23, xzr, xzr
+        mul     x24, x3, x14
+        umulh   x25, x3, x13
+        adds    x16, x16, x25
+        umulh   x25, x4, x13
+        adcs    x17, x17, x25
+        umulh   x25, x9, x13
+        adcs    x5, x5, x25
+        umulh   x25, x10, x13
+        adcs    x6, x6, x25
+        umulh   x25, x1, x13
+        adcs    x12, x12, x25
+        umulh   x13, x11, x13
+        adc     x13, x23, x13
+        lsl     x23, x22, #32
+        adds    x22, x22, x23
+        lsr     x25, x22, #32
+        cinc    x26, x25, cs
+        sub     x27, x16, x23
+        subs    x23, x23, x26
+        sbc     x25, x25, xzr
+        add     x26, x27, x26
+        adds    x25, x25, x22
+        adc     x19, x19, xzr
+        cmp     x16, x23
+        sbcs    x16, x17, x25
+        sbcs    x5, x5, x19
+        cset    x17, lo
+        adds    x19, x26, x24
+        mul     x23, x4, x14
+        adcs    x16, x16, x23
+        mul     x23, x9, x14
+        adcs    x5, x5, x23
+        mul     x23, x10, x14
+        adcs    x6, x6, x23
+        mul     x23, x1, x14
+        adcs    x12, x12, x23
+        mul     x23, x11, x14
+        adcs    x13, x13, x23
+        adc     x23, xzr, xzr
+        lsl     x24, x19, #32
+        adds    x19, x19, x24
+        lsr     x25, x19, #32
+        cinc    x26, x25, cs
+        mul     x27, x3, x2
+        umulh   x28, x3, x14
+        umulh   x3, x3, x2
+        adds    x16, x16, x28
+        umulh   x28, x4, x14
+        adcs    x5, x5, x28
+        umulh   x28, x9, x14
+        adcs    x6, x6, x28
+        umulh   x28, x10, x14
+        adcs    x12, x12, x28
+        umulh   x28, x1, x14
+        adcs    x13, x13, x28
+        umulh   x14, x11, x14
+        adc     x14, x23, x14
+        sub     x23, x16, x24
+        subs    x24, x24, x26
+        sbc     x25, x25, xzr
+        add     x23, x23, x26
+        adds    x25, x25, x19
+        adc     x17, x17, xzr
+        cmp     x16, x24
+        sbcs    x5, x5, x25
+        sbcs    x6, x6, x17
+        cset    x16, lo
+        adds    x17, x23, x27
+        mul     x23, x4, x2
+        adcs    x5, x5, x23
+        mul     x23, x9, x2
+        adcs    x6, x6, x23
+        mul     x23, x10, x2
+        adcs    x12, x12, x23
+        mul     x23, x1, x2
+        adcs    x13, x13, x23
+        mul     x23, x11, x2
+        adcs    x14, x14, x23
+        adc     x23, xzr, xzr
+        lsl     x24, x17, #32
+        adds    x17, x17, x24
+        lsr     x25, x17, #32
+        cinc    x26, x25, cs
+        umulh   x4, x4, x2
+        adds    x3, x5, x3
+        adcs    x4, x6, x4
+        umulh   x5, x9, x2
+        adcs    x5, x12, x5
+        umulh   x6, x10, x2
+        adcs    x6, x13, x6
+        umulh   x1, x1, x2
+        adcs    x1, x14, x1
+        umulh   x2, x11, x2
+        adc     x2, x23, x2
+        sub     x9, x3, x24
+        subs    x10, x24, x26
+        sbc     x11, x25, xzr
+        add     x9, x9, x26
+        adds    x11, x11, x17
+        adc     x12, x16, xzr
+        cmp     x3, x10
+        sbcs    x3, x4, x11
+        sbcs    x4, x5, x12
+        sbcs    x5, x6, xzr
+        sbcs    x1, x1, xzr
+        sbcs    x2, x2, xzr
+        sbc     x6, xzr, xzr
+        adds    x9, x9, x15
+        adcs    x3, x3, x21
+        adcs    x4, x4, x20
+        adcs    x5, x5, x22
+        adcs    x1, x1, x19
+        adcs    x2, x2, x17
+        adc     x6, x6, xzr
+        subs    x10, x9, x7
+        adcs    x7, x3, x7
+        adcs    x8, x4, x8
+        adcs    x11, x5, xzr
+        adcs    x12, x1, xzr
+        adcs    x13, x2, xzr
+        sbcs    xzr, x6, xzr
+        csel    x6, x9, x10, lo
+        csel    x3, x3, x7, lo
+        csel    x4, x4, x8, lo
+        csel    x5, x5, x11, lo
+        csel    x1, x1, x12, lo
+        csel    x2, x2, x13, lo
+        stp     x6, x3, [x0]
+        stp     x4, x5, [x0, #16]
+        stp     x1, x2, [x0, #32]
 
 // Restore registers
 
-        CFI_POP2(x21,x22)
-        CFI_POP2(x19,x20)
+        CFI_STACKLOAD2(x27,x28,64)
+        CFI_STACKLOAD2(x25,x26,48)
+        CFI_STACKLOAD2(x23,x24,32)
+        CFI_STACKLOAD2(x21,x22,16)
+        CFI_POP2N(x19,x20,80)
 
         CFI_RET
 

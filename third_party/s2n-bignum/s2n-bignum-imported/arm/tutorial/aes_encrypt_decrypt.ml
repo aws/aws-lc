@@ -69,7 +69,7 @@ First generating the <file.o> by running at the command line under arm directory
 let AES256_ENCRYPT_EXEC = ARM_MK_EXEC_RULE aes256_encrypt_mc;;
 
 let AES256_ENCRYPT_CORRECT = prove(
-  `!ciphertext plaintext key pt_in k0 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12 k13 k14 pc.
+  `forall ciphertext plaintext key pt_in k0 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12 k13 k14 pc.
     nonoverlapping (word pc,LENGTH aes256_encrypt_mc) (ciphertext,16)
     ==> ensures arm
       // precondition
@@ -186,7 +186,7 @@ let aes256_decrypt_mc = define_assert_from_elf "aes256_decrypt_mc" "arm/tutorial
 let AES256_DECRYPT_EXEC = ARM_MK_EXEC_RULE aes256_decrypt_mc;;
 
 let AES256_DECRYPT_CORRECT = prove(
-  `!plaintext ciphertext key ib k0 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12 k13 k14 pc.
+  `forall plaintext ciphertext key ib k0 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12 k13 k14 pc.
     nonoverlapping (word pc,LENGTH aes256_decrypt_mc) (plaintext,16)
     ==> ensures arm
       // precondition

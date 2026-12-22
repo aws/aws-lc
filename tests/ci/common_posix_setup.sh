@@ -89,7 +89,7 @@ else
   CMAKE_COMMAND="cmake"
 fi
 
-function run_build {
+function configure_build {
   local cflags=("$@")
   rm -rf "${BUILD_ROOT:?}"
   mkdir -p "$BUILD_ROOT"
@@ -113,12 +113,16 @@ function run_build {
   fi
 
   ${CMAKE_COMMAND} "${cflags[@]}" "$SRC_ROOT"
-  $BUILD_COMMAND
   cd "$SRC_ROOT"
 }
 
 function run_cmake_custom_target {
   $BUILD_COMMAND -C "$BUILD_ROOT" "$@"
+}
+
+function run_build {
+  configure_build "$@"
+  run_cmake_custom_target
 }
 
 function build_and_test {

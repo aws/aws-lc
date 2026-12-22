@@ -5,6 +5,7 @@
 
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__APPLE__)
 .text	
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 
 .private_extern	_beeu_mod_inverse_vartime
@@ -319,4 +320,5 @@ L$beeu_finish:
 
 
 
+#endif
 #endif

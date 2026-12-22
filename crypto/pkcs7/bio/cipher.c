@@ -238,6 +238,10 @@ static long enc_ctrl(BIO *b, int cmd, long num, void *ptr) {
       ret = BIO_ctrl(next, cmd, num, ptr);
       BIO_copy_next_retry(b);
       break;
+    case BIO_C_DO_STATE_MACHINE:
+      ret = BIO_ctrl(next, cmd, num, ptr);
+      BIO_copy_next_retry(b);
+      break;
     case BIO_C_GET_CIPHER_STATUS:
       ret = (long)ctx->ok;
       break;
@@ -257,7 +261,6 @@ static long enc_ctrl(BIO *b, int cmd, long num, void *ptr) {
     case BIO_CTRL_DUP:
     case BIO_CTRL_GET_CALLBACK:
     case BIO_CTRL_SET_CALLBACK:
-    case BIO_C_DO_STATE_MACHINE:
       OPENSSL_PUT_ERROR(PKCS7, ERR_R_BIO_LIB);
       return 0;
     default:

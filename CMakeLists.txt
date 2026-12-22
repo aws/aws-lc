@@ -5,7 +5,7 @@ cmake_policy(SET CMP0091 NEW)
 endif()
 
 set(SOFTWARE_NAME "awslc")
-set(SOFTWARE_VERSION "5.17.0")
+set(SOFTWARE_VERSION "5.19.0")
 set(AWSLC_FIPS_VERSION 5)
 set(ABI_VERSION 1)
 set(CRYPTO_LIB_NAME "crypto")
@@ -675,9 +675,7 @@ macro(check_run file_to_test flag_to_set compile_flags)
   endif()
 endmacro()
 
-# Without Perl, generated-src retains AVX code because it lacks corresponding
-# preprocessor guards. See BUILDING.md.
-option(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX "Exclude AVX code from the build (needs Perl to be fully effective)" OFF)
+option(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX "Exclude AVX code from the build" OFF)
 
 # Excludes ADX assembly and AVX2 code in the same sources, but not all AVX2 or
 # BMI1/BMI2. Implies MY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX, but not the reverse.
