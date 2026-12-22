@@ -228,11 +228,10 @@ func (c *Conn) clientHandshake() error {
 			c.writeRecord(recordTypeHandshake, helloBytes)
 		}
 	}
-	c.flushHandshake()
-
-	if err := c.simulatePacketLoss(nil); err != nil {
+	if err := c.flushHandshake(); err != nil {
 		return err
 	}
+
 	if c.config.Bugs.SendEarlyAlert {
 		c.sendAlert(alertHandshakeFailure)
 	}
@@ -257,7 +256,7 @@ func (c *Conn) clientHandshake() error {
 		earlyTrafficSecret := finishedHash.deriveSecret(earlyTrafficLabel)
 		c.earlyExporterSecret = finishedHash.deriveSecret(earlyExporterLabel)
 
-		c.useOutTrafficSecret(encryptionEarlyData, session.wireVersion, session.cipherSuite, earlyTrafficSecret)
+		c.useOutTrafficSecret(uint16(encryptionEarlyData), session.wireVersion, session.cipherSuite, earlyTrafficSecret)
 		for _, earlyData := range c.config.Bugs.SendEarlyData {
 			if _, err := c.writeRecord(recordTypeApplicationData, earlyData); err != nil {
 				return err
@@ -283,11 +282,10 @@ func (c *Conn) clientHandshake() error {
 			hs.hello.raw = nil
 			hs.hello.cookie = helloVerifyRequest.cookie
 			c.writeRecord(recordTypeHandshake, hs.hello.marshal())
-			c.flushHandshake()
-
-			if err := c.simulatePacketLoss(nil); err != nil {
+			if err := c.flushHandshake(); err != nil {
 				return err
 			}
+
 			msg, err = c.readHandshake()
 			if err != nil {
 				return err
@@ -405,20 +403,13 @@ func (c *Conn) clientHandshake() error {
 			if err := hs.sendFinished(c.firstFinished[:], isResume); err != nil {
 				return err
 			}
-			// Most retransmits are triggered by a timeout, but the final
-			// leg of the handshake is retransmited upon re-receiving a
-			// Finished.
-			if err := c.simulatePacketLoss(func() {
-				c.sendHandshakeSeq--
-				c.writeRecord(recordTypeHandshake, hs.finishedBytes)
-				c.flushHandshake()
-			}); err != nil {
-				return err
-			}
 			if err := hs.readSessionTicket(); err != nil {
 				return err
 			}
 			if err := hs.readFinished(nil); err != nil {
+				return err
+			}
+			if err := c.ackHandshake(); err != nil {
 				return err
 			}
 		}
@@ -1061,7 +1052,9 @@ func (hs *clientHandshakeState) doTLS13Handshake(msg interface{}) error {
 		} else {
 			c.writeRecord(recordTypeHandshake, toWrite)
 		}
-		c.flushHandshake()
+		if err := c.flushHandshake(); err != nil {
+			return err
+		}
 
 		if c.config.Bugs.SendEarlyDataOnSecondClientHello {
 			c.sendFakeEarlyData(4)
@@ -1169,7 +1162,7 @@ func (hs *clientHandshakeState) doTLS13Handshake(msg interface{}) error {
 	// traffic key.
 	clientHandshakeTrafficSecret := hs.finishedHash.deriveSecret(clientHandshakeTrafficLabel)
 	serverHandshakeTrafficSecret := hs.finishedHash.deriveSecret(serverHandshakeTrafficLabel)
-	if err := c.useInTrafficSecret(encryptionHandshake, c.wireVersion, hs.suite, serverHandshakeTrafficSecret); err != nil {
+	if err := c.useInTrafficSecret(uint16(encryptionHandshake), c.wireVersion, hs.suite, serverHandshakeTrafficSecret); err != nil {
 		return err
 	}
 
@@ -1352,7 +1345,7 @@ func (hs *clientHandshakeState) doTLS13Handshake(msg interface{}) error {
 
 	// Switch to application data keys on read. In particular, any alerts
 	// from the client certificate are read over these keys.
-	if err := c.useInTrafficSecret(encryptionApplication, c.wireVersion, hs.suite, serverTrafficSecret); err != nil {
+	if err := c.useInTrafficSecret(uint16(encryptionApplication), c.wireVersion, hs.suite, serverTrafficSecret); err != nil {
 		return err
 	}
 
@@ -1377,11 +1370,10 @@ func (hs *clientHandshakeState) doTLS13Handshake(msg interface{}) error {
 			if err := c.readRecord(recordTypeApplicationData); err != nil {
 				return err
 			}
-			if !bytes.Equal(c.input.data[c.input.off:], expectedMsg) {
-				return errors.New("ExpectHalfRTTData: did not get expected message")
+			if !bytes.Equal(c.input.Bytes(), expectedMsg) {
+				return fmt.Errorf("tls: got half-RTT data record %x, wanted %x", c.input.Bytes(), expectedMsg)
 			}
-			c.in.freeBlock(c.input)
-			c.input = nil
+			c.input.Reset()
 		}
 	}
 
@@ -1411,7 +1403,7 @@ func (hs *clientHandshakeState) doTLS13Handshake(msg interface{}) error {
 		c.writeRecord(recordTypeChangeCipherSpec, []byte{1})
 	}
 
-	c.useOutTrafficSecret(encryptionHandshake, c.wireVersion, hs.suite, clientHandshakeTrafficSecret)
+	c.useOutTrafficSecret(uint16(encryptionHandshake), c.wireVersion, hs.suite, clientHandshakeTrafficSecret)
 
 	// The client EncryptedExtensions message is sent if some extension uses it.
 	// (Currently only ALPS does.)
@@ -1521,14 +1513,16 @@ func (hs *clientHandshakeState) doTLS13Handshake(msg interface{}) error {
 	if c.config.Bugs.SendExtraFinished {
 		c.writeRecord(recordTypeHandshake, finished.marshal())
 	}
-	c.flushHandshake()
+	if err := c.flushHandshake(); err != nil {
+		return err
+	}
 
 	if data := c.config.Bugs.AppDataBeforeTLS13KeyChange; data != nil {
 		c.writeRecord(recordTypeApplicationData, data)
 	}
 
 	// Switch to application data keys.
-	c.useOutTrafficSecret(encryptionApplication, c.wireVersion, hs.suite, clientTrafficSecret)
+	c.useOutTrafficSecret(uint16(encryptionApplication), c.wireVersion, hs.suite, clientTrafficSecret)
 	c.resumptionSecret = hs.finishedHash.deriveSecret(resumptionLabel)
 	for _, ticket := range deferredTickets {
 		if err := c.processTLS13NewSessionTicket(ticket, hs.suite); err != nil {
@@ -2375,7 +2369,7 @@ func (hs *clientHandshakeState) sendFinished(out []byte, isResume bool) error {
 	}
 
 	if !isResume || !c.config.Bugs.PackAppDataWithHandshake {
-		c.flushHandshake()
+		return c.flushHandshake()
 	}
 	return nil
 }

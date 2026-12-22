@@ -655,6 +655,7 @@ AWS_LC_1.0 {
       bssl::x509_to_buffer*;
       tls_print_all_supported_cipher_suites*;
       bssl::DTLSMessageBitmap::*;
+      bssl::SSLAEADContext::*;
       bssl::SSLBuffer::*;
       bssl::SSLKeyShare::*;
     };
