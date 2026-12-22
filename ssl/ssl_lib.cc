@@ -908,7 +908,11 @@ int SSL_process_quic_post_handshake(SSL *ssl) {
   return 1;
 }
 
-static int ssl_read_impl(SSL *ssl) {
+// ssl_read_impl reads application data into |ssl->s3->pending_app_data|. If
+// |until_key_update_written| is true, it instead returns one as soon as no DTLS
+// KeyUpdate is queued behind an unACKed flight, which means it was written. This
+// lets |SSL_write| drive the ACK processing that unblocks the KeyUpdate.
+static int ssl_read_impl(SSL *ssl, bool until_key_update_written = false) {
   ssl_reset_error_state(ssl);
 
   if (ssl->do_handshake == NULL) {
@@ -936,6 +940,10 @@ static int ssl_read_impl(SSL *ssl) {
       int ret = ssl->method->flush(ssl);
       if (ret <= 0) {
         return ret;
+      }
+      if (until_key_update_written &&
+          ssl->d1->queued_key_update == QueuedKeyUpdate::kNone) {
+        return 1;
       }
     }
 
@@ -1088,6 +1096,25 @@ int SSL_write(SSL *ssl, const void *buf, int num) {
     if (num < 0) {
       OPENSSL_PUT_ERROR(SSL, SSL_R_BAD_LENGTH);
       return -1;
+    }
+
+    // In DTLS 1.3, a KeyUpdate may be queued behind a flight the peer has not
+    // ACKed yet, and an ACK is only processed when reading. Read until the ACK
+    // arrives and the KeyUpdate is written, so that an application that only
+    // calls |SSL_write| still sends it.
+    //
+    // If the KeyUpdate is a response the peer requested, application data must
+    // not be sent before it (RFC 8446, section 4.6.3), so any failure to make
+    // progress, including |SSL_ERROR_WANT_READ|, is returned. Otherwise, only a
+    // real error is returned and the write continues if there is no more input.
+    if (SSL_is_dtls(ssl) && ssl_protocol_version(ssl) >= TLS1_3_VERSION &&
+        ssl->d1->queued_key_update != QueuedKeyUpdate::kNone) {
+      bool hold = num > 0 && dtls_key_update_response_blocked(ssl);
+      ret = ssl_read_impl(ssl, /*until_key_update_written=*/true);
+      if (ret <= 0 && (hold || ERR_peek_error() != 0)) {
+        return ret;
+      }
+      ssl_reset_error_state(ssl);
     }
     ret = ssl->method->write_app_data(
         ssl, &needs_handshake, &bytes_written,

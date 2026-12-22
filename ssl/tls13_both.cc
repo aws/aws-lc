@@ -645,9 +645,12 @@ bool tls13_add_key_update(SSL *ssl, int update_requested) {
   // We do not support multiple parallel outgoing flights. If there is an
   // outgoing flight pending, queue the KeyUpdate for later.
   if (SSL_is_dtls(ssl) && !ssl->d1->outgoing_messages.empty()) {
-    ssl->d1->queued_key_update = update_requested == SSL_KEY_UPDATE_REQUESTED
-                                     ? QueuedKeyUpdate::kUpdateRequested
-                                     : QueuedKeyUpdate::kUpdateNotRequested;
+    // Do not downgrade a queued request for the peer to update its keys.
+    if (ssl->d1->queued_key_update != QueuedKeyUpdate::kUpdateRequested) {
+      ssl->d1->queued_key_update = update_requested == SSL_KEY_UPDATE_REQUESTED
+                                       ? QueuedKeyUpdate::kUpdateRequested
+                                       : QueuedKeyUpdate::kUpdateNotRequested;
+    }
     return true;
   }
 
@@ -693,6 +696,13 @@ static bool tls13_receive_key_update(SSL *ssl, const SSLMessage &msg) {
   if (key_update_request == SSL_KEY_UPDATE_REQUESTED &&
       !tls13_add_key_update(ssl, SSL_KEY_UPDATE_NOT_REQUESTED)) {
     return false;
+  }
+
+  // In DTLS, the response may only be queued or marked ready, not written.
+  // Record that it is owed so the write path can flush it, or hold application
+  // data until it can be sent.
+  if (SSL_is_dtls(ssl) && key_update_request == SSL_KEY_UPDATE_REQUESTED) {
+    ssl->d1->key_update_response_owed = true;
   }
 
   return true;
