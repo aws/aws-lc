@@ -1,2 +1,4 @@
 ./util/fipstools/acvp/acvptool/testmodulewrapper
 ./util/fipstools/delocate
+./util/fipstools/fipscommon
+./util/fipstools/inject_hash

@@ -114,33 +114,6 @@ open OUT,"| \"$^X\" \"$xlate\" $flavour \"$output\"";
 
 $code.=<<___;
 .text
-.extern	OPENSSL_ia32cap_P
-
-.globl	aesni_cbc_sha1_enc
-.type	aesni_cbc_sha1_enc,\@abi-omnipotent
-.align	32
-aesni_cbc_sha1_enc:
-.cfi_startproc
-	# caller should check for SSSE3 and AES-NI bits
-	mov	OPENSSL_ia32cap_P+0(%rip),%r10d
-	mov	OPENSSL_ia32cap_P+4(%rip),%r11
-___
-$code.=<<___ if ($shaext);
-	bt	\$61,%r11		# check SHA bit
-	jc	aesni_cbc_sha1_enc_shaext
-___
-$code.=<<___ if ($avx);
-	and	\$`1<<28`,%r11d		# mask AVX bit
-	and	\$`1<<30`,%r10d		# mask "Intel CPU" bit
-	or	%r11d,%r10d
-	cmp	\$`1<<28|1<<30`,%r10d
-	je	aesni_cbc_sha1_enc_avx
-___
-$code.=<<___;
-	jmp	aesni_cbc_sha1_enc_ssse3
-	ret
-.cfi_endproc
-.size	aesni_cbc_sha1_enc,.-aesni_cbc_sha1_enc
 ___
 
 my ($in0,$out,$len,$key,$ivp,$ctx,$inp)=("%rdi","%rsi","%rdx","%rcx","%r8","%r9","%r10");
@@ -177,6 +150,7 @@ my $_rol=sub { &rol(@_) };
 my $_ror=sub { &ror(@_) };
 
 $code.=<<___;
+.globl	aesni_cbc_sha1_enc_ssse3
 .type	aesni_cbc_sha1_enc_ssse3,\@function,6
 .align	32
 aesni_cbc_sha1_enc_ssse3:
@@ -747,6 +721,7 @@ ___
 $j=$jj=$r=$rx=0;
 
 if ($avx) {
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 my ($in0,$out,$len,$key,$ivp,$ctx,$inp)=("%rdi","%rsi","%rdx","%rcx","%r8","%r9","%r10");
 
 my $Xi=4;
@@ -763,6 +738,7 @@ my $_rol=sub { &shld(@_[0],@_) };
 my $_ror=sub { &shrd(@_[0],@_) };
 
 $code.=<<___;
+.globl	aesni_cbc_sha1_enc_avx
 .type	aesni_cbc_sha1_enc_avx,\@function,6
 .align	32
 aesni_cbc_sha1_enc_avx:
@@ -1202,6 +1178,7 @@ $code.=<<___;
 .cfi_endproc
 .size	aesni_cbc_sha1_enc_avx,.-aesni_cbc_sha1_enc_avx
 ___
+$code.="#endif\n";
 }
 $code.=<<___;
 .section .rodata
@@ -1231,6 +1208,7 @@ my ($BSWAP,$ABCD,$E,$E_,$ABCD_SAVE,$E_SAVE)=map("%xmm$_",(7..12));
 my @MSG=map("%xmm$_",(3..6));
 
 $code.=<<___;
+.globl	aesni_cbc_sha1_enc_shaext
 .type	aesni_cbc_sha1_enc_shaext,\@function,6
 .align	32
 aesni_cbc_sha1_enc_shaext:
@@ -1513,9 +1491,11 @@ $code.=<<___;
 	.rva	.LSEH_info_aesni_cbc_sha1_enc_ssse3
 ___
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	.rva	.LSEH_begin_aesni_cbc_sha1_enc_avx
 	.rva	.LSEH_end_aesni_cbc_sha1_enc_avx
 	.rva	.LSEH_info_aesni_cbc_sha1_enc_avx
+#endif
 ___
 $code.=<<___ if ($shaext);
 	.rva	.LSEH_begin_aesni_cbc_sha1_enc_shaext
@@ -1531,11 +1511,13 @@ $code.=<<___;
 	.rva	.Lprologue_ssse3,.Lepilogue_ssse3	# HandlerData[]
 ___
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .align	4
 .LSEH_info_aesni_cbc_sha1_enc_avx:
 	.byte	9,0,0,0
 	.rva	ssse3_handler
 	.rva	.Lprologue_avx,.Lepilogue_avx		# HandlerData[]
+#endif
 ___
 $code.=<<___ if ($shaext);
 .align	4

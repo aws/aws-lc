@@ -13,7 +13,6 @@
 #include <openssl/rsa.h>
 
 #include "../bytestring/internal.h"
-#include "../fipsmodule/dh/internal.h"
 #include "../fipsmodule/evp/internal.h"
 #include "../fipsmodule/pqdsa/internal.h"
 #include "../internal.h"

@@ -1100,6 +1100,7 @@ ___
 }
 
 if ($avx) {{
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 ######################################################################
 # AVX+shrd code path
 #
@@ -1819,6 +1820,7 @@ $code.=<<___;
 .size	${func}_avx2,.-${func}_avx2
 ___
 }}
+$code.="#endif\n";
 }}}}}
 
 # EXCEPTION_DISPOSITION handler (EXCEPTION_RECORD *rec,ULONG64 frame,
@@ -1864,6 +1866,7 @@ se_handler:
 	jae	.Lin_prologue
 ___
 $code.=<<___ if ($avx>1);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	lea	.Lavx2_shortcut(%rip),%r10
 	cmp	%r10,%rbx		# context->Rip<avx2_shortcut
 	jb	.Lnot_in_avx2
@@ -1871,6 +1874,7 @@ $code.=<<___ if ($avx>1);
 	and	\$-256*$SZ,%rax
 	add	\$`2*$SZ*($rounds-8)`,%rax
 .Lnot_in_avx2:
+#endif
 ___
 $code.=<<___;
 	mov	%rax,%rsi		# put aside Rsp
@@ -1890,7 +1894,7 @@ $code.=<<___;
 	mov	%r15,240($context)	# restore context->R15
 
 	lea	.Lepilogue(%rip),%r10
-	cmp	%r10,%rbx
+	cmp	%r10,248($context)	# compare context->Rip, not restored caller Rbx
 	jb	.Lin_prologue		# non-AVX code
 
 	lea	16*$SZ+4*8(%rsi),%rsi	# Xmm6- save area
@@ -1992,14 +1996,18 @@ $code.=<<___ if ($SZ==4);
 	.rva	.LSEH_info_${func}_ssse3
 ___
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	.rva	.LSEH_begin_${func}_avx
 	.rva	.LSEH_end_${func}_avx
 	.rva	.LSEH_info_${func}_avx
+#endif
 ___
 $code.=<<___ if ($avx>1);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	.rva	.LSEH_begin_${func}_avx2
 	.rva	.LSEH_end_${func}_avx2
 	.rva	.LSEH_info_${func}_avx2
+#endif
 ___
 $code.=<<___;
 .section	.xdata
@@ -2023,18 +2031,22 @@ $code.=<<___ if ($SZ==4);
 	.rva	.Lprologue_ssse3,.Lepilogue_ssse3	# HandlerData[]
 ___
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .align	4
 .LSEH_info_${func}_avx:
 	.byte	9,0,0,0
 	.rva	se_handler
 	.rva	.Lprologue_avx,.Lepilogue_avx		# HandlerData[]
+#endif
 ___
 $code.=<<___ if ($avx>1);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .align	4
 .LSEH_info_${func}_avx2:
 	.byte	9,0,0,0
 	.rva	se_handler
 	.rva	.Lprologue_avx2,.Lepilogue_avx2		# HandlerData[]
+#endif
 ___
 }
 

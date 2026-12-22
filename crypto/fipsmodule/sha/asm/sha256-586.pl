@@ -1004,6 +1004,7 @@ sub body_00_15 () {
 &function_end("sha256_block_data_order_ssse3");
 
 						if ($avx) {
+&preprocessor_ifndef("MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX");
 &function_begin("sha256_block_data_order_avx");
 	&mov	("esi",wparam(0));	# ctx
 	&mov	("edi",wparam(1));	# inp
@@ -1361,6 +1362,7 @@ sub bodyx_00_15 () {			# +10%
 	&vzeroall	();
 &function_end("sha256_block_data_order_avx_bmi");
 						}
+&preprocessor_endif();
 						}
 						}}}
 

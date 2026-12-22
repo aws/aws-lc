@@ -18,7 +18,8 @@
  * non-"alt" versions, but can be better suited to some microarchitectures:
  *
  *      - On x86, the "_alt" forms avoid BMI and ADX instruction set
- *        extensions, so will run on any x86_64 machine, even older ones
+ *        extensions, so will run on any x86_64 machine, even older ones.
+ *        Where a non-"alt" form also needs AVX2, its comment says so.
  *
  *      - On ARM, the "_alt" forms target machines with higher multiplier
  *        throughput, generally offering higher performance there.

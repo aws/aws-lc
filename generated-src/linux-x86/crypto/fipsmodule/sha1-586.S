@@ -2601,6 +2601,7 @@ sha1_block_data_order_ssse3:
 	popl	%ebp
 	ret
 .size	sha1_block_data_order_ssse3,.-.L_sha1_block_data_order_ssse3_begin
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	sha1_block_data_order_avx
 .hidden	sha1_block_data_order_avx
 .type	sha1_block_data_order_avx,@function
@@ -3773,6 +3774,7 @@ sha1_block_data_order_avx:
 	popl	%ebp
 	ret
 .size	sha1_block_data_order_avx,.-.L_sha1_block_data_order_avx_begin
+#endif
 .align	64
 .LK_XX_XX:
 .long	1518500249,1518500249,1518500249,1518500249

@@ -129,9 +129,26 @@ static inline void p384_montjdouble_selector(uint64_t p3[S2N_BIGNUM_STATIC 18],u
     else { p384_montjdouble(p3, p1); }
 }
 
-static inline void p384_montjscalarmul_selector(uint64_t res[S2N_BIGNUM_STATIC 18], const uint64_t scalar[S2N_BIGNUM_STATIC 6], uint64_t point[S2N_BIGNUM_STATIC 18]) {
-  if (use_s2n_bignum_alt()) { p384_montjscalarmul_alt(res, scalar, point); }
-  else { p384_montjscalarmul(res, scalar, point); }
+static inline void p384_jscalarmul_selector(uint64_t res[S2N_BIGNUM_STATIC 18], const uint64_t scalar[S2N_BIGNUM_STATIC 6], const uint64_t point[S2N_BIGNUM_STATIC 18]) {
+  if (use_s2n_bignum_alt()) { p384_jscalarmul_alt(res, scalar, point); }
+  else { p384_jscalarmul(res, scalar, point); }
+}
+
+static inline void p384_jscalarmulbase_selector(uint64_t res[S2N_BIGNUM_STATIC 18], const uint64_t scalar[S2N_BIGNUM_STATIC 6]) {
+  // On x86_64 the non-"_alt" version also needs AVX2, for its constant-time
+  // table scan.
+#if defined(OPENSSL_X86_64)
+  const int use_alt = use_s2n_bignum_alt() || !CRYPTO_is_AVX2_capable();
+#else
+  const int use_alt = use_s2n_bignum_alt();
+#endif
+  if (use_alt) { p384_jscalarmulbase_alt(res, scalar); }
+  else { p384_jscalarmulbase(res, scalar); }
+}
+
+static inline void p384_jscalarmuldouble_VARIABLE_TIME_selector(uint64_t res[S2N_BIGNUM_STATIC 18], const uint64_t scalar[S2N_BIGNUM_STATIC 6], const uint64_t point[S2N_BIGNUM_STATIC 18], const uint64_t bscalar[S2N_BIGNUM_STATIC 6]) {
+  if (use_s2n_bignum_alt()) { p384_jscalarmuldouble_VARIABLE_TIME_alt(res, scalar, point, bscalar); }
+  else { p384_jscalarmuldouble_VARIABLE_TIME(res, scalar, point, bscalar); }
 }
 
 static inline void bignum_mul_p521_selector(uint64_t z[S2N_BIGNUM_STATIC 9], const uint64_t x[S2N_BIGNUM_STATIC 9], const uint64_t y[S2N_BIGNUM_STATIC 9]) {

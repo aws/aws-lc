@@ -18,6 +18,7 @@ static const OSSL_ITEM awslc_prov_reason_strings[] = {
     {AWSLC_PROV_R_BACKEND_ERROR, (void *)"AWS-LC reported a failure"},
     {AWSLC_PROV_R_INVALID_PARAMETER, (void *)"invalid parameter"},
     {AWSLC_PROV_R_UNAPPROVED_OPERATION, (void *)"unapproved operation"},
+    {AWSLC_PROV_R_OUTPUT_BUFFER_TOO_SMALL, (void *)"output buffer too small"},
     {0, NULL}};
 
 const OSSL_ITEM *awslc_prov_get_reason_strings(void *provctx) {

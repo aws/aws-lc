@@ -613,6 +613,7 @@ _CET_ENDBR
 gcm_init_avx:
 .cfi_startproc	
 _CET_ENDBR
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	vzeroupper
 
 	vmovdqu	(%rsi),%xmm2
@@ -718,6 +719,12 @@ _CET_ENDBR
 
 .cfi_endproc	
 .size	gcm_init_avx,.-gcm_init_avx
+#endif
+#ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+	jmp	.L_init_clmul
+.cfi_endproc	
+.size	gcm_init_avx,.-gcm_init_avx
+#endif
 .globl	gcm_gmult_avx
 .hidden gcm_gmult_avx
 .type	gcm_gmult_avx,@function
@@ -735,6 +742,7 @@ _CET_ENDBR
 gcm_ghash_avx:
 .cfi_startproc	
 _CET_ENDBR
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	vzeroupper
 
 	vmovdqu	(%rdi),%xmm10
@@ -1109,6 +1117,12 @@ _CET_ENDBR
 .cfi_endproc	
 
 .size	gcm_ghash_avx,.-gcm_ghash_avx
+#endif
+#ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+	jmp	.L_ghash_clmul
+.cfi_endproc	
+.size	gcm_ghash_avx,.-gcm_ghash_avx
+#endif
 .section	.rodata
 .align	64
 .Lbswap_mask:

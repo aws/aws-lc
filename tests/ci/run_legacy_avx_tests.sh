@@ -23,6 +23,23 @@ for build_option in "${build_options_to_test[@]}"; do
   build_and_test ${build_option} -D${AVX_FLAG}=ON
 done
 
-# When Go is disabled, a different test target is produced. Without Perl, the
-# AVX option only verifies the build because generated-src lacks AVX guards.
+# When Go is disabled, a different test target is produced. Without Perl, this
+# exercises the guards in the pre-generated assembly under generated-src.
 build_and_run_minimal_test -DDISABLE_PERL=ON -DDISABLE_GO=ON -D${AVX_FLAG}=ON
+
+# An assembler too old for AVX rejects any VEX-encoded instruction (AVX, AVX2,
+# BMI1/BMI2), so none may remain in the library.
+if [[ "${AVX_FLAG}" == "MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX" ]]; then
+  libcrypto="${BUILD_ROOT}/crypto/libcrypto.a"
+  if [[ ! -f "${libcrypto}" ]]; then
+    echo "${libcrypto} not found"
+    exit 1
+  fi
+  vex_re='%[yz]mm|^\s+[0-9a-f]+:\s+(v[a-z0-9]+|andn|bextr|blsi|blsmsk|blsr|bzhi|mulx|pdep|pext|rorx|sarx|shlx|shrx)\s'
+  avx_insns=$(objdump -d --no-show-raw-insn "${libcrypto}" |
+    { grep -cE "${vex_re}" || true; })
+  if [[ "${avx_insns}" -ne 0 ]]; then
+    echo "Found ${avx_insns} AVX instructions in libcrypto with ${AVX_FLAG}"
+    exit 1
+  fi
+fi

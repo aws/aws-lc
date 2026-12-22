@@ -26,7 +26,8 @@ for (@ARGV) { $avx = 0 if (/-DMY_ASSEMBLER_IS_TOO_OLD_FOR_AVX/); }
 open OUT,"| \"$^X\" \"$xlate\" $flavour \"$output\"";
 *STDOUT=*OUT;
 
-$code.=<<___;
+$code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .section .rodata
 
 .align 16
@@ -61,11 +62,18 @@ con3:
 .byte -1,-1,-1,-1,-1,-1,-1,-1,4,5,6,7,4,5,6,7
 and_mask:
 .long 0,0xffffffff, 0xffffffff, 0xffffffff
+#endif
 ___
 
+# Emit .text unconditionally; NASM rejects objects with no sections
+# (nasm.us 3392738).
 $code.=<<___;
 .text
 ___
+
+if ($avx) {
+
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 
 sub gfmul {
   #########################
@@ -2264,12 +2272,10 @@ ___
 }
 aes256gcmsiv_kdf();
 
-# Emit .text when AVX is disabled; NASM rejects objects with no sections
-# (nasm.us 3392738).
-if ($avx) {
-  print $code;
-} else {
-  print ".text\n";
-}
+$code.="#endif\n";
+
+}  # if ($avx)
+
+print $code;
 
 close STDOUT or die "error closing STDOUT: $!";

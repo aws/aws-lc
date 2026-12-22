@@ -137,8 +137,10 @@ char *X509_PURPOSE_get0_sname(const X509_PURPOSE *xp) { return xp->sname; }
 
 int X509_PURPOSE_get_trust(const X509_PURPOSE *xp) { return xp->trust; }
 
-int X509_supported_extension(const X509_EXTENSION *ex) {
-  int nid = OBJ_obj2nid(X509_EXTENSION_get_object(ex));
+// x509_supported_extension_nid returns one if |nid| is a certificate extension
+// type that |X509_verify_cert| supports when critical, and zero otherwise. It
+// implements |X509_supported_extension|.
+static int x509_supported_extension_nid(int nid) {
   return nid == NID_netscape_cert_type || 
          nid == NID_key_usage ||
          nid == NID_subject_alt_name || 
@@ -152,9 +154,107 @@ int X509_supported_extension(const X509_EXTENSION *ex) {
          nid == NID_inhibit_any_policy;
 }
 
-static int setup_crldp(X509 *x) {
+int X509_supported_extension(const X509_EXTENSION *ex) {
+  return x509_supported_extension_nid(
+      OBJ_obj2nid(X509_EXTENSION_get_object(ex)));
+}
+
+// The extension types |x509v3_cache_extensions| decodes. Each has a slot in
+// |CACHED_EXT_INDEX|.
+enum {
+  kCachedBasicConstraints,
+  kCachedKeyUsage,
+  kCachedExtKeyUsage,
+  kCachedNetscapeCertType,
+  kCachedSubjectKeyID,
+  kCachedAuthorityKeyID,
+  kCachedSubjectAltName,
+  kCachedNameConstraints,
+  kCachedCRLDistributionPoints,
+  kCachedExtensionCount,
+};
+
+// kCachedExtensionNIDs maps each slot to its extension type. It must list the
+// types in the same order as the slots above.
+static const int kCachedExtensionNIDs[] = {
+    NID_basic_constraints,       NID_key_usage,
+    NID_ext_key_usage,           NID_netscape_cert_type,
+    NID_subject_key_identifier,  NID_authority_key_identifier,
+    NID_subject_alt_name,        NID_name_constraints,
+    NID_crl_distribution_points,
+};
+
+OPENSSL_STATIC_ASSERT(OPENSSL_ARRAY_SIZE(kCachedExtensionNIDs) ==
+                          kCachedExtensionCount,
+                      cached_extension_nids_must_cover_every_slot);
+
+// cached_ext_slot returns the slot for extension type |nid|, or -1 if
+// |x509v3_cache_extensions| does not decode it.
+static int cached_ext_slot(int nid) {
+  for (int i = 0; i < kCachedExtensionCount; i++) {
+    if (kCachedExtensionNIDs[i] == nid) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+// A CACHED_EXT_INDEX records, for each extension type that
+// |x509v3_cache_extensions| decodes, the first extension of that type in a
+// certificate and whether there is more than one. Building it resolves each
+// extension's type once, rather than once per type looked up.
+typedef struct {
+  const X509_EXTENSION *first[kCachedExtensionCount];
+  // duplicates has bit |i| set if slot |i| has more than one extension.
+  uint32_t duplicates;
+  // unhandled_critical is one if the certificate has a critical extension that
+  // |x509_supported_extension_nid| rejects, and zero otherwise.
+  int unhandled_critical;
+} CACHED_EXT_INDEX;
+
+OPENSSL_STATIC_ASSERT(kCachedExtensionCount <= 32,
+                      cached_extension_slots_must_fit_in_duplicates);
+
+static void cached_ext_index_init(CACHED_EXT_INDEX *ext_index, const X509 *x) {
+  OPENSSL_memset(ext_index, 0, sizeof(*ext_index));
+  for (int i = 0; i < X509_get_ext_count(x); i++) {
+    const X509_EXTENSION *ex = X509_get_ext(x, i);
+    int nid = OBJ_obj2nid(X509_EXTENSION_get_object(ex));
+    int slot = cached_ext_slot(nid);
+    if (slot >= 0) {
+      if (ext_index->first[slot] == NULL) {
+        ext_index->first[slot] = ex;
+      } else {
+        ext_index->duplicates |= UINT32_C(1) << slot;
+      }
+    }
+    if (X509_EXTENSION_get_critical(ex) && !x509_supported_extension_nid(nid)) {
+      ext_index->unhandled_critical = 1;
+    }
+  }
+}
+
+// cached_ext_d2i behaves like |X509_get_ext_d2i| with a NULL |out_idx|, on the
+// certificate |ext_index| was built from, for the extension type in |slot|.
+// |slot| is one of the |kCached*| constants other than |kCachedExtensionCount|.
+static void *cached_ext_d2i(const CACHED_EXT_INDEX *ext_index, int slot,
+                            int *out_critical) {
+  if (ext_index->duplicates & (UINT32_C(1) << slot)) {
+    *out_critical = -2;
+    return NULL;
+  }
+  const X509_EXTENSION *ex = ext_index->first[slot];
+  if (ex == NULL) {
+    *out_critical = -1;
+    return NULL;
+  }
+  *out_critical = X509_EXTENSION_get_critical(ex);
+  return x509v3_ext_d2i_with_nid(ex, kCachedExtensionNIDs[slot]);
+}
+
+static int setup_crldp(X509 *x, const CACHED_EXT_INDEX *ext_index) {
   int j;
-  x->crldp = X509_get_ext_d2i(x, NID_crl_distribution_points, &j, NULL);
+  x->crldp = cached_ext_d2i(ext_index, kCachedCRLDistributionPoints, &j);
   if (x->crldp == NULL && j != -1) {
     return 0;
   }
@@ -190,8 +290,10 @@ int x509v3_cache_extensions(X509 *x) {
   if (X509_get_version(x) == X509_VERSION_1) {
     x->ex_flags |= EXFLAG_V1;
   }
+  CACHED_EXT_INDEX ext_index;
+  cached_ext_index_init(&ext_index, x);
   // Handle basic constraints
-  if ((bs = X509_get_ext_d2i(x, NID_basic_constraints, &j, NULL))) {
+  if ((bs = cached_ext_d2i(&ext_index, kCachedBasicConstraints, &j))) {
     if (bs->ca) {
       x->ex_flags |= EXFLAG_CA;
     }
@@ -216,7 +318,7 @@ int x509v3_cache_extensions(X509 *x) {
     x->ex_flags |= EXFLAG_INVALID;
   }
   // Handle key usage
-  if ((usage = X509_get_ext_d2i(x, NID_key_usage, &j, NULL))) {
+  if ((usage = cached_ext_d2i(&ext_index, kCachedKeyUsage, &j))) {
     if (usage->length > 0) {
       x->ex_kusage = usage->data[0];
       if (usage->length > 1) {
@@ -231,7 +333,7 @@ int x509v3_cache_extensions(X509 *x) {
     x->ex_flags |= EXFLAG_INVALID;
   }
   x->ex_xkusage = 0;
-  if ((extusage = X509_get_ext_d2i(x, NID_ext_key_usage, &j, NULL))) {
+  if ((extusage = cached_ext_d2i(&ext_index, kCachedExtKeyUsage, &j))) {
     x->ex_flags |= EXFLAG_XKUSAGE;
     for (i = 0; i < sk_ASN1_OBJECT_num(extusage); i++) {
       switch (OBJ_obj2nid(sk_ASN1_OBJECT_value(extusage, i))) {
@@ -278,7 +380,7 @@ int x509v3_cache_extensions(X509 *x) {
     x->ex_flags |= EXFLAG_INVALID;
   }
 
-  if ((ns = X509_get_ext_d2i(x, NID_netscape_cert_type, &j, NULL))) {
+  if ((ns = cached_ext_d2i(&ext_index, kCachedNetscapeCertType, &j))) {
     if (ns->length > 0) {
       x->ex_nscert = ns->data[0];
     } else {
@@ -289,11 +391,11 @@ int x509v3_cache_extensions(X509 *x) {
   } else if (j != -1) {
     x->ex_flags |= EXFLAG_INVALID;
   }
-  x->skid = X509_get_ext_d2i(x, NID_subject_key_identifier, &j, NULL);
+  x->skid = cached_ext_d2i(&ext_index, kCachedSubjectKeyID, &j);
   if (x->skid == NULL && j != -1) {
     x->ex_flags |= EXFLAG_INVALID;
   }
-  x->akid = X509_get_ext_d2i(x, NID_authority_key_identifier, &j, NULL);
+  x->akid = cached_ext_d2i(&ext_index, kCachedAuthorityKeyID, &j);
   if (x->akid == NULL && j != -1) {
     x->ex_flags |= EXFLAG_INVALID;
   }
@@ -306,27 +408,20 @@ int x509v3_cache_extensions(X509 *x) {
       x->ex_flags |= EXFLAG_SS;
     }
   }
-  x->altname = X509_get_ext_d2i(x, NID_subject_alt_name, &j, NULL);
+  x->altname = cached_ext_d2i(&ext_index, kCachedSubjectAltName, &j);
   if (x->altname == NULL && j != -1) {
     x->ex_flags |= EXFLAG_INVALID;
   }
-  x->nc = X509_get_ext_d2i(x, NID_name_constraints, &j, NULL);
+  x->nc = cached_ext_d2i(&ext_index, kCachedNameConstraints, &j);
   if (x->nc == NULL && j != -1) {
     x->ex_flags |= EXFLAG_INVALID;
   }
-  if (!setup_crldp(x)) {
+  if (!setup_crldp(x, &ext_index)) {
     x->ex_flags |= EXFLAG_INVALID;
   }
 
-  for (j = 0; j < X509_get_ext_count(x); j++) {
-    const X509_EXTENSION *ex = X509_get_ext(x, j);
-    if (!X509_EXTENSION_get_critical(ex)) {
-      continue;
-    }
-    if (!X509_supported_extension(ex)) {
-      x->ex_flags |= EXFLAG_CRITICAL;
-      break;
-    }
+  if (ext_index.unhandled_critical) {
+    x->ex_flags |= EXFLAG_CRITICAL;
   }
 
   // Set x->sig_info. Errors here are ignored so that we emit similar errors

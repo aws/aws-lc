@@ -10,7 +10,6 @@
 #include <openssl/mem.h>
 
 #include "../bn/internal.h"
-#include "../cpucap/internal.h"
 #include "../delocate.h"
 #include "internal.h"
 #include "ec_nistp.h"

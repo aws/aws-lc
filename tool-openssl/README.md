@@ -5,7 +5,7 @@ Current status:
 * Contains initial implementation for OpenSSL x509, rsa, and md5 tools
   * x509 options: -in -out, -req, -signkey, -modulus, -days, -dates,
     -checkend, -noout (x509.cc)
-  * rsa options: -in, -out, -noout, -modulus (rsa.cc)
+  * rsa options include `-in`, `-out`, `-noout`, `-modulus`, and `-passin` (rsa.cc)
   * md5 options: N/A (md5.cc)
 * Unit, integration, and OpenSSL comparison tests (x509_test.cc, rsa_test.cc, md5_test.cc)
   * OpenSSL comparison tests require environment variables for both AWS-LC ("AWSLC_TOOL_PATH") and OpenSSL ("OPENSSL_TOOL_PATH") tools
@@ -68,6 +68,28 @@ Password-based encryption (`-k`, `-pass`, `-kfile`, `-S`, `-salt`, `-pbkdf2`, an
 
 Keys default to private-key PEM input, including for verification, which uses the public component of that key. Encryption or verification with a public-key PEM requires `-pubin -inkey <public-key>`. Signing and decryption reject `-pubin`. Private-key loading supports the existing `-passin` password sources for encrypted keys. Output write and flush failures return a nonzero exit status.
 
+### pkey
+
+`-passin` decrypts encrypted PEM private keys read from a file or stdin, both PKCS#8 (`ENCRYPTED PRIVATE KEY`, such as the PBES2/PBKDF2-HMAC-SHA256/AES-256-CBC keys from `aws acm export-certificate`) and traditional (`Proc-Type: 4,ENCRYPTED`). As in OpenSSL 1.1.1, the last `-passin` wins and `-inform DER` requires unencrypted input. The default private-key output is unencrypted PKCS#8 PEM, byte-identical to `pkcs8 -topk8 -nocrypt -passin`. With `-outform DER`, `pkey` uses the key type's DER encoding instead (for example, PKCS#1 for RSA).
+
+Like OpenSSL 1.1.1, `pkey` prompts for an encrypted key's pass phrase when `-passin` is omitted or set to `pass:`. A blank line supplies an empty password. AWS-LC treats EOF at the prompt as a failure; OpenSSL 1.1.1 can still decrypt a PKCS#8 key encrypted with an empty password.
+
+`pkey` uses the same password sources as the other AWS-LC commands. If `env:NAME` refers to a variable set to the empty string, AWS-LC reports an error; OpenSSL 1.1.1 prompts for an encrypted key. For `file:`, `stdin`, and (on POSIX) `fd:`, AWS-LC strips trailing CR and LF bytes and accepts up to 1022 password bytes. OpenSSL 1.1.1 on POSIX preserves a trailing CR and accepts 1023 password bytes from these sources.
+
+The key is read before `-out` is opened, so a wrong pass phrase does not create or truncate the output file, whereas OpenSSL 1.1.1 creates it first. `-passout` and the cipher options for writing an encrypted key are not supported; use `pkcs8 -topk8 -v2 <cipher> -passout` instead.
+
+### rsa
+
+Like OpenSSL 1.1.1, `rsa` writes unencrypted PKCS#1 private keys in both PEM (`RSA PRIVATE KEY`) and DER, even when reading a PKCS#8 key or using `-passin`. `-pubout` and `-pubin` write SubjectPublicKeyInfo (`PUBLIC KEY` in PEM) instead. To write unencrypted PKCS#8, use `openssl pkcs8 -topk8 -nocrypt`.
+
+Like OpenSSL 1.1.1, `rsa` prompts for encrypted PEM keys when `-passin` is omitted or supplies an empty password (`-passin pass:`). A blank line at the prompt supplies an empty password. Unlike OpenSSL 1.1.1, AWS-LC treats EOF at the prompt as a failure.
+
+### genrsa
+
+Like OpenSSL 1.1.1, `genrsa` writes the traditional `RSA PRIVATE KEY` PEM form; with a cipher option such as `-des3` or `-aes256`, the key is encrypted with the PEM `Proc-Type`/`DEK-Info` headers of RFC 1423. OpenSSL 3.0 and later write PKCS#8 instead unless given `-traditional`.
+
+Traditional PEM encryption derives the key from the passphrase using MD5 with an iteration count of one, even with `-aes256`. This makes offline password guessing cheaper than with encrypted PKCS#8. Unless a consumer requires the traditional format, use `openssl pkcs8 -topk8` to write encrypted PKCS#8 with PBKDF2 instead.
+
 ## rehash
 
 `openssl rehash [-compat] [cert-directory]` indexes PEM certificates and CRLs in files ending in `.pem`, `.crt`, `.cer`, or `.crl`. By default it creates modern SHA-1 name-hash links. `-compat` creates both modern SHA-1 and legacy MD5 name-hash links for certificate subjects and CRL issuers. These hashes are directory lookup identifiers, not certificate fingerprints or signature algorithms.
@@ -102,7 +124,7 @@ Differences from OpenSSL: `-info`, `-clcerts`, `-cacerts`, `-twopass`, `-nomacve
 ### Export
 
 ```sh
-openssl pkcs12 -export -inkey key.pem -in cert.pem -certfile chain.pem -name server -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -passout pass:secret -out bundle.p12
+openssl pkcs12 -export -inkey key.pem -in cert.pem -certfile chain.pem -name server -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -macalg sha1 -passout pass:secret -out bundle.p12
 openssl pkcs12 -export -in combined.pem -passin pass:key-secret -password pass:bundle-secret -out bundle.p12
 ```
 
@@ -110,10 +132,10 @@ openssl pkcs12 -export -in combined.pem -passin pass:key-secret -password pass:b
 
 `-passin` decrypts the input key. On export, `-password` overrides `-passout` regardless of order and does not supply `-passin`. These alias rules match OpenSSL. All password-source forms listed above work. Like OpenSSL 1.1.1, omitting both `-passout` and `-password` prompts `Enter Export Password:` twice after all input is read, via `/dev/tty` (Windows: the console) or stdin when there is no terminal; a mismatch or unreadable input fails without opening `-out`. Likewise, an encrypted input key without `-passin` prompts for its pass phrase. Use `-passout pass:` for an empty export password without prompting. Export passwords have the same UTF-8/BMP restriction described above for import. Encrypted certificate PEM blocks do not prompt: those in `-in` use `-passin` (empty if omitted), while those in `-certfile` use an empty password. Import does not prompt.
 
-Export defaults follow OpenSSL 1.1.1: `PBE-SHA1-3DES` for keys, `PBE-SHA1-RC2-40` for certificates, and a SHA1 MAC. Both encryption and MAC iteration counts default to 2048. AWS-LC's `PKCS12_create` cannot generate the PBES2/AES bags used by OpenSSL 3 defaults, so this CLI does not claim those defaults or silently substitute legacy encryption for an explicit AES request. `-keypbe` and `-certpbe` support `PBE-SHA1-3DES`, `PBE-SHA1-RC2-40`, `PBE-SHA1-RC4-128`, and `NONE` (unencrypted); PBES2 cipher names and other algorithms fail explicitly. `-descert` sets the certificate PBE to 3DES; the last `-descert`/`-certpbe` wins. RC2-40, RC4-128, and `NONE` are compatibility options, not recommended protection for new deployments.
+Export defaults follow OpenSSL 1.1.1: `PBE-SHA1-3DES` for keys, `PBE-SHA1-RC2-40` for certificates, and a SHA1 MAC. `-macalg` explicitly selects the bundle MAC digest without changing bag encryption: `sha1`, `sha224`, `sha256`, `sha384`, or `sha512`, matched case-insensitively as in OpenSSL; the last `-macalg` wins. Other MAC digests, such as MD5 and SHA-3, are rejected. Both encryption and MAC iteration counts default to 2048. AWS-LC's `PKCS12_create` cannot generate the PBES2/AES bags used by OpenSSL 3 defaults, so this CLI does not claim those defaults or silently substitute legacy encryption for an explicit AES request. `-keypbe` and `-certpbe` support `PBE-SHA1-3DES`, `PBE-SHA1-RC2-40`, `PBE-SHA1-RC4-128`, and `NONE` (unencrypted); PBES2 cipher names and other algorithms fail explicitly. `-descert` sets the certificate PBE to 3DES; the last `-descert`/`-certpbe` wins. RC2-40, RC4-128, and `NONE` are compatibility options, not recommended protection for new deployments.
 
 Iteration options follow OpenSSL 3, which introduced `-iter`: a positive `-iter N` sets both counts, `-noiter` sets encryption iterations to 1, `-nomaciter` sets MAC iterations to 1 (it does not remove the MAC), and `-maciter` is a no-op. Options are processed in order. OpenSSL 1.1.1 differs only in that `-maciter` resets MAC iterations to 2048 and `-iter` is unavailable.
 
-`-nokeys` omits the key; `-nocerts` omits certificates from `-in` but, like OpenSSL, still includes explicitly supplied `-certfile` certificates. `-nodes` is ignored with a warning during export; use `-keypbe NONE` to omit key encryption. `-noout` or `-nokeys -nocerts` fails with nothing to export. `-legacy` remains a no-op. Export-only flags require `-export` rather than being ignored on import. Unsupported export flags, including `-chain`, `-caname`, `-macalg`, `-nomac`, `-CSP`, `-LMK`, `-keyex`, and `-keysig`, fail argument parsing.
+`-nokeys` omits the key; `-nocerts` omits certificates from `-in` but, like OpenSSL, still includes explicitly supplied `-certfile` certificates. `-nodes` is ignored with a warning during export; use `-keypbe NONE` to omit key encryption. `-noout` or `-nokeys -nocerts` fails with nothing to export. `-legacy` remains a no-op. Export-only flags require `-export` rather than being ignored on import. Unsupported export flags, including `-chain`, `-caname`, `-nomac`, `-CSP`, `-LMK`, `-keyex`, and `-keysig`, fail argument parsing.
 
 All inputs and passwords are validated and the complete PKCS#12 object is built before output is opened, so validation failures preserve an existing `-out`. Input and output may name the same file.
