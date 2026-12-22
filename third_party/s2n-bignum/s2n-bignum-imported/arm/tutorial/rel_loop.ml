@@ -47,14 +47,14 @@ let LOOP_EQUIV = prove(
                   (read X0 s1 = word 0 /\ read X0 s2 = word 0 /\
                   read X1 s1 = word n /\ read X1 s2 = word n /\
                   // X2 must start equal.
-                  (?k. read X2 s1 = k /\ read X2 s2 = k)))
+                  (exists k. read X2 s1 = k /\ read X2 s2 = k)))
       // Postcondition
       (\(s1,s2). aligned_bytes_loaded s1 (word pc1) loop_mc /\
                   read PC s1 = word (pc1 + 12) /\
                   aligned_bytes_loaded s2 (word pc2) loop2_mc /\
                   read PC s2 = word (pc2 + 16) /\
                   // They finish with an equal value.
-                  (?k. read X2 s1 = k /\ read X2 s2 = k))
+                  (exists k. read X2 s1 = k /\ read X2 s2 = k))
       // State components that may change.
       (\(s1,s2) (s1',s2').
         (MAYCHANGE [PC;X0;X2] ,, MAYCHANGE SOME_FLAGS ,, MAYCHANGE [events]) s1 s1' /\
@@ -69,7 +69,7 @@ let LOOP_EQUIV = prove(
     `\(i:num) s1 s2.
         read X0 s1 = word i /\ read X0 s2 = word i /\
         read X1 s1 = word n /\ read X1 s2 = word n /\
-        (?k. read X2 s1 = k /\ read X2 s2 = k)`
+        (exists k. read X2 s1 = k /\ read X2 s2 = k)`
     `\(i:num) s. read ZF s <=> (word i:int64) = word n`
     `\(i:num) s. read ZF s <=> (word i:int64) = word n`
     `\(i:num). 3`
@@ -114,7 +114,7 @@ let LOOP_EQUIV = prove(
     (* backedge *)
     REPEAT STRIP_TAC THEN
     ENSURES2_INIT_TAC "s0" "s0'" THEN
-    UNDISCH_TAC `?k. read X2 s0 = k /\ read X2 s0' = k` THEN
+    UNDISCH_TAC `exists k. read X2 s0 = k /\ read X2 s0' = k` THEN
     STRIP_TAC THEN
     REWRITE_TAC[GSYM CONJ_ASSOC] THEN
 
@@ -123,7 +123,7 @@ let LOOP_EQUIV = prove(
     REPEAT_N 2 ENSURES_FINAL_STATE_TAC THEN
     ASM_REWRITE_TAC[WORD_ADD] THEN
 
-    SUBGOAL_THEN `(word i:int64 = word n) <=> F` SUBST_ALL_TAC THENL [
+    SUBGOAL_THEN `(word i:int64 = word n) <=> false` SUBST_ALL_TAC THENL [
       REWRITE_TAC[WORD_EQ;CONG;DIMINDEX_64] THEN
       IMP_REWRITE_TAC[MOD_LT] THEN ASM_ARITH_TAC;
 
