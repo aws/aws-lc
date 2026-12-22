@@ -25,6 +25,7 @@
 #include <openssl/span.h>
 
 #include "../../ec_extra/internal.h"
+#include "../../test/abi_test.h"
 #include "../../test/file_test.h"
 #include "../../test/test_util.h"
 #include "../bn/internal.h"
@@ -1737,6 +1738,149 @@ TEST_P(ECCurveTest, AddingEqualPoints) {
   EXPECT_EQ(0,
             EC_POINT_cmp(group(), double_p1.get(), p1_plus_p2.get(), ctx.get()))
       << "A+A != 2A";
+}
+
+#if defined(OPENSSL_AARCH64) && !defined(OPENSSL_NO_ASM) && \
+    defined(SUPPORTS_ABI_TEST)
+TEST(ECTest, P521ScalarMontgomeryABI) {
+  bssl::UniquePtr<EC_GROUP> group(EC_GROUP_new_by_curve_name(NID_secp521r1));
+  ASSERT_TRUE(group);
+  const BN_MONT_CTX *mont = &group->order;
+  const size_t num = mont->N.width;
+  ASSERT_EQ(9u, num);
+  bssl::UniquePtr<BIGNUM> bn(BN_dup(&mont->N));
+  ASSERT_TRUE(bn);
+  ASSERT_TRUE(BN_sub_word(bn.get(), 1));
+  BN_ULONG a[9] = {}, expected[9] = {}, guarded[11] = {};
+  ASSERT_TRUE(bn_copy_words(a, num, bn.get()));
+  bn_mod_mul_montgomery_small(expected, a, a, num, mont);
+  guarded[0] = 0x12345678;
+  guarded[num + 1] = 0x87654321;
+  CHECK_ABI(ec_mul_montgomery_n521, guarded + 1, a, a);
+  for (size_t i = 0; i < num; i++) {
+    EXPECT_EQ(expected[i], guarded[i + 1]);
+  }
+  EXPECT_EQ(0x12345678u, guarded[0]);
+  EXPECT_EQ(0x87654321u, guarded[num + 1]);
+}
+#endif
+
+// Checks the scalar Montgomery operations against BIGNUM on boundary values
+// and random inputs, including aliased outputs.
+TEST_P(ECCurveTest, ScalarMontgomeryReference) {
+  const BIGNUM *n = EC_GROUP_get0_order(group());
+  const size_t num = group()->order.N.width;
+  bssl::UniquePtr<BN_CTX> ctx(BN_CTX_new());
+  bssl::UniquePtr<BIGNUM> radix(BN_new()), rinv(BN_new()), x(BN_new()),
+      y(BN_new()), expected(BN_new()), actual(BN_new()), tmp(BN_new());
+  ASSERT_TRUE(ctx && radix && rinv && x && y && expected && actual && tmp);
+  ASSERT_TRUE(BN_set_bit(radix.get(), num * BN_BITS2));
+  ASSERT_TRUE(BN_mod_inverse(rinv.get(), radix.get(), n, ctx.get()));
+
+  std::vector<bssl::UniquePtr<BIGNUM>> values;
+  for (BN_ULONG small : {0, 1, 2}) {
+    values.emplace_back(BN_new());
+    ASSERT_TRUE(values.back());
+    ASSERT_TRUE(BN_set_word(values.back().get(), small));
+  }
+  for (unsigned bit : {32, 63, 64, 127, 128, 191, 192, 223, 255, 256, 447, 448,
+                       511, 512, 520}) {
+    ASSERT_TRUE(BN_one(tmp.get()));
+    ASSERT_TRUE(BN_lshift(tmp.get(), tmp.get(), bit));
+    for (int delta : {-1, 0, 1}) {
+      values.emplace_back(BN_dup(tmp.get()));
+      ASSERT_TRUE(values.back());
+      if (delta == -1) {
+        ASSERT_TRUE(BN_sub_word(values.back().get(), 1));
+      } else if (delta == 1) {
+        ASSERT_TRUE(BN_add_word(values.back().get(), 1));
+      }
+      ASSERT_TRUE(
+          BN_nnmod(values.back().get(), values.back().get(), n, ctx.get()));
+    }
+  }
+  for (BN_ULONG small : {1, 2}) {
+    values.emplace_back(BN_dup(n));
+    ASSERT_TRUE(values.back());
+    ASSERT_TRUE(BN_sub_word(values.back().get(), small));
+  }
+  // With a = n-1 and b = n-(R mod n), the Montgomery result is 1. For some
+  // orders the unreduced result is n+1, exercising the rare final subtraction
+  // case that uniform random inputs are unlikely to reach.
+  values.emplace_back(BN_new());
+  ASSERT_TRUE(values.back());
+  ASSERT_TRUE(BN_nnmod(tmp.get(), radix.get(), n, ctx.get()));
+  ASSERT_TRUE(BN_sub(values.back().get(), n, tmp.get()));
+
+  const size_t edges = values.size() * values.size();
+  for (size_t i = 0; i < edges + 256; i++) {
+    SCOPED_TRACE(i);
+    if (i < edges) {
+      ASSERT_TRUE(BN_copy(x.get(), values[i / values.size()].get()));
+      ASSERT_TRUE(BN_copy(y.get(), values[i % values.size()].get()));
+    } else {
+      ASSERT_TRUE(BN_rand_range(x.get(), n));
+      ASSERT_TRUE(BN_rand_range(y.get(), n));
+    }
+    EC_SCALAR a = {}, b = {}, out = {};
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &a, x.get()));
+    ASSERT_TRUE(ec_bignum_to_scalar(group(), &b, y.get()));
+    ASSERT_TRUE(BN_mod_mul(expected.get(), x.get(), y.get(), n, ctx.get()));
+    ASSERT_TRUE(
+        BN_mod_mul(expected.get(), expected.get(), rinv.get(), n, ctx.get()));
+    ec_scalar_mul_montgomery(group(), &out, &a, &b);
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+    out = a;
+    ec_scalar_mul_montgomery(group(), &out, &out, &b);
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+    out = b;
+    ec_scalar_mul_montgomery(group(), &out, &a, &out);
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+
+    ASSERT_TRUE(BN_mod_sqr(expected.get(), x.get(), n, ctx.get()));
+    ASSERT_TRUE(
+        BN_mod_mul(expected.get(), expected.get(), rinv.get(), n, ctx.get()));
+    out = a;
+    ec_scalar_mul_montgomery(group(), &out, &out, &out);
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+
+    ec_scalar_to_montgomery(group(), &out, &a);
+    ASSERT_TRUE(BN_mod_mul(expected.get(), x.get(), radix.get(), n, ctx.get()));
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+    ec_scalar_from_montgomery(group(), &out, &out);
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), x.get()));
+    out = a;
+    ec_scalar_to_montgomery(group(), &out, &out);
+    ec_scalar_from_montgomery(group(), &out, &out);
+    ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+    ASSERT_EQ(0, BN_cmp(actual.get(), x.get()));
+
+    // Check inversion on all boundary values and a subset of random inputs.
+    if ((i < edges && i % values.size() == 0) || (i >= edges && i % 16 == 0)) {
+      if (BN_is_zero(x.get())) {
+        BN_zero(expected.get());
+      } else {
+        ASSERT_TRUE(BN_mod_inverse(expected.get(), x.get(), n, ctx.get()));
+        ASSERT_TRUE(BN_mod_mul(expected.get(), expected.get(), radix.get(), n,
+                               ctx.get()));
+        ASSERT_TRUE(BN_mod_mul(expected.get(), expected.get(), radix.get(), n,
+                               ctx.get()));
+      }
+      ec_scalar_inv0_montgomery(group(), &out, &a);
+      ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+      ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+      out = a;
+      ec_scalar_inv0_montgomery(group(), &out, &out);
+      ASSERT_TRUE(bn_set_words(actual.get(), out.words, num));
+      ASSERT_EQ(0, BN_cmp(actual.get(), expected.get()));
+    }
+  }
 }
 
 TEST_P(ECCurveTest, MulZero) {
