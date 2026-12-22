@@ -708,7 +708,8 @@ TEST(AESTest, SEHHandlerRestoresCallerState) {
                       iv);
   }
 
-  for (size_t len : {16, 32, 128, 144}) {
+  // Cover whole blocks and partial final blocks.
+  for (size_t len : {16, 20, 32, 128, 133, 144}) {
     SCOPED_TRACE(len);
     CHECK_SEH_HANDLER(aes_hw_cbc_encrypt, buf, buf, len, &enc_key, iv,
                       AES_ENCRYPT);

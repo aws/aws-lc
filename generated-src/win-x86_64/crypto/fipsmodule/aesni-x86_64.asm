@@ -3545,7 +3545,7 @@ EXTERN	__imp_RtlVirtualUnwind
 
 
 ALIGN	16
-ecb_ccm64_se_handler:
+ecb_se_handler:
 	push	rsi
 	push	rdi
 	push	rbx
@@ -3758,7 +3758,7 @@ section	.xdata rdata align=4
 ALIGN	4
 $L$SEH_info_ecb:
 	DB	9,0,0,0
-	DD	ecb_ccm64_se_handler wrt ..imagebase
+	DD	ecb_se_handler wrt ..imagebase
 	DD	$L$ecb_enc_body wrt ..imagebase,$L$ecb_xmm_restored wrt ..imagebase,$L$ecb_enc_ret wrt ..imagebase
 ALIGN	4
 $L$SEH_info_ctr32:

@@ -3703,9 +3703,9 @@ $code.=<<___ if ($PREFIX eq "aes_hw");
 # ECB clears its save area after restoring the non-volatile XMMs. HandlerData
 # distinguishes that cleanup from the body, where all saves remain intact, and
 # from the final epilogue, where Rsp has already been restored.
-.type	ecb_ccm64_se_handler,\@abi-omnipotent
+.type	ecb_se_handler,\@abi-omnipotent
 .align	16
-ecb_ccm64_se_handler:
+ecb_se_handler:
 	push	%rsi
 	push	%rdi
 	push	%rbx
@@ -3749,7 +3749,7 @@ ecb_ccm64_se_handler:
 	lea	0x58(%rax),%rax		# adjust stack pointer
 
 	jmp	.Lcommon_seh_tail
-.size	${PREFIX}_ccm64_se_handler,.-${PREFIX}_ccm64_se_handler
+.size	ecb_se_handler,.-ecb_se_handler
 
 # CTR32 and XTS clear their save areas after restoring the non-volatile XMMs.
 # HandlerData distinguishes that cleanup from the body, where all saves remain
@@ -3987,7 +3987,7 @@ ___
 $code.=<<___ if ($PREFIX eq "aes_hw");
 .LSEH_info_ecb:
 	.byte	9,0,0,0
-	.rva	ecb_ccm64_se_handler
+	.rva	ecb_se_handler
 	.rva	.Lecb_enc_body,.Lecb_xmm_restored,.Lecb_enc_ret
 .align	4
 .LSEH_info_ctr32:
