@@ -112,12 +112,17 @@ OPENSSL_EXPORT int EVP_MD_CTX_reset(EVP_MD_CTX *ctx);
 // initialised, for a fresh hashing operation using |type|. It returns one on
 // success and zero on allocation failure.
 //
+// |type| may be NULL to start a fresh hashing operation with the digest |ctx|
+// was last configured with. This fails if |ctx| has not been configured with a
+// digest since it was initialised, reset, or finished with |EVP_DigestFinal| or
+// |EVP_DigestFinalXOF|, which clean up |ctx|.
+//
 // On failure, |ctx| must be released with |EVP_MD_CTX_[cleanup,free]|.
 OPENSSL_EXPORT int EVP_DigestInit_ex(EVP_MD_CTX *ctx, const EVP_MD *type,
                                      ENGINE *engine);
 
 // EVP_DigestInit acts like |EVP_DigestInit_ex| except that |ctx| is
-// initialised before use.
+// initialised before use. Consequently |type| may not be NULL.
 OPENSSL_EXPORT int EVP_DigestInit(EVP_MD_CTX *ctx, const EVP_MD *type);
 
 // EVP_DigestUpdate hashes |len| bytes from |data| into the hashing operation

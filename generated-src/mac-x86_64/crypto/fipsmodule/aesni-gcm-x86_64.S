@@ -5,6 +5,7 @@
 
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__APPLE__)
 .text	
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 
 .p2align	5
@@ -564,10 +565,6 @@ _aesni_gcm_encrypt:
 
 
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	movb	$1,_BORINGSSL_function_hit+2(%rip)
-#endif
 	xorq	%rax,%rax
 
 
@@ -865,4 +862,25 @@ L$one_lsb:
 .byte	65,69,83,45,78,73,32,71,67,77,32,109,111,100,117,108,101,32,102,111,114,32,120,56,54,95,54,52,44,32,67,82,89,80,84,79,71,65,77,83,32,98,121,32,60,97,112,112,114,111,64,111,112,101,110,115,115,108,46,111,114,103,62,0
 .p2align	6
 .text	
+#endif
+#ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+.globl	_aesni_gcm_encrypt
+.private_extern _aesni_gcm_encrypt
+
+_aesni_gcm_encrypt:
+_CET_ENDBR
+	xorl	%eax,%eax
+	.byte	0xf3,0xc3
+
+
+.globl	_aesni_gcm_decrypt
+.private_extern _aesni_gcm_decrypt
+
+_aesni_gcm_decrypt:
+_CET_ENDBR
+	xorl	%eax,%eax
+	.byte	0xf3,0xc3
+
+
+#endif
 #endif

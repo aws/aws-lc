@@ -3,7 +3,17 @@
 
 #include <gtest/gtest.h>
 
+#include <string>
 #include <tuple>
+
+#include <openssl/base.h>
+
+#if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#endif
 
 #include "../crypto/test/file_util.h"
 #include "../crypto/test/test_util.h"
@@ -485,8 +495,8 @@ class SSLUnexpectedEOFTest
     ASSERT_TRUE(ConnectClientAndServer(&client_, &server_, client_ctx.get(),
                                        server_ctx.get()));
 
-    // Like a socket BIO, this reports EOF through a zero read return, not
-    // BIO_eof. Retry flags allow the same BIO to model temporary failures.
+    // Like a socket BIO, this reports EOF after a zero read return without
+    // retry flags. Retry flags also let it model temporary failures.
     bio_method_.reset(BIO_meth_new(0, nullptr));
     ASSERT_TRUE(bio_method_);
     ASSERT_TRUE(BIO_meth_set_create(bio_method_.get(), [](BIO *bio) -> int {
@@ -496,11 +506,18 @@ class SSLUnexpectedEOFTest
     ASSERT_TRUE(
         BIO_meth_set_read(bio_method_.get(), [](BIO *bio, char *, int) -> int {
           BIO_clear_retry_flags(bio);
+          BIO_clear_flags(bio, BIO_FLAGS_IN_EOF);
           BIO_set_flags(bio, *static_cast<const int *>(BIO_get_data(bio)));
+          if (!BIO_should_retry(bio)) {
+            BIO_set_flags(bio, BIO_FLAGS_IN_EOF);
+          }
           return 0;
         }));
     ASSERT_TRUE(BIO_meth_set_ctrl(
-        bio_method_.get(), [](BIO *, int, long, void *) -> long { return 0; }));
+        bio_method_.get(), [](BIO *bio, int cmd, long, void *) -> long {
+          return cmd == BIO_CTRL_EOF &&
+                 BIO_test_flags(bio, BIO_FLAGS_IN_EOF) != 0;
+        }));
 
     for (SSL *ssl : {client_.get(), server_.get()}) {
       bssl::UniquePtr<BIO> bio(BIO_new(bio_method_.get()));
@@ -555,6 +572,7 @@ class SSLUnexpectedEOFTest
           int ret = Read(ssl);
           ASSERT_EQ(ret, 0);
           EXPECT_EQ(SSL_get_error(ssl, ret), expected_error);
+          EXPECT_EQ(BIO_eof(SSL_get_rbio(ssl)), 0);
           EXPECT_EQ(ERR_peek_error(), 0u);
           EXPECT_EQ(SSL_get_shutdown(ssl), 0);
           EXPECT_EQ(SSL_is_init_finished(ssl), 1);
@@ -596,12 +614,105 @@ TEST_P(SSLUnexpectedEOFTest, IgnoreUnexpectedEOF) {
 }
 
 TEST_P(SSLUnexpectedEOFTest, RetryReadIsNotEOF) {
-  CheckRetry(BIO_FLAGS_READ, SSL_ERROR_WANT_READ);
+  ASSERT_NO_FATAL_FAILURE(CheckRetry(BIO_FLAGS_READ, SSL_ERROR_WANT_READ));
+
+  ASSERT_TRUE(
+      BIO_meth_set_read(bio_method_.get(), [](BIO *bio, char *, int) -> int {
+        BIO_clear_retry_flags(bio);
+        return -1;
+      }));
+  for (SSL *ssl : {client_.get(), server_.get()}) {
+    // Even a BIO with a latched EOF flag must not turn a negative return into
+    // an unexpected-EOF error.
+    BIO_set_flags(SSL_get_rbio(ssl), BIO_FLAGS_IN_EOF);
+    for (bool ignore_eof : {false, true}) {
+      SCOPED_TRACE(ignore_eof);
+      if (ignore_eof) {
+        SSL_set_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+      } else {
+        SSL_clear_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+      }
+      ERR_clear_error();
+      int ret = Read(ssl);
+      ASSERT_EQ(ret, -1);
+      EXPECT_EQ(SSL_get_error(ssl, ret), SSL_ERROR_SYSCALL);
+      EXPECT_EQ(ERR_peek_error(), 0u);
+      EXPECT_EQ(SSL_get_shutdown(ssl), 0);
+      EXPECT_EQ(SSL_is_init_finished(ssl), 1);
+    }
+  }
 }
 
 TEST_P(SSLUnexpectedEOFTest, RetryWriteIsNotEOF) {
   CheckRetry(BIO_FLAGS_WRITE, SSL_ERROR_WANT_WRITE);
 }
+
+TEST_P(SSLUnexpectedEOFTest, FailedEOFQueryIsNotEOF) {
+  // A BIO which cannot answer |BIO_CTRL_EOF| does not report EOF. |BIO_eof|
+  // fails and queues an error on a BIO with no ctrl hook, and likewise on a
+  // filter which forwards |BIO_CTRL_EOF| to one. That error must not leak into
+  // the result of a read.
+  static long (*const kCtrls[])(BIO *, int, long, void *) = {
+      nullptr,
+      [](BIO *, int, long, void *) -> long {
+        OPENSSL_PUT_ERROR(BIO, BIO_R_UNSUPPORTED_METHOD);
+        return -2;
+      },
+  };
+  for (auto ctrl : kCtrls) {
+    SCOPED_TRACE(ctrl == nullptr ? "no ctrl" : "failing ctrl");
+    ASSERT_TRUE(BIO_meth_set_ctrl(bio_method_.get(), ctrl));
+    for (SSL *ssl : {client_.get(), server_.get()}) {
+      SCOPED_TRACE(SSL_is_server(ssl) ? "server" : "client");
+      EXPECT_LT(BIO_eof(SSL_get_rbio(ssl)), 0);
+      for (bool ignore_eof : {false, true}) {
+        SCOPED_TRACE(ignore_eof);
+        if (ignore_eof) {
+          SSL_set_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+        } else {
+          SSL_clear_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+          SCOPED_TRACE(attempt);
+          ERR_clear_error();
+          int ret = Read(ssl);
+          ASSERT_EQ(ret, 0);
+          EXPECT_EQ(SSL_get_error(ssl, ret), SSL_ERROR_SYSCALL);
+          EXPECT_EQ(ERR_peek_error(), 0u);
+          EXPECT_EQ(SSL_get_shutdown(ssl), 0);
+          EXPECT_EQ(SSL_is_init_finished(ssl), 1);
+          EXPECT_EQ(SSL_in_init(ssl), 0);
+        }
+      }
+    }
+  }
+}
+
+#if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS) && defined(AF_UNIX)
+// The BIO tests cover how each socket-based BIO tracks EOF. This checks that
+// libssl consults that state on a real transport.
+TEST_P(SSLUnexpectedEOFTest, SocketEOF) {
+  for (bool ignore_eof : {false, true}) {
+    SCOPED_TRACE(ignore_eof);
+    SSL *ssl = ignore_eof ? server_.get() : client_.get();
+    int fds[2];
+    ASSERT_EQ(socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    ScopedFD reader(fds[0]), peer(fds[1]);
+    bssl::UniquePtr<BIO> bio(BIO_new_socket(reader.get(), BIO_CLOSE));
+    ASSERT_TRUE(bio);
+    reader.release();  // Ownership transferred to |bio|.
+    if (ignore_eof) {
+      SSL_set_options(ssl, SSL_OP_IGNORE_UNEXPECTED_EOF);
+    }
+    SSL_set0_rbio(ssl, bio.release());
+    EXPECT_EQ(BIO_eof(SSL_get_rbio(ssl)), 0);
+
+    peer.reset();
+    ASSERT_NO_FATAL_FAILURE(CheckEOF(ssl, ignore_eof));
+    EXPECT_EQ(BIO_eof(SSL_get_rbio(ssl)), 1);
+  }
+}
+#endif
 
 TEST_P(SSLUnexpectedEOFTest, QuietShutdownAfterUnexpectedEOF) {
   for (SSL *ssl : {client_.get(), server_.get()}) {
@@ -623,6 +734,263 @@ TEST_P(SSLUnexpectedEOFTest, QuietShutdownAfterUnexpectedEOF) {
   }
 }
 
+
+TEST(SSLTest, ZeroReturnShimReadIsNotEOF) {
+  for (uint16_t version : {TLS1_2_VERSION, TLS1_3_VERSION}) {
+    SCOPED_TRACE(GetVersionName(version));
+    for (bool ignore_eof : {false, true}) {
+      SCOPED_TRACE(ignore_eof);
+      struct ShimData {
+        BIO *ssl_bio = nullptr;
+        bssl::UniquePtr<BIO> transport;
+      } data;
+      // The method and callback data must outlive the SSL using the shim.
+      bssl::UniquePtr<BIO_METHOD> method(BIO_meth_new(0, nullptr));
+      ASSERT_TRUE(method);
+      ASSERT_TRUE(BIO_meth_set_create(method.get(), [](BIO *bio) -> int {
+        BIO_set_init(bio, 1);
+        return 1;
+      }));
+      ASSERT_TRUE(BIO_meth_set_read(
+          method.get(), [](BIO *bio, char *out, int len) -> int {
+            auto *data = static_cast<ShimData *>(BIO_get_data(bio));
+            BIO_clear_retry_flags(bio);
+            int ret = BIO_read(data->transport.get(), out, len);
+            if (ret < 0 && BIO_should_read(data->transport.get())) {
+              // mongo-c-driver marks the SSL BIO above it as retryable, not
+              // the transport that libssl reads, and returns zero.
+              BIO_set_retry_read(data->ssl_bio);
+              return 0;
+            }
+            return ret;
+          }));
+      ASSERT_TRUE(BIO_meth_set_write(
+          method.get(), [](BIO *bio, const char *in, int len) -> int {
+            auto *data = static_cast<ShimData *>(BIO_get_data(bio));
+            return BIO_write(data->transport.get(), in, len);
+          }));
+      ASSERT_TRUE(BIO_meth_set_ctrl(
+          method.get(), [](BIO *bio, int cmd, long num, void *ptr) -> long {
+            if (cmd == BIO_CTRL_EOF) {
+              return 0;
+            }
+            auto *data = static_cast<ShimData *>(BIO_get_data(bio));
+            return BIO_ctrl(data->transport.get(), cmd, num, ptr);
+          }));
+
+      bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
+      bssl::UniquePtr<SSL_CTX> server_ctx =
+          CreateContextWithTestCertificate(TLS_method());
+      ASSERT_TRUE(client_ctx);
+      ASSERT_TRUE(server_ctx);
+      for (SSL_CTX *ctx : {client_ctx.get(), server_ctx.get()}) {
+        ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx, version));
+        ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx, version));
+      }
+      bssl::UniquePtr<SSL> client, server;
+      ASSERT_TRUE(ConnectClientAndServer(&client, &server, client_ctx.get(),
+                                         server_ctx.get()));
+      ASSERT_TRUE(FlushNewSessionTickets(client.get(), server.get()));
+      if (ignore_eof) {
+        SSL_set_options(client.get(), SSL_OP_IGNORE_UNEXPECTED_EOF);
+      }
+      bssl::UniquePtr<BIO> ssl_bio(BIO_new(BIO_f_ssl()));
+      ASSERT_TRUE(ssl_bio);
+      ASSERT_EQ(BIO_set_ssl(ssl_bio.get(), client.get(), BIO_NOCLOSE), 1);
+      data.ssl_bio = ssl_bio.get();
+      ASSERT_TRUE(BIO_up_ref(SSL_get_rbio(client.get())));
+      data.transport.reset(SSL_get_rbio(client.get()));
+      bssl::UniquePtr<BIO> shim(BIO_new(method.get()));
+      ASSERT_TRUE(shim);
+      BIO_set_data(shim.get(), &data);
+      // Attach explicitly so this regression does not depend on BIO_push.
+      BIO *transport = shim.release();
+      SSL_set_bio(client.get(), transport, transport);
+
+      char buf[5];
+      for (int attempt = 0; attempt < 2; attempt++) {
+        SCOPED_TRACE(attempt);
+        ERR_clear_error();
+        ASSERT_EQ(BIO_read(ssl_bio.get(), buf, sizeof(buf)), 0);
+        EXPECT_TRUE(BIO_should_read(ssl_bio.get()));
+        EXPECT_TRUE(BIO_should_retry(ssl_bio.get()));
+        EXPECT_FALSE(BIO_should_retry(transport));
+        EXPECT_EQ(BIO_eof(transport), 0);
+        EXPECT_EQ(ERR_peek_error(), 0u);
+        EXPECT_EQ(SSL_get_shutdown(client.get()), 0);
+        EXPECT_EQ(SSL_is_init_finished(client.get()), 1);
+      }
+
+      ASSERT_EQ(SSL_write(server.get(), "hello", 5), 5);
+      ASSERT_EQ(BIO_read(ssl_bio.get(), buf, sizeof(buf)), 5);
+      EXPECT_EQ(Bytes(buf, sizeof(buf)), Bytes("hello"));
+      EXPECT_FALSE(BIO_should_retry(ssl_bio.get()));
+      EXPECT_EQ(ERR_peek_error(), 0u);
+      EXPECT_EQ(SSL_get_shutdown(client.get()), 0);
+      EXPECT_EQ(SSL_is_init_finished(client.get()), 1);
+    }
+  }
+}
+
+#if !defined(OPENSSL_NO_SOCK) && !defined(OPENSSL_WINDOWS)
+// ListenOnLoopback sets |*out_listener| to a listening TCP socket and
+// |*out_hostname| to its address, in the form used by connect BIOs.
+static void ListenOnLoopback(ScopedFD *out_listener,
+                             std::string *out_hostname) {
+  ScopedFD listener(socket(AF_INET, SOCK_STREAM, 0));
+  ASSERT_TRUE(listener.is_valid());
+  sockaddr_in addr;
+  OPENSSL_memset(&addr, 0, sizeof(addr));
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  ASSERT_EQ(
+      bind(listener.get(), reinterpret_cast<sockaddr *>(&addr), sizeof(addr)),
+      0);
+  ASSERT_EQ(listen(listener.get(), 1), 0);
+  socklen_t addr_len = sizeof(addr);
+  ASSERT_EQ(getsockname(listener.get(), reinterpret_cast<sockaddr *>(&addr),
+                        &addr_len),
+            0);
+  *out_hostname = "127.0.0.1:" + std::to_string(ntohs(addr.sin_port));
+  *out_listener = std::move(listener);
+}
+
+// WaitForSocket waits, with a timeout, until the socket of |bio| is ready for
+// |events|.
+static bool WaitForSocket(BIO *bio, short events) {
+  pollfd pfd = {BIO_get_fd(bio, nullptr), events, 0};
+  return poll(&pfd, 1, 5000) == 1;
+}
+
+// As in OpenSSL, |BIO_new_ssl_connect| returns an SSL BIO whose transport is
+// the connect BIO chained after it, so |BIO_do_connect| establishes the
+// connection and then completes the TLS handshake.
+//
+// The test name contains "Socket" so that the emscripten test filter skips
+// it; that environment has no socket support.
+TEST(SSLTest, BIOSocketConnectHandshake) {
+  for (uint16_t version : {TLS1_2_VERSION, TLS1_3_VERSION}) {
+    SCOPED_TRACE(GetVersionName(version));
+    bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
+    bssl::UniquePtr<SSL_CTX> server_ctx =
+        CreateContextWithTestCertificate(TLS_method());
+    ASSERT_TRUE(client_ctx);
+    ASSERT_TRUE(server_ctx);
+    for (SSL_CTX *ctx : {client_ctx.get(), server_ctx.get()}) {
+      ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx, version));
+      ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx, version));
+    }
+
+    ScopedFD listener;
+    std::string hostname;
+    ASSERT_NO_FATAL_FAILURE(ListenOnLoopback(&listener, &hostname));
+
+    bssl::UniquePtr<BIO> client(BIO_new_ssl_connect(client_ctx.get()));
+    ASSERT_TRUE(client);
+    SSL *client_ssl = nullptr;
+    ASSERT_EQ(BIO_get_ssl(client.get(), &client_ssl), 1);
+    ASSERT_TRUE(BIO_next(client.get()));
+    EXPECT_EQ(SSL_get_rbio(client_ssl), BIO_next(client.get()));
+    EXPECT_EQ(SSL_get_wbio(client_ssl), BIO_next(client.get()));
+    // Controls on the SSL BIO reach the connect BIO.
+    ASSERT_EQ(BIO_set_conn_hostname(client.get(), hostname.c_str()), 1);
+    ASSERT_EQ(BIO_set_nbio(client.get(), 1), 1);
+
+    // Run one handshake attempt. Unless it completes, |bio| must be waiting
+    // for its peer. A connection still in progress is retried first.
+    auto handshake = [&](BIO *bio, bool *out_done) {
+      for (int attempt = 0; attempt < 10; attempt++) {
+        long ret =
+            bio == client.get() ? BIO_do_connect(bio) : BIO_do_handshake(bio);
+        if (ret == 1) {
+          *out_done = true;
+          return;
+        }
+        ASSERT_EQ(ret, -1);
+        ASSERT_TRUE(BIO_should_retry(bio));
+        if (!BIO_should_io_special(bio)) {
+          ASSERT_TRUE(BIO_should_read(bio));
+          return;
+        }
+        ASSERT_EQ(BIO_get_retry_reason(bio), BIO_RR_CONNECT);
+        ASSERT_TRUE(WaitForSocket(bio, POLLOUT));
+      }
+      FAIL() << "Connection did not complete";
+    };
+
+    // The server has not accepted the connection, so the client cannot finish.
+    bool client_done = false, server_done = false;
+    ASSERT_NO_FATAL_FAILURE(handshake(client.get(), &client_done));
+    ASSERT_FALSE(client_done);
+
+    pollfd accept_pfd = {listener.get(), POLLIN, 0};
+    ASSERT_EQ(poll(&accept_pfd, 1, 5000), 1);
+    ScopedFD server_fd(accept(listener.get(), nullptr, nullptr));
+    ASSERT_TRUE(server_fd.is_valid());
+    int flags = fcntl(server_fd.get(), F_GETFL, 0);
+    ASSERT_GE(flags, 0);
+    ASSERT_EQ(fcntl(server_fd.get(), F_SETFL, flags | O_NONBLOCK), 0);
+    bssl::UniquePtr<BIO> server(BIO_new_ssl(server_ctx.get(), 0));
+    ASSERT_TRUE(server);
+    SSL *server_ssl = nullptr;
+    ASSERT_EQ(BIO_get_ssl(server.get(), &server_ssl), 1);
+    BIO *server_socket = BIO_new_socket(server_fd.get(), BIO_NOCLOSE);
+    ASSERT_TRUE(server_socket);
+    ASSERT_EQ(BIO_push(server.get(), server_socket), server.get());
+
+    for (int round = 0; round < 20 && !(client_done && server_done); round++) {
+      for (BIO *bio : {client.get(), server.get()}) {
+        bool &done = bio == client.get() ? client_done : server_done;
+        if (!done) {
+          ASSERT_NO_FATAL_FAILURE(handshake(bio, &done));
+        }
+      }
+      if (!(client_done && server_done)) {
+        // Wait for the next flight to reach a side which still expects one.
+        // |poll| ignores negative descriptors.
+        pollfd pfds[] = {
+            {client_done ? -1 : BIO_get_fd(client.get(), nullptr), POLLIN, 0},
+            {server_done ? -1 : BIO_get_fd(server.get(), nullptr), POLLIN, 0}};
+        ASSERT_GT(poll(pfds, 2, 5000), 0);
+      }
+    }
+    ASSERT_TRUE(client_done);
+    ASSERT_TRUE(server_done);
+    EXPECT_TRUE(SSL_is_init_finished(client_ssl));
+    EXPECT_TRUE(SSL_is_init_finished(server_ssl));
+    EXPECT_EQ(BIO_do_handshake(client.get()), 1);
+
+    // Retry |BIO_read| while |bio| waits for data from its peer.
+    auto read_bio = [](BIO *bio, char *out, int len) -> int {
+      for (int attempt = 0; attempt < 10; attempt++) {
+        int ret = BIO_read(bio, out, len);
+        if (ret >= 0 || !BIO_should_read(bio) || !WaitForSocket(bio, POLLIN)) {
+          return ret;
+        }
+      }
+      return -1;
+    };
+
+    char buf[5];
+    ASSERT_EQ(BIO_write(client.get(), "hello", 5), 5);
+    ASSERT_EQ(read_bio(server.get(), buf, sizeof(buf)), 5);
+    EXPECT_EQ(Bytes(buf, sizeof(buf)), Bytes("hello"));
+    ASSERT_EQ(BIO_write(server.get(), "world", 5), 5);
+    ASSERT_EQ(read_bio(client.get(), buf, sizeof(buf)), 5);
+    EXPECT_EQ(Bytes(buf, sizeof(buf)), Bytes("world"));
+
+    // Freeing the chain sends close_notify through the connect BIO before the
+    // socket is closed.
+    client.reset();
+    ERR_clear_error();
+    EXPECT_EQ(read_bio(server.get(), buf, sizeof(buf)), 0);
+    EXPECT_EQ(SSL_get_error(server_ssl, 0), SSL_ERROR_ZERO_RETURN);
+    EXPECT_EQ(ERR_peek_error(), 0u);
+    // The peer is gone, so do not write a close_notify back to it.
+    SSL_set_quiet_shutdown(server_ssl, 1);
+  }
+}
+#endif
 
 TEST(SSLTest, InvalidSignatureAlgorithm) {
   bssl::UniquePtr<SSL_CTX> ctx(SSL_CTX_new(TLS_method()));

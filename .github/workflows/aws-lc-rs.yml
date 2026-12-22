@@ -301,6 +301,10 @@ jobs:
           sudo ln -sf /usr/bin/clang-19 /usr/local/bin/clang-cl
           sudo ln -sf /usr/bin/lld-19 /usr/local/bin/lld-link
           sudo ln -sf /usr/bin/llvm-ar-19 /usr/local/bin/llvm-lib
+          # cc-rs defaults the archiver to "llvm-ar" when building for a
+          # windows-msvc target with clang; provide an unversioned symlink
+          # since the runner image no longer ships one on PATH.
+          sudo ln -sf /usr/bin/llvm-ar-19 /usr/local/bin/llvm-ar
           cargo install cargo-xwin --locked
       - name: Setup Wine binfmt
         if: matrix.fips

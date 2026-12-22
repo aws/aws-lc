@@ -181,20 +181,58 @@ OPENSSL_INLINE void bn_declassify(BIGNUM *bn) {
 // the result in |rp|. |ap| and |rp| must both be |num| words long. It returns
 // the carry word of the operation. |ap| and |rp| may be equal but otherwise may
 // not alias.
-BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
-                          BN_ULONG w);
-
+//
 // bn_mul_words multiples |ap| by |w| and places the result in |rp|. |ap| and
 // |rp| must both be |num| words long. It returns the carry word of the
 // operation. |ap| and |rp| may be equal but otherwise may not alias.
-BN_ULONG bn_mul_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num, BN_ULONG w);
-
+//
 // bn_sqr_words sets |rp[2*i]| and |rp[2*i+1]| to |ap[i]|'s square, for all |i|
 // up to |num|. |ap| is an array of |num| words and |rp| an array of |2*num|
-// words. |ap| and |rp| may not alias.
-//
-// This gives the contribution of the |ap[i]*ap[i]| terms when squaring |ap|.
+// words. |ap| and |rp| may not alias. This gives the contribution of the
+// |ap[i]*ap[i]| terms when squaring |ap|.
+#if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86)
+// On 32-bit x86 each of the three has an SSE2 and a non-SSE2 implementation in
+// bn/asm/bn-586.pl, dispatched here.
+BN_ULONG bn_mul_add_words_nohw(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                               BN_ULONG w);
+BN_ULONG bn_mul_add_words_sse2(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                               BN_ULONG w);
+BN_ULONG bn_mul_words_nohw(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                           BN_ULONG w);
+BN_ULONG bn_mul_words_sse2(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                           BN_ULONG w);
+void bn_sqr_words_nohw(BN_ULONG *rp, const BN_ULONG *ap, size_t num);
+void bn_sqr_words_sse2(BN_ULONG *rp, const BN_ULONG *ap, size_t num);
+
+OPENSSL_INLINE BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap,
+                                         size_t num, BN_ULONG w) {
+  if (CRYPTO_is_SSE2_capable()) {
+    return bn_mul_add_words_sse2(rp, ap, num, w);
+  }
+  return bn_mul_add_words_nohw(rp, ap, num, w);
+}
+
+OPENSSL_INLINE BN_ULONG bn_mul_words(BN_ULONG *rp, const BN_ULONG *ap,
+                                     size_t num, BN_ULONG w) {
+  if (CRYPTO_is_SSE2_capable()) {
+    return bn_mul_words_sse2(rp, ap, num, w);
+  }
+  return bn_mul_words_nohw(rp, ap, num, w);
+}
+
+OPENSSL_INLINE void bn_sqr_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num) {
+  if (CRYPTO_is_SSE2_capable()) {
+    bn_sqr_words_sse2(rp, ap, num);
+    return;
+  }
+  bn_sqr_words_nohw(rp, ap, num);
+}
+#else
+BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                          BN_ULONG w);
+BN_ULONG bn_mul_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num, BN_ULONG w);
 void bn_sqr_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num);
+#endif
 
 // bn_add_words adds |ap| to |bp| and places the result in |rp|, each of which
 // are |num| words long. It returns the carry bit, which is one if the operation
@@ -319,6 +357,12 @@ OPENSSL_INLINE int bn_sqr8x_mont_capable(size_t num) {
 int bn_sqr8x_mont(BN_ULONG *rp, const BN_ULONG *ap, BN_ULONG mulx_adx_capable,
                   const BN_ULONG *np, const BN_ULONG *n0, size_t num);
 #endif // !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+#elif defined(OPENSSL_X86)
+// See bn/asm/x86-mont.pl.
+int bn_mul_mont_nohw(BN_ULONG *rp, const BN_ULONG *ap, const BN_ULONG *bp,
+                     const BN_ULONG *np, const BN_ULONG *n0, size_t num);
+int bn_mul_mont_sse2(BN_ULONG *rp, const BN_ULONG *ap, const BN_ULONG *bp,
+                     const BN_ULONG *np, const BN_ULONG *n0, size_t num);
 #elif defined(OPENSSL_ARM)
   OPENSSL_INLINE int bn_mul8x_mont_neon_capable(size_t num) {
     return (num & 7) == 0 && CRYPTO_is_NEON_capable();
@@ -334,18 +378,33 @@ int bn_sqr8x_mont(BN_ULONG *rp, const BN_ULONG *ap, BN_ULONG mulx_adx_capable,
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64)
 #define OPENSSL_BN_ASM_MONT5
 
-// bn_mul_mont_gather5 multiples loads index |power| of |table|, multiplies it
-// by |ap| modulo |np|, and stores the result in |rp|. The values are |num|
-// words long and represented in Montgomery form. |n0| is a pointer to the
-// corresponding field in |BN_MONT_CTX|. |table| must be aligned to at least
-// 16 bytes. |power| must be less than 32 and is treated as secret.
-//
-// WARNING: This function implements Almost Montgomery Multiplication from
-// https://eprint.iacr.org/2011/239. The inputs do not need to be fully reduced.
-// However, even if they are fully reduced, the output may not be.
-void bn_mul_mont_gather5(BN_ULONG *rp, const BN_ULONG *ap,
-                         const BN_ULONG *table, const BN_ULONG *np,
-                         const BN_ULONG *n0, int num, int power);
+// The following functions implement |bn_mul_mont_gather5| in
+// bn/exponentiation.c. See that function for details.
+void bn_mul_mont_gather5_nohw(BN_ULONG *rp, const BN_ULONG *ap,
+                              const BN_ULONG *table, const BN_ULONG *np,
+                              const BN_ULONG *n0, int num, int power);
+
+OPENSSL_INLINE int bn_mul4x_mont_gather5_capable(int num) {
+  return (num & 7) == 0;
+}
+void bn_mul4x_mont_gather5(BN_ULONG *rp, const BN_ULONG *ap,
+                           const BN_ULONG *table, const BN_ULONG *np,
+                           const BN_ULONG *n0, int num, int power);
+
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+OPENSSL_INLINE int bn_mulx4x_mont_gather5_capable(int num) {
+  // The assembly only needs MULX (BMI2) and ADCX/ADOX (ADX), but it tested
+  // BMI1 as well, so keep that term to match the condition it replaces.
+  //
+  // TODO(P586424357): drop the dead BMI1 term and reuse
+  // |bn_mulx_adx_capable|, which already tests BMI2 and ADX.
+  return bn_mul4x_mont_gather5_capable(num) && CRYPTO_is_BMI1_capable() &&
+         CRYPTO_is_BMI2_capable() && CRYPTO_is_ADX_capable();
+}
+void bn_mulx4x_mont_gather5(BN_ULONG *rp, const BN_ULONG *ap,
+                            const BN_ULONG *table, const BN_ULONG *np,
+                            const BN_ULONG *n0, int num, int power);
+#endif  // !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
 
 // bn_scatter5 stores |inp| to index |power| of |table|. |inp| and each entry of
 // |table| are |num| words long. |power| must be less than 32 and is treated as
@@ -359,17 +418,23 @@ void bn_scatter5(const BN_ULONG *inp, size_t num, BN_ULONG *table,
 // is treated as secret. |table| must be aligned to at least 16 bytes.
 void bn_gather5(BN_ULONG *out, size_t num, const BN_ULONG *table, size_t power);
 
-// bn_power5 squares |ap| five times and multiplies it by the value stored at
-// index |power| of |table|, modulo |np|. It stores the result in |rp|. The
-// values are |num| words long and represented in Montgomery form. |n0| is a
-// pointer to the corresponding field in |BN_MONT_CTX|. |num| must be divisible
-// by 8. |power| must be less than 32 and is treated as secret.
-//
-// WARNING: This function implements Almost Montgomery Multiplication from
-// https://eprint.iacr.org/2011/239. The inputs do not need to be fully reduced.
-// However, even if they are fully reduced, the output may not be.
-void bn_power5(BN_ULONG *rp, const BN_ULONG *ap, const BN_ULONG *table,
-               const BN_ULONG *np, const BN_ULONG *n0, int num, int power);
+// The following functions implement |bn_power5| in bn/exponentiation.c. See
+// that function for details.
+OPENSSL_INLINE int bn_power5_capable(int num) { return (num & 7) == 0; }
+
+void bn_power5_nohw(BN_ULONG *rp, const BN_ULONG *ap, const BN_ULONG *table,
+                    const BN_ULONG *np, const BN_ULONG *n0, int num, int power);
+
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+OPENSSL_INLINE int bn_powerx5_capable(int num) {
+  // See |bn_mulx4x_mont_gather5_capable| for why BMI1 is tested and for
+  // TODO(P586424357).
+  return bn_power5_capable(num) && CRYPTO_is_BMI1_capable() &&
+         CRYPTO_is_BMI2_capable() && CRYPTO_is_ADX_capable();
+}
+void bn_powerx5(BN_ULONG *rp, const BN_ULONG *ap, const BN_ULONG *table,
+                const BN_ULONG *np, const BN_ULONG *n0, int num, int power);
+#endif  // !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
 #endif  // !OPENSSL_NO_ASM && OPENSSL_X86_64
 
 uint64_t bn_mont_n0(const BIGNUM *n);

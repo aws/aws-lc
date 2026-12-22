@@ -9,6 +9,7 @@ default	rel
 %define _CET_ENDBR
 
 %include "openssl/boringssl_prefix_symbols_nasm.inc"
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 section	.rdata rdata align=8
 
 ALIGN	16
@@ -43,8 +44,10 @@ con3:
 	DB	-1,-1,-1,-1,-1,-1,-1,-1,4,5,6,7,4,5,6,7
 and_mask:
 	DD	0,0xffffffff,0xffffffff,0xffffffff
+%endif
 section	.text code align=64
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 ALIGN	16
 GFMUL:
@@ -3294,6 +3297,7 @@ _CET_ENDBR
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aes256gcmsiv_kdf:
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

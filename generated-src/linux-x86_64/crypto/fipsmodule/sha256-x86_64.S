@@ -1770,11 +1770,6 @@ K256:
 .align	64
 sha256_block_data_order_hw:
 .cfi_startproc	
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern	BORINGSSL_function_hit
-.hidden BORINGSSL_function_hit
-	movb	$1,BORINGSSL_function_hit+6(%rip)
-#endif
 _CET_ENDBR
 	leaq	K256+128(%rip),%rcx
 	movdqu	(%rdi),%xmm1
@@ -3095,6 +3090,7 @@ _CET_ENDBR
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	sha256_block_data_order_ssse3,.-sha256_block_data_order_ssse3
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	sha256_block_data_order_avx
 .hidden sha256_block_data_order_avx
 .type	sha256_block_data_order_avx,@function
@@ -4172,4 +4168,5 @@ _CET_ENDBR
 	.byte	0xf3,0xc3
 .cfi_endproc	
 .size	sha256_block_data_order_avx,.-sha256_block_data_order_avx
+#endif
 #endif

@@ -65,6 +65,24 @@ for (@ARGV) { $avx = 0 if (/-DMY_ASSEMBLER_IS_TOO_OLD_FOR_AVX/); }
 open OUT,"| \"$^X\" \"$xlate\" $flavour \"$output\"";
 *STDOUT=*OUT;
 
+my $stub=<<___;	# assembler is too old
+.globl	aesni_gcm_encrypt
+.type	aesni_gcm_encrypt,\@abi-omnipotent
+aesni_gcm_encrypt:
+	_CET_ENDBR
+	xor	%eax,%eax
+	ret
+.size	aesni_gcm_encrypt,.-aesni_gcm_encrypt
+
+.globl	aesni_gcm_decrypt
+.type	aesni_gcm_decrypt,\@abi-omnipotent
+aesni_gcm_decrypt:
+	_CET_ENDBR
+	xor	%eax,%eax
+	ret
+.size	aesni_gcm_decrypt,.-aesni_gcm_decrypt
+___
+
 # See the comment above regarding why the condition is ($avx>1) when there are
 # no AVX2 instructions being used.
 if ($avx>1) {{{
@@ -93,6 +111,7 @@ my $Xip_offset = $win64 ? 0x40 : 0x10;
 
 $code=<<___;
 .text
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 .type	_aesni_ctr32_ghash_6x,\@abi-omnipotent
 .align	32
@@ -715,10 +734,6 @@ aesni_gcm_encrypt:
 .cfi_startproc
 .seh_startproc
 	_CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern	BORINGSSL_function_hit
-	movb \$1,BORINGSSL_function_hit+2(%rip)
-#endif
 	xor	%rax,%rax
 
 	# We call |_aesni_ctr32_6x| twice, each call consuming 96 bytes of
@@ -1081,27 +1096,13 @@ $code.=<<___;
 .asciz	"AES-NI GCM module for x86_64, CRYPTOGAMS by <appro\@openssl.org>"
 .align	64
 .text
+#endif
+#ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+$stub
+#endif
 ___
 }}} else {{{
-$code=<<___;	# assembler is too old
-.text
-
-.globl	aesni_gcm_encrypt
-.type	aesni_gcm_encrypt,\@abi-omnipotent
-aesni_gcm_encrypt:
-	_CET_ENDBR
-	xor	%eax,%eax
-	ret
-.size	aesni_gcm_encrypt,.-aesni_gcm_encrypt
-
-.globl	aesni_gcm_decrypt
-.type	aesni_gcm_decrypt,\@abi-omnipotent
-aesni_gcm_decrypt:
-	_CET_ENDBR
-	xor	%eax,%eax
-	ret
-.size	aesni_gcm_decrypt,.-aesni_gcm_decrypt
-___
+$code=".text\n\n$stub";
 }}}
 
 $code =~ s/\`([^\`]*)\`/eval($1)/gem;

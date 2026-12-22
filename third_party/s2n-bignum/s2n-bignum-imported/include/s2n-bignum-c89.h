@@ -18,7 +18,8 @@
  * non-"alt" versions, but can be better suited to some microarchitectures:
  *
  *      - On x86, the "_alt" forms avoid BMI and ADX instruction set
- *        extensions, so will run on any x86_64 machine, even older ones
+ *        extensions, so will run on any x86_64 machine, even older ones.
+ *        Where a non-"alt" form also needs AVX2, its comment says so.
  *
  *      - On ARM, the "_alt" forms target machines with higher multiplier
  *        throughput, generally offering higher performance there.
@@ -40,6 +41,82 @@ extern void aes_xts_decrypt(const uint8_t *in, uint8_t *out, size_t length,
 /* Inputs in[length], length, key1[244], key2[244], iv[16]; output out[length] */
 extern void aes_xts_encrypt(const uint8_t *in, uint8_t *out, size_t length,
         const s2n_bignum_AES_KEY *key1, const s2n_bignum_AES_KEY *key2, const uint8_t iv[16]);
+
+/* AES128_GCM_DEC (AES-128-GCM bulk decryption of whole blocks with GHASH tag update) */
+/* It processes floor(len_bits/128) blocks, reading the first 96 bytes of the H table produced by AWS-LC's gcm_init_v8, and returns len_bits/8. */
+/* The buffers out, tag and ivec must not overlap each other, key or htable, and tag and ivec must not overlap in; out must either be in (in-place operation) or not overlap it. */
+/* This routine does not enforce the NIST GCM message limit. */
+/* Callers must ensure the cumulative message length does not exceed 2^36 - 32 bytes (2^39 - 256 bits). */
+/* Inputs in[len_bits/8], len_bits, tag[2], ivec[16], key[176], htable[12]; outputs out[len_bits/8], tag[2], ivec[16], returns len_bits/8 */
+extern uint64_t aes128_gcm_dec(const uint8_t *in, uint64_t len_bits, uint8_t *out,
+        uint64_t *tag, uint8_t *ivec, const s2n_bignum_AES_KEY *key, const uint64_t *htable);
+
+/* AES128_GCM_DEC_ALT (AES-128-GCM bulk decryption of whole blocks with GHASH tag update, 8 blocks at a time) */
+/* Alternative to aes128_gcm_dec for processors with FEAT_SHA3: it reads the complete 192-byte H table produced by AWS-LC's gcm_init_v8, */
+/* returns 0 without touching memory unless len_bits is a nonzero multiple of 128, and otherwise requires in + len_bits/8 < 2^63. */
+/* The buffers out, tag and ivec must not overlap each other, key or htable, and tag and ivec must not overlap in; out must either be in (in-place operation) or not overlap it. */
+/* This routine does not enforce the NIST GCM message limit. */
+/* Callers must ensure the cumulative message length does not exceed 2^36 - 32 bytes (2^39 - 256 bits). */
+/* Inputs in[len_bits/8], len_bits, tag[2], ivec[16], key[176], htable[24]; outputs out[len_bits/8], tag[2], ivec[16], returns bytes processed */
+extern uint64_t aes128_gcm_dec_alt(const uint8_t *in, uint64_t len_bits, uint8_t *out,
+        uint64_t *tag, uint8_t *ivec, const s2n_bignum_AES_KEY *key, const uint64_t *htable);
+
+/* AES128_GCM_ENC (AES-128-GCM bulk encryption of whole blocks with GHASH tag update) */
+/* It processes floor(len_bits/128) blocks, reading the first 96 bytes of the H table produced by AWS-LC's gcm_init_v8, and returns len_bits/8. */
+/* The buffers out, tag and ivec must not overlap each other, key or htable, and tag and ivec must not overlap in; out must either be in (in-place operation) or not overlap it. */
+/* This routine does not enforce the NIST GCM message limit. */
+/* Callers must ensure the cumulative message length does not exceed 2^36 - 32 bytes (2^39 - 256 bits). */
+/* Inputs in[len_bits/8], len_bits, tag[2], ivec[16], key[176], htable[12]; outputs out[len_bits/8], tag[2], ivec[16], returns len_bits/8 */
+extern uint64_t aes128_gcm_enc(const uint8_t *in, uint64_t len_bits, uint8_t *out,
+        uint64_t *tag, uint8_t *ivec, const s2n_bignum_AES_KEY *key, const uint64_t *htable);
+
+/* AES128_GCM_ENC_ALT (AES-128-GCM bulk encryption of whole blocks with GHASH tag update, 8 blocks at a time) */
+/* Alternative to aes128_gcm_enc for processors with FEAT_SHA3: it reads the complete 192-byte H table produced by AWS-LC's gcm_init_v8, */
+/* returns 0 without touching memory unless len_bits is a nonzero multiple of 128, and otherwise requires in + len_bits/8 < 2^63. */
+/* The buffers out, tag and ivec must not overlap each other, key or htable, and tag and ivec must not overlap in; out must either be in (in-place operation) or not overlap it. */
+/* This routine does not enforce the NIST GCM message limit. */
+/* Callers must ensure the cumulative message length does not exceed 2^36 - 32 bytes (2^39 - 256 bits). */
+/* Inputs in[len_bits/8], len_bits, tag[2], ivec[16], key[176], htable[24]; outputs out[len_bits/8], tag[2], ivec[16], returns bytes processed */
+extern uint64_t aes128_gcm_enc_alt(const uint8_t *in, uint64_t len_bits, uint8_t *out,
+        uint64_t *tag, uint8_t *ivec, const s2n_bignum_AES_KEY *key, const uint64_t *htable);
+
+/* AES256_GCM_DEC (AES-256-GCM bulk decryption of whole blocks with GHASH tag update) */
+/* It processes floor(len_bits/128) blocks, reading the first 96 bytes of the H table produced by AWS-LC's gcm_init_v8, and returns len_bits/8. */
+/* The buffers out, tag and ivec must not overlap each other, key or htable, and tag and ivec must not overlap in; out must either be in (in-place operation) or not overlap it. */
+/* This routine does not enforce the NIST GCM message limit. */
+/* Callers must ensure the cumulative message length does not exceed 2^36 - 32 bytes (2^39 - 256 bits). */
+/* Inputs in[len_bits/8], len_bits, tag[2], ivec[16], key[240], htable[12]; outputs out[len_bits/8], tag[2], ivec[16], returns len_bits/8 */
+extern uint64_t aes256_gcm_dec(const uint8_t *in, uint64_t len_bits, uint8_t *out,
+        uint64_t *tag, uint8_t *ivec, const s2n_bignum_AES_KEY *key, const uint64_t *htable);
+
+/* AES256_GCM_DEC_ALT (AES-256-GCM bulk decryption of whole blocks with GHASH tag update, 8 blocks at a time) */
+/* Alternative to aes256_gcm_dec for processors with FEAT_SHA3: it reads the complete 192-byte H table produced by AWS-LC's gcm_init_v8, */
+/* returns 0 without touching memory unless len_bits is a nonzero multiple of 128, and otherwise requires in + len_bits/8 < 2^63. */
+/* The buffers out, tag and ivec must not overlap each other, key or htable, and tag and ivec must not overlap in; out must either be in (in-place operation) or not overlap it. */
+/* This routine does not enforce the NIST GCM message limit. */
+/* Callers must ensure the cumulative message length does not exceed 2^36 - 32 bytes (2^39 - 256 bits). */
+/* Inputs in[len_bits/8], len_bits, tag[2], ivec[16], key[240], htable[24]; outputs out[len_bits/8], tag[2], ivec[16], returns bytes processed */
+extern uint64_t aes256_gcm_dec_alt(const uint8_t *in, uint64_t len_bits, uint8_t *out,
+        uint64_t *tag, uint8_t *ivec, const s2n_bignum_AES_KEY *key, const uint64_t *htable);
+
+/* AES256_GCM_ENC (AES-256-GCM bulk encryption of whole blocks with GHASH tag update) */
+/* It processes floor(len_bits/128) blocks, reading the first 96 bytes of the H table produced by AWS-LC's gcm_init_v8, and returns len_bits/8. */
+/* The buffers out, tag and ivec must not overlap each other, key or htable, and tag and ivec must not overlap in; out must either be in (in-place operation) or not overlap it. */
+/* This routine does not enforce the NIST GCM message limit. */
+/* Callers must ensure the cumulative message length does not exceed 2^36 - 32 bytes (2^39 - 256 bits). */
+/* Inputs in[len_bits/8], len_bits, tag[2], ivec[16], key[240], htable[12]; outputs out[len_bits/8], tag[2], ivec[16], returns len_bits/8 */
+extern uint64_t aes256_gcm_enc(const uint8_t *in, uint64_t len_bits, uint8_t *out,
+        uint64_t *tag, uint8_t *ivec, const s2n_bignum_AES_KEY *key, const uint64_t *htable);
+
+/* AES256_GCM_ENC_ALT (AES-256-GCM bulk encryption of whole blocks with GHASH tag update, 8 blocks at a time) */
+/* Alternative to aes256_gcm_enc for processors with FEAT_SHA3: it reads the complete 192-byte H table produced by AWS-LC's gcm_init_v8, */
+/* returns 0 without touching memory unless len_bits is a nonzero multiple of 128, and otherwise requires in + len_bits/8 < 2^63. */
+/* The buffers out, tag and ivec must not overlap each other, key or htable, and tag and ivec must not overlap in; out must either be in (in-place operation) or not overlap it. */
+/* This routine does not enforce the NIST GCM message limit. */
+/* Callers must ensure the cumulative message length does not exceed 2^36 - 32 bytes (2^39 - 256 bits). */
+/* Inputs in[len_bits/8], len_bits, tag[2], ivec[16], key[240], htable[24]; outputs out[len_bits/8], tag[2], ivec[16], returns bytes processed */
+extern uint64_t aes256_gcm_enc_alt(const uint8_t *in, uint64_t len_bits, uint8_t *out,
+        uint64_t *tag, uint8_t *ivec, const s2n_bignum_AES_KEY *key, const uint64_t *htable);
 
 /* Add, z := x + y */
 /* Inputs x[m], y[n]; outputs function return (carry-out) and z[p] */
@@ -668,6 +745,11 @@ extern void bignum_mul_p25519_alt (uint64_t z[4], const uint64_t x[4], const uin
 extern void bignum_mul_p256k1 (uint64_t z[4], const uint64_t x[4], const uint64_t y[4]);
 extern void bignum_mul_p256k1_alt (uint64_t z[4], const uint64_t x[4], const uint64_t y[4]);
 
+/* Multiply modulo p_384, z := (x * y) mod p_384 */
+/* Inputs x[6], y[6]; output z[6] */
+extern void bignum_mul_p384 (uint64_t z[6], const uint64_t x[6], const uint64_t y[6]);
+extern void bignum_mul_p384_alt (uint64_t z[6], const uint64_t x[6], const uint64_t y[6]);
+
 /* Multiply modulo p_521, z := (x * y) mod p_521, assuming x and y reduced */
 /* Inputs x[9], y[9]; output z[9] */
 extern void bignum_mul_p521 (uint64_t z[9], const uint64_t x[9], const uint64_t y[9]);
@@ -825,6 +907,11 @@ extern void bignum_sqr_p25519_alt (uint64_t z[4], const uint64_t x[4]);
 /* Input x[4]; output z[4] */
 extern void bignum_sqr_p256k1 (uint64_t z[4], const uint64_t x[4]);
 extern void bignum_sqr_p256k1_alt (uint64_t z[4], const uint64_t x[4]);
+
+/* Square modulo p_384, z := (x^2) mod p_384 */
+/* Input x[6]; output z[6] */
+extern void bignum_sqr_p384 (uint64_t z[6], const uint64_t x[6]);
+extern void bignum_sqr_p384_alt (uint64_t z[6], const uint64_t x[6]);
 
 /* Square modulo p_521, z := (x^2) mod p_521, assuming x reduced */
 /* Input x[9]; output z[9] */
@@ -1065,7 +1152,7 @@ extern void mldsa_caddq(int32_t a[256]);
 
 /* Infinity-norm check of polynomial coefficients for ML-DSA */
 /* Returns 1 if any coefficient has absolute value >= bound, 0 otherwise */
-/* Input a[256] (signed 32-bit words), bound (unsigned 32-bit) */
+/* Input a[256] (signed 32-bit words), bound (unsigned 32-bit); output function return */
 extern uint64_t mldsa_chknorm(const int32_t a[256], uint64_t bound);
 
 /* Coefficient decomposition for ML-DSA (GAMMA2 = (Q-1)/32, parameter sets 65/87) */
@@ -1228,6 +1315,38 @@ extern void p256_scalarmul_alt(uint64_t res[8],const uint64_t scalar[4],const ui
 extern void p256_scalarmulbase(uint64_t res[8],const uint64_t scalar[4],uint64_t blocksize,const uint64_t *table);
 extern void p256_scalarmulbase_alt(uint64_t res[8],const uint64_t scalar[4],uint64_t blocksize,const uint64_t *table);
 
+/* Point addition on NIST curve P-384 in Jacobian coordinates */
+/* Inputs p1[18], p2[18]; output p3[18] */
+extern void p384_jadd(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[18]);
+extern void p384_jadd_alt(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[18]);
+
+/* Point doubling on NIST curve P-384 in Jacobian coordinates */
+/* Input p1[18]; output p3[18] */
+extern void p384_jdouble(uint64_t p3[18],const uint64_t p1[18]);
+extern void p384_jdouble_alt(uint64_t p3[18],const uint64_t p1[18]);
+
+/* Point mixed addition on NIST curve P-384 in Jacobian coordinates */
+/* Inputs p1[18], p2[12]; output p3[18] */
+extern void p384_jmixadd(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[12]);
+extern void p384_jmixadd_alt(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[12]);
+
+/* Jacobian form scalar multiplication for P-384 */
+/* Input scalar[6], point[18]; output res[18] */
+extern void p384_jscalarmul(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18]);
+extern void p384_jscalarmul_alt(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18]);
+
+/* Jacobian form scalar multiplication for the P-384 generator */
+/* On x86 the non-alt form also requires AVX2 (the _alt form needs neither BMI/ADX nor AVX2) */
+/* Input scalar[6]; output res[18] */
+extern void p384_jscalarmulbase(uint64_t res[18],const uint64_t scalar[6]);
+extern void p384_jscalarmulbase_alt(uint64_t res[18],const uint64_t scalar[6]);
+
+/* Jacobian form double scalar multiplication for P-384, scalar * point + bscalar * G, variable time */
+/* NOT constant-time: run time and memory accesses depend on the inputs, for public data only */
+/* Inputs scalar[6], point[18], bscalar[6]; output res[18] */
+extern void p384_jscalarmuldouble_VARIABLE_TIME(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18],const uint64_t bscalar[6]);
+extern void p384_jscalarmuldouble_VARIABLE_TIME_alt(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18],const uint64_t bscalar[6]);
+
 /* Point addition on NIST curve P-384 in Montgomery-Jacobian coordinates */
 /* Inputs p1[18], p2[18]; output p3[18] */
 extern void p384_montjadd(uint64_t p3[18],const uint64_t p1[18],const uint64_t p2[18]);
@@ -1247,6 +1366,18 @@ extern void p384_montjmixadd_alt(uint64_t p3[18],const uint64_t p1[18],const uin
 /* Input scalar[6], point[18]; output res[18] */
 extern void p384_montjscalarmul(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18]);
 extern void p384_montjscalarmul_alt(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18]);
+
+/* Montgomery-Jacobian form scalar multiplication for the P-384 generator */
+/* On x86 the non-alt form also requires AVX2 (the _alt form needs neither BMI/ADX nor AVX2) */
+/* Input scalar[6]; output res[18] */
+extern void p384_montjscalarmulbase(uint64_t res[18],const uint64_t scalar[6]);
+extern void p384_montjscalarmulbase_alt(uint64_t res[18],const uint64_t scalar[6]);
+
+/* Double scalar multiplication for P-384, scalar * point + bscalar * G, variable time */
+/* NOT constant-time: run time and memory accesses depend on the inputs, for public data only */
+/* Inputs scalar[6], point[18], bscalar[6]; output res[18] */
+extern void p384_montjscalarmuldouble_VARIABLE_TIME(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18],const uint64_t bscalar[6]);
+extern void p384_montjscalarmuldouble_VARIABLE_TIME_alt(uint64_t res[18],const uint64_t scalar[6],const uint64_t point[18],const uint64_t bscalar[6]);
 
 /* Point addition on NIST curve P-521 in Jacobian coordinates */
 /* Inputs p1[27], p2[27]; output p3[27] */
@@ -1284,17 +1415,20 @@ extern void secp256k1_jmixadd(uint64_t p3[12],const uint64_t p1[12],const uint64
 extern void secp256k1_jmixadd_alt(uint64_t p3[12],const uint64_t p1[12],const uint64_t p2[8]);
 
 /* Keccak-f1600 permutation for SHA3 */
+/* On AArch64, sha3_keccak_f1600_alt needs FEAT_SHA3 */
 /* Inputs a[25], rc[24]; output a[25] */
 extern void sha3_keccak_f1600(uint64_t a[25],const uint64_t rc[24]);
 extern void sha3_keccak_f1600_alt(uint64_t a[25],const uint64_t rc[24]);
 extern void sha3_keccak_f1600_alt2(uint64_t a[25],const uint64_t rc[24]);
 
 /* Batched 2-way Keccak-f1600 permutation for SHA3 */
+/* On AArch64, both sha3_keccak2_f1600 and sha3_keccak2_f1600_alt need FEAT_SHA3 */
 /* Inputs a[50], rc[24]; output a[50] */
 extern void sha3_keccak2_f1600(uint64_t a[50],const uint64_t rc[24]);
 extern void sha3_keccak2_f1600_alt(uint64_t a[50],const uint64_t rc[24]);
 
 /* Batched 4-way Keccak-f1600 permutation for SHA3 */
+/* On AArch64, sha3_keccak4_f1600 and sha3_keccak4_f1600_alt2 need FEAT_SHA3 */
 /* Inputs a[100], rc[24]; output a[100] */
 extern void sha3_keccak4_f1600(uint64_t a[100],const uint64_t rc[24]);
 #ifdef __x86_64__

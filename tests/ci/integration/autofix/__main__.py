@@ -14,7 +14,9 @@ match sys.argv[1:]:
         awslc = Repo(f"https://github.com/{os.environ['GITHUB_REPOSITORY']}.git", os.environ["AWSLC_SHA"])
         print(json.dumps(Harness.recognize(Path(reports), awslc)))
     case ["reason"]:
-        sys.exit(not Harness.from_env().reason(os.environ["ECR_REGISTRY"]).passed)
+        failing = set(os.environ["FAILING_TARGETS"].split())
+        replay = Harness.from_env().reason(os.environ["ECR_REGISTRY"], failing)
+        sys.exit(0 if replay.passed else 1)
     case ["review"]:
         sys.exit(not Harness.from_env().review().safe)
     case _:

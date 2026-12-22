@@ -449,6 +449,8 @@ jobs:
             run: ./tests/ci/integration/run_pyopenssl_integration.sh '25.3.0'
     env:
       ACCP_FIPS: ${{ matrix.accp_fips || '' }}
+      VERBOSE: 1
+      CTEST_OUTPUT_ON_FAILURE: 1
     steps:
       - uses: actions/checkout@v7
       - name: Login to Amazon ECR
@@ -462,6 +464,8 @@ jobs:
           env: |
             ACCP_FIPS
             GITHUB_SHA
+            VERBOSE
+            CTEST_OUTPUT_ON_FAILURE
           options: ${{ matrix.options || '' }}
           user: ${{ matrix.user || '' }}
           ipv6: ${{ matrix.ipv6 || false }}
