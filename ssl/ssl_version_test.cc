@@ -3553,4 +3553,200 @@ TEST(SSLTest, DTLSReadTimeoutExpired) {
       ErrorEquals(ERR_get_error(), ERR_LIB_SSL, SSL_R_READ_TIMEOUT_EXPIRED));
 }
 
+namespace {
+
+// CountKeyUpdates is a message callback that counts the KeyUpdate messages
+// |ssl| has read. Because DTLS processes records in order, comparing this count
+// after an |SSL_read| that returned application data shows whether a KeyUpdate
+// was sent before that data.
+void CountKeyUpdates(int is_write, int version, int content_type,
+                     const void *buf, size_t len, SSL *ssl, void *arg) {
+  if (!is_write && content_type == SSL3_RT_HANDSHAKE && len > 0 &&
+      static_cast<const uint8_t *>(buf)[0] == SSL3_MT_KEY_UPDATE) {
+    ++*static_cast<int *>(arg);
+  }
+}
+
+}  // namespace
+
+// KeyUpdateWriteTest tests when DTLS 1.3 writes a pending KeyUpdate.
+class KeyUpdateWriteTest : public SSLVersionTest {
+ protected:
+  // Connects a DTLS 1.3 client and server without ever reading from either, so
+  // the server's NewSessionTicket flight is still unACKed.
+  void ConnectDTLS13() {
+    SSL_CTX_set_current_time_cb(client_ctx_.get(), CurrentTimeCallback);
+    SSL_CTX_set_current_time_cb(server_ctx_.get(), CurrentTimeCallback);
+    ASSERT_TRUE(CreateClientAndServer(&client_, &server_, client_ctx_.get(),
+                                      server_ctx_.get()));
+    ASSERT_TRUE(CompleteHandshakes(client_.get(), server_.get()));
+    SSL_set_msg_callback(client_.get(), CountKeyUpdates);
+    SSL_set_msg_callback_arg(client_.get(), &client_key_updates_);
+    SSL_set_msg_callback(server_.get(), CountKeyUpdates);
+    SSL_set_msg_callback_arg(server_.get(), &server_key_updates_);
+  }
+
+  // Drives both sides until all handshake flights are ACKed.
+  void MakeIdle() {
+    uint8_t byte;
+    for (int i = 0; i < 4; i++) {
+      EXPECT_EQ(SSL_read(client_.get(), &byte, 1), -1);
+      EXPECT_EQ(SSL_read(server_.get(), &byte, 1), -1);
+      g_current_time.tv_sec++;
+      DTLSv1_handle_timeout(client_.get());
+      DTLSv1_handle_timeout(server_.get());
+    }
+    EXPECT_TRUE(SSL_is_dtls_handshake_idle(client_.get()));
+    EXPECT_TRUE(SSL_is_dtls_handshake_idle(server_.get()));
+  }
+
+  int *KeyUpdatesRead(SSL *ssl) {
+    return ssl == client_.get() ? &client_key_updates_ : &server_key_updates_;
+  }
+
+  SSL *Peer(SSL *ssl) {
+    return ssl == client_.get() ? server_.get() : client_.get();
+  }
+
+  int client_key_updates_ = 0;
+  int server_key_updates_ = 0;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    WithVersion, KeyUpdateWriteTest,
+    testing::Combine(::testing::Values(VersionParam{DTLS1_3_VERSION,
+                                                    VersionParam::is_dtls,
+                                                    "DTLS13", false}),
+                     testing::Values(0)),
+    [](const testing::TestParamInfo<::std::tuple<VersionParam, int>>
+           &test_info) { return std::string(std::get<0>(test_info.param).name); });
+
+// Test that |SSL_key_update| followed only by |SSL_write| sends the KeyUpdate
+// before the application data, in both roles.
+TEST_P(KeyUpdateWriteTest, WriteOnlyKeyUpdate) {
+  for (bool sender_is_server : {false, true}) {
+    SCOPED_TRACE(sender_is_server ? "server sends" : "client sends");
+    client_key_updates_ = server_key_updates_ = 0;
+    ResetContexts();
+    ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+    ASSERT_NO_FATAL_FAILURE(MakeIdle());
+    SSL *sender = sender_is_server ? server_.get() : client_.get();
+    SSL *receiver = Peer(sender);
+
+    ASSERT_TRUE(SSL_key_update(sender, SSL_KEY_UPDATE_NOT_REQUESTED));
+    uint8_t byte = 42;
+    ASSERT_EQ(SSL_write(sender, &byte, 1), 1);
+
+    byte = 0;
+    ASSERT_EQ(SSL_read(receiver, &byte, 1), 1);
+    EXPECT_EQ(byte, 42);
+    EXPECT_EQ(*KeyUpdatesRead(receiver), 1)
+        << "KeyUpdate was not sent before the application data";
+  }
+}
+
+// Test that a zero-length |SSL_write| flushes a pending KeyUpdate, in both
+// roles.
+TEST_P(KeyUpdateWriteTest, ZeroLengthWriteFlushesKeyUpdate) {
+  for (bool sender_is_server : {false, true}) {
+    SCOPED_TRACE(sender_is_server ? "server sends" : "client sends");
+    client_key_updates_ = server_key_updates_ = 0;
+    ResetContexts();
+    ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+    ASSERT_NO_FATAL_FAILURE(MakeIdle());
+    SSL *sender = sender_is_server ? server_.get() : client_.get();
+    SSL *receiver = Peer(sender);
+
+    ASSERT_TRUE(SSL_key_update(sender, SSL_KEY_UPDATE_NOT_REQUESTED));
+    ASSERT_EQ(SSL_write(sender, nullptr, 0), 0);
+
+    uint8_t byte;
+    ASSERT_EQ(SSL_read(receiver, &byte, 1), -1);
+    EXPECT_EQ(SSL_get_error(receiver, -1), SSL_ERROR_WANT_READ);
+    EXPECT_EQ(*KeyUpdatesRead(receiver), 1);
+  }
+}
+
+// Test that, when the response to a KeyUpdate with update_requested is owed
+// and can be sent immediately, it precedes the next application data, in both
+// roles.
+TEST_P(KeyUpdateWriteTest, ResponseBeforeApplicationData) {
+  for (bool requester_is_server : {false, true}) {
+    SCOPED_TRACE(requester_is_server ? "server requests" : "client requests");
+    client_key_updates_ = server_key_updates_ = 0;
+    ResetContexts();
+    ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+    ASSERT_NO_FATAL_FAILURE(MakeIdle());
+    SSL *requester = requester_is_server ? server_.get() : client_.get();
+    SSL *responder = Peer(requester);
+
+    ASSERT_TRUE(SSL_key_update(requester, SSL_KEY_UPDATE_REQUESTED));
+    ASSERT_EQ(SSL_write(requester, nullptr, 0), 0);
+
+    // The responder reads the request and then immediately writes data without
+    // reading again.
+    uint8_t byte;
+    ASSERT_EQ(SSL_read(responder, &byte, 1), -1);
+    byte = 7;
+    ASSERT_EQ(SSL_write(responder, &byte, 1), 1);
+
+    byte = 0;
+    ASSERT_EQ(SSL_read(requester, &byte, 1), 1);
+    EXPECT_EQ(byte, 7);
+    EXPECT_EQ(*KeyUpdatesRead(requester), 1)
+        << "KeyUpdate response was not sent before the application data";
+  }
+}
+
+// Test that, if the peer's request arrives while this side's own KeyUpdate is
+// outstanding, application data is not held.
+TEST_P(KeyUpdateWriteTest, SimultaneousKeyUpdateDoesNotHoldData) {
+  ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+  ASSERT_NO_FATAL_FAILURE(MakeIdle());
+
+  ASSERT_TRUE(SSL_key_update(server_.get(), SSL_KEY_UPDATE_NOT_REQUESTED));
+  ASSERT_EQ(SSL_write(server_.get(), nullptr, 0), 0);
+  ASSERT_TRUE(SSL_key_update(client_.get(), SSL_KEY_UPDATE_REQUESTED));
+  ASSERT_EQ(SSL_write(client_.get(), nullptr, 0), 0);
+
+  uint8_t byte;
+  ASSERT_EQ(SSL_read(server_.get(), &byte, 1), -1);
+  EXPECT_EQ(server_key_updates_, 1);
+  byte = 3;
+  EXPECT_EQ(SSL_write(server_.get(), &byte, 1), 1);
+}
+
+// Test that a blocked transport while flushing a KeyUpdate before application
+// data reports |SSL_ERROR_WANT_WRITE| and that the retry succeeds.
+TEST_P(KeyUpdateWriteTest, FlushBlockedTransport) {
+  ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+  ASSERT_NO_FATAL_FAILURE(MakeIdle());
+
+  // Replace the transport with a pair of small buffers.
+  BIO *client_bio, *server_bio;
+  ASSERT_TRUE(BIO_new_bio_pair(&client_bio, 128, &server_bio, 128));
+  SSL_set_bio(client_.get(), client_bio, client_bio);
+  SSL_set_bio(server_.get(), server_bio, server_bio);
+
+  // Fill the client's write buffer so the flush cannot complete.
+  uint8_t junk[128] = {0};
+  ASSERT_EQ(BIO_write(client_bio, junk, sizeof(junk)),
+            static_cast<int>(sizeof(junk)));
+  ASSERT_TRUE(SSL_key_update(client_.get(), SSL_KEY_UPDATE_NOT_REQUESTED));
+  uint8_t byte = 11;
+  EXPECT_EQ(SSL_write(client_.get(), &byte, 1), -1);
+  EXPECT_EQ(SSL_get_error(client_.get(), -1), SSL_ERROR_WANT_WRITE);
+
+  // Drain the transport. The retry sends the KeyUpdate and then the data.
+  ASSERT_EQ(BIO_read(server_bio, junk, sizeof(junk)),
+            static_cast<int>(sizeof(junk)));
+  ASSERT_EQ(SSL_write(client_.get(), &byte, 1), 1);
+
+  byte = 0;
+  ASSERT_EQ(SSL_read(server_.get(), &byte, 1), 1);
+  EXPECT_EQ(byte, 11);
+  EXPECT_EQ(server_key_updates_, 1);
+}
+
+
 BSSL_NAMESPACE_END
