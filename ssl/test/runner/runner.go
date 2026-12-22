@@ -1447,10 +1447,15 @@ func runTest(dispatcher *shimDispatcher, statusChan chan statusMsg, test *testCa
 				resumeConfig.MaxEarlyDataSize = 16384
 			}
 
-			// Configure the shim to send some data in early data.
-			flags = append(flags, "-on-resume-shim-writes-first")
-			if resumeConfig.Bugs.ExpectEarlyData == nil {
-				resumeConfig.Bugs.ExpectEarlyData = [][]byte{[]byte(shimInitialWrite)}
+			// In DTLS 1.3, we're setting flags to configure the client to attempt
+			// sending early data, but we expect it to realize that it's incapable
+			// of supporting early data and not send any.
+			if test.protocol != dtls {
+				// Configure the shim to send some data in early data.
+				flags = append(flags, "-on-resume-shim-writes-first")
+				if resumeConfig.Bugs.ExpectEarlyData == nil {
+					resumeConfig.Bugs.ExpectEarlyData = [][]byte{[]byte(shimInitialWrite)}
+				}
 			}
 		} else {
 			// By default, send some early data and expect half-RTT data response.
@@ -2437,27 +2442,6 @@ func filterTests(inputTests []testCase, startIndex int, endIndex int) []testCase
 
 var sslTransferHelper *ssl_transfer.TestHelper
 
-// TODO(crbug.com/boringssl/715): Once our DTLS 1.3 implementation supports
-// resumption, remove this filter.
-func filterDTLS13ResumptionTests() {
-	tests := make([]testCase, 0, len(testCases))
-	isDTLS13ResumptionTest := func(test testCase) bool {
-		if !test.resumeSession {
-			return false
-		}
-		if test.protocol != dtls {
-			return false
-		}
-		return test.config.MaxVersion == VersionTLS13 || test.config.MinVersion == VersionTLS13 || test.expectations.version == VersionTLS13
-	}
-	for _, test := range testCases {
-		if !isDTLS13ResumptionTest(test) {
-			tests = append(tests, test)
-		}
-	}
-	testCases = tests
-}
-
 func main() {
 	flag.Parse()
 	var err error
@@ -2504,6 +2488,7 @@ func main() {
 	addDTLSReplayTests()
 	addSignatureAlgorithmTests()
 	addDTLSRetransmitTests()
+	addDTLSReorderTests()
 	addExportKeyingMaterialTests()
 	addExportTrafficSecretsTests()
 	addTLSUniqueTests()
@@ -2568,7 +2553,6 @@ func main() {
 	}
 
 	checkTests()
-	filterDTLS13ResumptionTests()
 
 	dispatcher, err := newShimDispatcher()
 	if err != nil {

@@ -507,6 +507,7 @@ func (hs *clientHandshakeState) createClientHello(innerHello *clientHelloMsg, ec
 		isDTLS:                    c.isDTLS,
 		compressionMethods:        []uint8{compressionNone},
 		random:                    make([]byte, 32),
+		cookie:                    c.config.Bugs.SendLegacyDTLSCookie,
 		ocspStapling:              !c.config.Bugs.NoOCSPStapling,
 		sctListSupported:          !c.config.Bugs.NoSignedCertificateTimestamps,
 		supportedCurves:           c.config.curvePreferences(),
@@ -863,8 +864,11 @@ NextCipherSuite:
 		// We may have a pre-1.3 session if SendBothTickets is set.
 		if session.vers < VersionTLS13 {
 			version = VersionTLS13
+			if c.isDTLS {
+				version = VersionDTLS13
+			}
 		}
-		generatePSKBinders(version, hello, session, nil, nil, c.config)
+		generatePSKBinders(version, c.isDTLS, hello, session, nil, nil, c.config)
 	}
 
 	if c.config.Bugs.SendClientHelloWithFixes != nil {
@@ -884,11 +888,15 @@ func (hs *clientHandshakeState) encryptClientHello(hello, innerHello *clientHell
 
 	if c.config.Bugs.MinimalClientHelloOuter {
 		*hello = clientHelloMsg{
+			isDTLS:             c.isDTLS,
 			vers:               VersionTLS12,
 			random:             hello.random,
 			sessionID:          hello.sessionID,
 			cipherSuites:       []uint16{0x0a0a},
 			compressionMethods: hello.compressionMethods,
+		}
+		if c.isDTLS {
+			hello.vers = VersionDTLS12
 		}
 	}
 
@@ -1379,7 +1387,7 @@ func (hs *clientHandshakeState) doTLS13Handshake(msg interface{}) error {
 
 	// Send EndOfEarlyData and then switch write key to handshake
 	// traffic key.
-	if encryptedExtensions.extensions.hasEarlyData && !c.config.Bugs.SkipEndOfEarlyData && c.config.Bugs.MockQUICTransport == nil {
+	if encryptedExtensions.extensions.hasEarlyData && !c.config.Bugs.SkipEndOfEarlyData && c.usesEndOfEarlyData() {
 		if c.config.Bugs.SendStrayEarlyHandshake {
 			helloRequest := new(helloRequestMsg)
 			c.writeRecord(recordTypeHandshake, helloRequest.marshal())
@@ -1595,7 +1603,7 @@ func (hs *clientHandshakeState) applyHelloRetryRequest(helloRetryRequest *helloR
 	hello.raw = nil
 
 	if len(hello.pskIdentities) > 0 {
-		generatePSKBinders(c.wireVersion, hello, hs.session, firstHelloBytes, helloRetryRequest.marshal(), c.config)
+		generatePSKBinders(c.wireVersion, c.isDTLS, hello, hs.session, firstHelloBytes, helloRetryRequest.marshal(), c.config)
 	}
 
 	if outerHello != nil {
@@ -2459,7 +2467,7 @@ func writeIntPadded(b []byte, x *big.Int) {
 	copy(b[len(b)-len(xb):], xb)
 }
 
-func generatePSKBinders(version uint16, hello *clientHelloMsg, session *ClientSessionState, firstClientHello, helloRetryRequest []byte, config *Config) {
+func generatePSKBinders(version uint16, isDTLS bool, hello *clientHelloMsg, session *ClientSessionState, firstClientHello, helloRetryRequest []byte, config *Config) {
 	maybeCorruptBinder := !config.Bugs.OnlyCorruptSecondPSKBinder || len(firstClientHello) > 0
 	binderLen := session.cipherSuite.hash().Size()
 	numBinders := 1
@@ -2491,7 +2499,7 @@ func generatePSKBinders(version uint16, hello *clientHelloMsg, session *ClientSe
 	helloBytes := hello.marshal()
 	binderSize := len(hello.pskBinders)*(binderLen+1) + 2
 	truncatedHello := helloBytes[:len(helloBytes)-binderSize]
-	binder := computePSKBinder(session.secret, version, resumptionPSKBinderLabel, session.cipherSuite, firstClientHello, helloRetryRequest, truncatedHello)
+	binder := computePSKBinder(session.secret, version, isDTLS, resumptionPSKBinderLabel, session.cipherSuite, firstClientHello, helloRetryRequest, truncatedHello)
 	if maybeCorruptBinder {
 		if config.Bugs.SendShortPSKBinder {
 			binder = binder[:binderLen]

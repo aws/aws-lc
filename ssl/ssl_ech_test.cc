@@ -398,37 +398,26 @@ TEST(SSLTest, ECHClientRandomsMatch) {
 }
 
 
-// ECH requires TLS 1.3, which has no DTLS counterpart, so DTLS connections
-// cannot be configured for ECH at all.
-TEST(SSLTest, ECHRejectedForDTLS) {
+// ECH works with DTLS 1.3, so DTLS contexts and connections can be configured
+// for ECH just as TLS ones can.
+TEST(SSLTest, ECHAcceptedForDTLS) {
   bssl::UniquePtr<SSL_ECH_KEYS> keys = MakeTestECHKeys();
   ASSERT_TRUE(keys);
 
-  bssl::UniquePtr<SSL_CTX> dtls_ctx(SSL_CTX_new(DTLS_method()));
-  ASSERT_TRUE(dtls_ctx);
-  EXPECT_FALSE(SSL_CTX_set1_ech_keys(dtls_ctx.get(), keys.get()));
-  EXPECT_TRUE(
-      ErrorEquals(ERR_get_error(), ERR_LIB_SSL, SSL_R_WRONG_SSL_VERSION));
-
-  bssl::UniquePtr<SSL> dtls(SSL_new(dtls_ctx.get()));
-  ASSERT_TRUE(dtls);
-  EXPECT_FALSE(InstallECHConfigList(dtls.get(), keys.get()));
-  EXPECT_TRUE(
-      ErrorEquals(ERR_get_error(), ERR_LIB_SSL, SSL_R_WRONG_SSL_VERSION));
-
-  // The same values are accepted over TLS.
-  bssl::UniquePtr<SSL_CTX> tls_ctx(SSL_CTX_new(TLS_method()));
-  ASSERT_TRUE(tls_ctx);
-  EXPECT_TRUE(SSL_CTX_set1_ech_keys(tls_ctx.get(), keys.get()));
-  bssl::UniquePtr<SSL> tls(SSL_new(tls_ctx.get()));
-  ASSERT_TRUE(tls);
-  EXPECT_TRUE(InstallECHConfigList(tls.get(), keys.get()));
+  for (const SSL_METHOD *method : {TLS_method(), DTLS_method()}) {
+    bssl::UniquePtr<SSL_CTX> ctx(SSL_CTX_new(method));
+    ASSERT_TRUE(ctx);
+    EXPECT_TRUE(SSL_CTX_set1_ech_keys(ctx.get(), keys.get()));
+    bssl::UniquePtr<SSL> ssl(SSL_new(ctx.get()));
+    ASSERT_TRUE(ssl);
+    EXPECT_TRUE(InstallECHConfigList(ssl.get(), keys.get()));
+  }
 }
 
-// A DTLS ClientHello carries a cookie that the ClientHelloInner serialization
-// does not write back, so recovering a ClientHelloInner under DTLS would parse
-// the result differently from the copy that was validated.
-TEST(SSLTest, ECHDecodeClientHelloInnerRejectsDTLS) {
+// A DTLS ClientHello carries a cookie. Recovering a ClientHelloInner under DTLS
+// must write the cookie back, and frame the result with the DTLS handshake
+// header.
+TEST(SSLTest, ECHDecodeClientHelloInnerDTLS) {
   // WriteClientHello serializes a ClientHello body offering TLS 1.3 and, if
   // |with_ech_inner| is set, the inner encrypted_client_hello extension. DTLS
   // adds an empty cookie field.
@@ -485,14 +474,27 @@ TEST(SSLTest, ECHDecodeClientHelloInnerRejectsDTLS) {
 
     uint8_t alert = SSL_AD_DECODE_ERROR;
     Array<uint8_t> client_hello_inner;
-    EXPECT_EQ(!is_dtls,
-              ssl_decode_client_hello_inner(
-                  ssl.get(), &alert, &client_hello_inner,
-                  MakeConstSpan(CBB_data(encoded.get()), CBB_len(encoded.get())),
-                  &client_hello_outer));
+    ASSERT_TRUE(ssl_decode_client_hello_inner(
+        ssl.get(), &alert, &client_hello_inner,
+        MakeConstSpan(CBB_data(encoded.get()), CBB_len(encoded.get())),
+        &client_hello_outer));
+
+    // The result is a complete handshake message with the header of the
+    // connection's protocol. The DTLS header has the extra message_seq,
+    // fragment_offset and fragment_length fields.
+    const size_t header_len =
+        is_dtls ? DTLS1_HM_HEADER_LENGTH : SSL3_HM_HEADER_LENGTH;
+    ASSERT_GE(client_hello_inner.size(), header_len);
+    EXPECT_EQ(client_hello_inner[0], SSL3_MT_CLIENT_HELLO);
+
+    // The body parses as a ClientHello of the same protocol. For DTLS, the
+    // cookie field was written back.
+    SSL_CLIENT_HELLO parsed;
+    ASSERT_TRUE(ssl_client_hello_init(
+        ssl.get(), &parsed, MakeConstSpan(client_hello_inner).subspan(header_len)));
     if (is_dtls) {
-      EXPECT_TRUE(
-          ErrorEquals(ERR_get_error(), ERR_LIB_SSL, SSL_R_WRONG_SSL_VERSION));
+      EXPECT_EQ(parsed.dtls_cookie_len, 0u);
+      EXPECT_NE(parsed.dtls_cookie, nullptr);
     }
     ERR_clear_error();
   }
