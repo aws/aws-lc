@@ -50,6 +50,24 @@ OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_256_xts(void);
 // they are no-op flags maintained for compatibility.
 OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_256_wrap(void);
 
+// EVP_aes_128_wrap_pad, EVP_aes_192_wrap_pad, and EVP_aes_256_wrap_pad
+// implement AES Key Wrap with Padding, as defined in RFC 5649. They are
+// provided for OpenSSL compatibility. New code that needs this mode should use
+// |AES_wrap_key_padded| and |AES_unwrap_key_padded| instead.
+//
+// Each |EVP_CipherUpdate| call wraps or unwraps one complete, non-empty input.
+// Wrapping writes up to |in_len| + 15 bytes, which is more than other ciphers
+// with this block size. Unwrapping needs space for |in_len| - 8 bytes, even if
+// the resulting |*out_len| is smaller. If |out| is NULL, |*out_len| is set to
+// the space needed and nothing is written.
+//
+// The IV should be NULL. The only other value accepted is the four-byte
+// constant from RFC 5649, A65959A6. This differs from OpenSSL, which accepts
+// any value.
+OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_128_wrap_pad(void);
+OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_192_wrap_pad(void);
+OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_256_wrap_pad(void);
+
 // EVP_enc_null returns a 'cipher' that passes plaintext through as
 // ciphertext.
 OPENSSL_EXPORT const EVP_CIPHER *EVP_enc_null(void);

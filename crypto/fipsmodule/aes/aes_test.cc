@@ -1,6 +1,7 @@
 // Copyright (c) 2015, Google Inc.
 // SPDX-License-Identifier: ISC
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,6 +14,7 @@
 
 #include <openssl/aes.h>
 #include <openssl/cipher.h>
+#include <openssl/err.h>
 #include <openssl/rand.h>
 
 #include "../../internal.h"
@@ -211,6 +213,65 @@ static void TestKeyWrapWithPadding(FileTest *t) {
   EXPECT_EQ(Bytes(plaintext), Bytes(buf.get(), static_cast<size_t>(len)));
 }
 
+static const EVP_CIPHER *GetWrapPadCipher(size_t key_len) {
+  switch (key_len) {
+    case 16:
+      return EVP_aes_128_wrap_pad();
+    case 24:
+      return EVP_aes_192_wrap_pad();
+    case 32:
+      return EVP_aes_256_wrap_pad();
+    default:
+      return nullptr;
+  }
+}
+
+// EVPWrapPad wraps or unwraps |in| with |ctx|, which must already be
+// initialized, and sets |*out| to the result. The output buffer is allocated
+// with exactly the documented size so that sanitizers can detect overflows.
+static bool EVPWrapPad(EVP_CIPHER_CTX *ctx, std::vector<uint8_t> *out,
+                       const std::vector<uint8_t> &in) {
+  size_t max_out = EVP_CIPHER_CTX_encrypting(ctx) ? (in.size() + 7) / 8 * 8 + 8
+                                                  : in.size() - 8;
+  out->resize(max_out);
+  int len, final_len;
+  if (!EVP_CipherUpdate(ctx, out->data(), &len, in.data(),
+                        static_cast<int>(in.size())) ||
+      !EVP_CipherFinal_ex(ctx, out->data() + len, &final_len)) {
+    return false;
+  }
+  EXPECT_EQ(final_len, 0);
+  out->resize(len);
+  return true;
+}
+
+static void TestEVPKeyWrapWithPadding(FileTest *t) {
+  std::vector<uint8_t> key, plaintext, ciphertext;
+  ASSERT_TRUE(t->GetBytes(&key, "Key"));
+  ASSERT_TRUE(t->GetBytes(&plaintext, "Plaintext"));
+  ASSERT_TRUE(t->GetBytes(&ciphertext, "Ciphertext"));
+
+  const EVP_CIPHER *cipher = GetWrapPadCipher(key.size());
+  ASSERT_TRUE(cipher);
+
+  bssl::ScopedEVP_CIPHER_CTX ctx;
+  std::vector<uint8_t> out;
+  ASSERT_TRUE(
+      EVP_EncryptInit_ex(ctx.get(), cipher, nullptr, key.data(), nullptr));
+  ASSERT_TRUE(EVPWrapPad(ctx.get(), &out, plaintext));
+  EXPECT_EQ(Bytes(ciphertext), Bytes(out));
+
+  ctx.Reset();
+  ASSERT_TRUE(
+      EVP_DecryptInit_ex(ctx.get(), cipher, nullptr, key.data(), nullptr));
+  ASSERT_TRUE(EVPWrapPad(ctx.get(), &out, ciphertext));
+  EXPECT_EQ(Bytes(plaintext), Bytes(out));
+
+  // Test corrupted ciphertext.
+  ciphertext[0] ^= 1;
+  EXPECT_FALSE(EVPWrapPad(ctx.get(), &out, ciphertext));
+}
+
 TEST(AESTest, TestVectors) {
   FileTestGTest("crypto/fipsmodule/aes/aes_tests.txt", [](FileTest *t) {
     if (t->GetParameter() == "Raw") {
@@ -220,6 +281,7 @@ TEST(AESTest, TestVectors) {
       TestEVPKeyWrap(t);
     } else if (t->GetParameter() == "KeyWrapWithPadding") {
       TestKeyWrapWithPadding(t);
+      TestEVPKeyWrapWithPadding(t);
     } else {
       ADD_FAILURE() << "Unknown mode " << t->GetParameter();
     }
@@ -374,6 +436,126 @@ TEST(AESTest, WycheproofKeyWrapWithPadding) {
                                          ct.data(), ct.size()));
     }
   });
+}
+
+TEST(AESTest, WycheproofEVPKeyWrapWithPadding) {
+  FileTestGTest("third_party/wycheproof_testvectors/kwp_test.txt",
+                [](FileTest *t) {
+    std::string key_size;
+    ASSERT_TRUE(t->GetInstruction(&key_size, "keySize"));
+    std::vector<uint8_t> ct, key, msg;
+    ASSERT_TRUE(t->GetBytes(&ct, "ct"));
+    ASSERT_TRUE(t->GetBytes(&key, "key"));
+    ASSERT_TRUE(t->GetBytes(&msg, "msg"));
+    ASSERT_EQ(static_cast<unsigned>(atoi(key_size.c_str())), key.size() * 8);
+    WycheproofResult result;
+    ASSERT_TRUE(GetWycheproofResult(t, &result));
+
+    const EVP_CIPHER *cipher = GetWrapPadCipher(key.size());
+    ASSERT_TRUE(cipher);
+    bssl::ScopedEVP_CIPHER_CTX ctx;
+    ASSERT_TRUE(
+        EVP_DecryptInit_ex(ctx.get(), cipher, nullptr, key.data(), nullptr));
+    ASSERT_GE(ct.size(), 8u);
+    std::vector<uint8_t> out;
+
+    // See |WycheproofKeyWrapWithPadding| for how results are interpreted.
+    if (result.IsValid({"SmallKey", "WeakWrapping"}) && !msg.empty()) {
+      ASSERT_TRUE(EVPWrapPad(ctx.get(), &out, ct));
+      EXPECT_EQ(Bytes(msg), Bytes(out));
+
+      ctx.Reset();
+      ASSERT_TRUE(
+          EVP_EncryptInit_ex(ctx.get(), cipher, nullptr, key.data(), nullptr));
+      ASSERT_TRUE(EVPWrapPad(ctx.get(), &out, msg));
+      EXPECT_EQ(Bytes(ct), Bytes(out));
+    } else {
+      EXPECT_FALSE(EVPWrapPad(ctx.get(), &out, ct));
+    }
+  });
+}
+
+TEST(AESTest, EVPKeyWrapWithPadding) {
+  static const uint8_t kKey[32] = {1, 2, 3, 4, 5, 6, 7, 8};
+  static const uint8_t kPadIV[4] = {0xa6, 0x59, 0x59, 0xa6};
+  static const uint8_t kOtherIV[4] = {0xa6, 0x59, 0x59, 0xa7};
+
+  for (size_t key_len : {16, 24, 32}) {
+    SCOPED_TRACE(key_len);
+    const EVP_CIPHER *cipher = GetWrapPadCipher(key_len);
+    ASSERT_TRUE(cipher);
+    EXPECT_EQ(EVP_CIPHER_key_length(cipher), key_len);
+    EXPECT_EQ(EVP_CIPHER_iv_length(cipher), 4u);
+    EXPECT_EQ(EVP_CIPHER_block_size(cipher), 8u);
+    EXPECT_EQ(EVP_CIPHER_mode(cipher),
+              static_cast<uint32_t>(EVP_CIPH_WRAP_MODE));
+
+    AES_KEY aes;
+    ASSERT_EQ(0, AES_set_encrypt_key(kKey, 8 * key_len, &aes));
+
+    // The RFC 5649 IV may be passed explicitly. All others are rejected.
+    bssl::ScopedEVP_CIPHER_CTX enc, dec;
+    EXPECT_FALSE(
+        EVP_EncryptInit_ex(enc.get(), cipher, nullptr, kKey, kOtherIV));
+    EXPECT_FALSE(
+        EVP_DecryptInit_ex(dec.get(), cipher, nullptr, kKey, kOtherIV));
+    ERR_clear_error();
+    ASSERT_TRUE(EVP_EncryptInit_ex(enc.get(), cipher, nullptr, kKey, kPadIV));
+    ASSERT_TRUE(EVP_DecryptInit_ex(dec.get(), cipher, nullptr, kKey, kPadIV));
+
+    for (size_t in_len = 1; in_len <= 33; in_len++) {
+      SCOPED_TRACE(in_len);
+      std::vector<uint8_t> in(in_len, 0x42);
+      std::vector<uint8_t> expected(in_len + 15);
+      size_t expected_len;
+      ASSERT_TRUE(AES_wrap_key_padded(&aes, expected.data(), &expected_len,
+                                      expected.size(), in.data(), in.size()));
+      expected.resize(expected_len);
+
+      // A NULL output queries the output size.
+      int len;
+      ASSERT_TRUE(EVP_EncryptUpdate(enc.get(), nullptr, &len, in.data(),
+                                    static_cast<int>(in.size())));
+      EXPECT_EQ(static_cast<size_t>(len), expected.size());
+      ASSERT_TRUE(EVP_DecryptUpdate(dec.get(), nullptr, &len, expected.data(),
+                                    static_cast<int>(expected.size())));
+      EXPECT_EQ(static_cast<size_t>(len), expected.size() - 8);
+
+      std::vector<uint8_t> out;
+      ASSERT_TRUE(EVPWrapPad(enc.get(), &out, in));
+      EXPECT_EQ(Bytes(expected), Bytes(out));
+      ASSERT_TRUE(EVPWrapPad(dec.get(), &out, expected));
+      EXPECT_EQ(Bytes(in), Bytes(out));
+
+      // Test in-place operation.
+      std::vector<uint8_t> buf = in;
+      buf.resize(expected.size());
+      ASSERT_TRUE(EVP_EncryptUpdate(enc.get(), buf.data(), &len, buf.data(),
+                                    static_cast<int>(in.size())));
+      EXPECT_EQ(Bytes(expected), Bytes(buf.data(), len));
+      ASSERT_TRUE(EVP_DecryptUpdate(dec.get(), buf.data(), &len, buf.data(),
+                                    static_cast<int>(buf.size())));
+      EXPECT_EQ(Bytes(in), Bytes(buf.data(), len));
+    }
+
+    // Ciphertexts must be a multiple of eight bytes and at least 16 bytes.
+    for (int in_len : {1, 7, 8, 9, 15, 17, 20, 23, 25}) {
+      SCOPED_TRACE(in_len);
+      std::vector<uint8_t> in(in_len), out(in_len);
+      int len;
+      EXPECT_FALSE(
+          EVP_DecryptUpdate(dec.get(), out.data(), &len, in.data(), in_len));
+      EXPECT_FALSE(
+          EVP_DecryptUpdate(dec.get(), nullptr, &len, in.data(), in_len));
+    }
+
+    // Lengths whose output would overflow an |int| are rejected before |in| is
+    // read.
+    uint8_t byte = 0;
+    int len;
+    EXPECT_FALSE(
+        EVP_EncryptUpdate(enc.get(), nullptr, &len, &byte, INT_MAX - 8));
+  }
 }
 
 TEST(AESTest, WrapBadLengths) {

@@ -720,6 +720,61 @@ static int aes_wrap_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
   return ret;
 }
 
+// kWrapPadIV is the constant half of the RFC 5649 alternative initial value.
+static const uint8_t kWrapPadIV[4] = {0xa6, 0x59, 0x59, 0xa6};
+
+static int aes_wrap_pad_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
+                                 const uint8_t *iv, int enc) {
+  // |AES_wrap_key_padded| and |AES_unwrap_key_padded| always use |kWrapPadIV|.
+  // OpenSSL allows other values, which RFC 5649 does not, so reject them rather
+  // than silently ignoring the caller's choice.
+  if (iv != NULL && OPENSSL_memcmp(iv, kWrapPadIV, sizeof(kWrapPadIV)) != 0) {
+    OPENSSL_PUT_ERROR(CIPHER, CIPHER_R_INVALID_NONCE);
+    return 0;
+  }
+  return aes_wrap_init_key(ctx, key, iv, enc);
+}
+
+static int aes_wrap_pad_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out,
+                               const uint8_t *in, size_t inlen) {
+  EVP_AES_WRAP_CTX *wctx = ctx->cipher_data;
+  // There is no final operation, so we always return zero length here.
+  if (in == NULL) {
+    return 0;
+  }
+
+  size_t max_out;
+  if (ctx->encrypt) {
+    // The bound ensures that |max_out| fits in an |int|.
+    if (inlen == 0 || inlen > INT_MAX - 15) {
+      return -1;
+    }
+    max_out = ((inlen + 7) & ~(size_t)7) + 8;
+  } else {
+    if (inlen < 16 || inlen > INT_MAX || inlen % 8 != 0) {
+      return -1;
+    }
+    max_out = inlen - 8;
+  }
+
+  // As in OpenSSL, a NULL |out| queries the maximum output length.
+  if (out == NULL) {
+    return (int)max_out;
+  }
+
+  // See |aes_wrap_cipher| for why the service indicator is locked.
+  int ok;
+  size_t out_len;
+  FIPS_service_indicator_lock_state();
+  if (ctx->encrypt) {
+    ok = AES_wrap_key_padded(&wctx->ks.ks, out, &out_len, max_out, in, inlen);
+  } else {
+    ok = AES_unwrap_key_padded(&wctx->ks.ks, out, &out_len, max_out, in, inlen);
+  }
+  FIPS_service_indicator_unlock_state();
+  return ok ? (int)out_len : -1;
+}
+
 DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_128_cbc) {
   memset(out, 0, sizeof(EVP_CIPHER));
 
@@ -919,6 +974,48 @@ DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_256_wrap) {
                EVP_CIPH_FLAG_CUSTOM_CIPHER | EVP_CIPH_ALWAYS_CALL_INIT;
   out->init = aes_wrap_init_key;
   out->cipher = aes_wrap_cipher;
+}
+
+DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_128_wrap_pad) {
+  memset(out, 0, sizeof(EVP_CIPHER));
+
+  out->nid = NID_id_aes128_wrap_pad;
+  out->block_size = 8;
+  out->key_len = 16;
+  out->iv_len = sizeof(kWrapPadIV);
+  out->ctx_size = sizeof(EVP_AES_WRAP_CTX);
+  out->flags = EVP_CIPH_WRAP_MODE | EVP_CIPH_CUSTOM_IV |
+               EVP_CIPH_FLAG_CUSTOM_CIPHER | EVP_CIPH_ALWAYS_CALL_INIT;
+  out->init = aes_wrap_pad_init_key;
+  out->cipher = aes_wrap_pad_cipher;
+}
+
+DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_192_wrap_pad) {
+  memset(out, 0, sizeof(EVP_CIPHER));
+
+  out->nid = NID_id_aes192_wrap_pad;
+  out->block_size = 8;
+  out->key_len = 24;
+  out->iv_len = sizeof(kWrapPadIV);
+  out->ctx_size = sizeof(EVP_AES_WRAP_CTX);
+  out->flags = EVP_CIPH_WRAP_MODE | EVP_CIPH_CUSTOM_IV |
+               EVP_CIPH_FLAG_CUSTOM_CIPHER | EVP_CIPH_ALWAYS_CALL_INIT;
+  out->init = aes_wrap_pad_init_key;
+  out->cipher = aes_wrap_pad_cipher;
+}
+
+DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_256_wrap_pad) {
+  memset(out, 0, sizeof(EVP_CIPHER));
+
+  out->nid = NID_id_aes256_wrap_pad;
+  out->block_size = 8;
+  out->key_len = 32;
+  out->iv_len = sizeof(kWrapPadIV);
+  out->ctx_size = sizeof(EVP_AES_WRAP_CTX);
+  out->flags = EVP_CIPH_WRAP_MODE | EVP_CIPH_CUSTOM_IV |
+               EVP_CIPH_FLAG_CUSTOM_CIPHER | EVP_CIPH_ALWAYS_CALL_INIT;
+  out->init = aes_wrap_pad_init_key;
+  out->cipher = aes_wrap_pad_cipher;
 }
 
 DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_256_gcm) {
