@@ -330,6 +330,25 @@ OPENSSL_EXPORT int SSL_has_pending(const SSL *ssl);
 // also return zero on write failure, so zero alone cannot distinguish success
 // from failure with such BIOs.
 //
+// In DTLS 1.3, |SSL_write| first writes any pending ACK or handshake flight,
+// such as a KeyUpdate queued by |SSL_key_update| or sent in response to the
+// peer's. If that blocks on the transport, it fails with |SSL_ERROR_WANT_WRITE|
+// and can be retried.
+//
+// If the peer sent a KeyUpdate with |SSL_KEY_UPDATE_REQUESTED|, DTLS 1.3 must
+// send a KeyUpdate of its own before the next application data record (RFC
+// 8446, section 4.6.3). Only one flight may be outstanding, so the response can
+// be queued behind a flight the peer has not yet ACKed, such as a server's
+// NewSessionTicket. While the response is queued, |SSL_write| with a non-zero
+// |num| does not write application data. It reads from the transport until the
+// ACK arrives and the response is written. If no input is available, it fails
+// with |SSL_ERROR_WANT_READ|; the caller should wait for the transport to be
+// readable, call |DTLSv1_handle_timeout| when |DTLSv1_get_timeout| expires, and
+// retry. It also fails with |SSL_ERROR_WANT_READ| if application data from the
+// peer is received first, which the caller should consume with |SSL_read|. A
+// zero-length |SSL_write| never waits. A KeyUpdate queued by |SSL_key_update|
+// does not hold application data.
+//
 // TODO(davidben): Ensure 0 is only returned on transport EOF.
 // https://crbug.com/466303.
 OPENSSL_EXPORT int SSL_write(SSL *ssl, const void *buf, int num);
@@ -383,7 +402,11 @@ OPENSSL_EXPORT int SSL_write_ex(SSL *s, const void *buf, size_t num,
 //
 // In DTLS 1.3, the message is queued behind any handshake messages that the
 // peer has not yet acknowledged and is sent once they are. The sending keys
-// change when the peer acknowledges the KeyUpdate, not when it is queued. See
+// change when the peer acknowledges the KeyUpdate, not when it is queued. A
+// queued message is sent by |SSL_write| (including a zero-length one) or
+// |SSL_read| once the ACK has been processed, and an |SSL_write| of
+// application data does not wait for it. |SSL_write| does wait when the
+// KeyUpdate is a response the peer requested; see |SSL_write|. See
 // |SSL_is_dtls_handshake_idle|.
 OPENSSL_EXPORT int SSL_key_update(SSL *ssl, int request_type);
 
