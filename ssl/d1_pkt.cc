@@ -246,6 +246,16 @@ int dtls1_write_app_data(SSL *ssl, bool *out_needs_handshake,
     return -1;
   }
 
+  // In DTLS 1.3, flush any pending ACK or flight, such as a KeyUpdate, before
+  // sealing application data. Otherwise a KeyUpdate would only be sent from
+  // |SSL_read|. This also makes a zero-length |SSL_write| flush a KeyUpdate.
+  if (ssl_protocol_version(ssl) >= TLS1_3_VERSION) {
+    int flush_ret = ssl->method->flush(ssl);
+    if (flush_ret <= 0) {
+      return flush_ret;
+    }
+  }
+
   if (in.empty()) {
     *out_bytes_written = 0;
     return 1;
