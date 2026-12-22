@@ -264,6 +264,7 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
     ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul.S
     ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul_alt.S
     ${S2N_BIGNUM_DIR}/p521/bignum_inv_p521.S
+    ${S2N_BIGNUM_DIR}/p521/bignum_inv_n521.S
 
     ${S2N_BIGNUM_DIR}/curve25519/bignum_mod_n25519.S
     ${S2N_BIGNUM_DIR}/curve25519/bignum_neg_p25519.S
@@ -302,11 +303,6 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
                 ${S2N_BIGNUM_DIR}/curve25519/curve25519_x25519_byte_alt.S
                 ${S2N_BIGNUM_DIR}/curve25519/curve25519_x25519base_byte.S
                 ${S2N_BIGNUM_DIR}/curve25519/curve25519_x25519base_byte_alt.S
-    )
-
-    # Constant-time inversion modulo the P-521 group order (aarch64 only).
-    list(APPEND BCM_ASM_SOURCES
-                ${S2N_BIGNUM_DIR}/p521/bignum_inv_n521.S
     )
 
     # Big integer arithmetics using s2n-bignum
@@ -450,6 +446,7 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul.S
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul_alt.S
         ${S2N_BIGNUM_DIR}/p521/bignum_inv_p521.S
+        ${S2N_BIGNUM_DIR}/p521/bignum_inv_n521.S
       )
     endif()
   endif()

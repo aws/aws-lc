@@ -377,7 +377,7 @@ extern void bignum_inv_p256(uint64_t z[4],const uint64_t x[4]);
 /* Input x[6]; output z[6] */
 extern void bignum_inv_p384(uint64_t z[6],const uint64_t x[6]);
 
-/* Modular inverse modulo n_521 = group order of NIST P-521 (AArch64 only) */
+/* Modular inverse modulo n_521 = group order of NIST P-521 */
 /* Input x[9]; output z[9] */
 extern void bignum_inv_n521(uint64_t z[9],const uint64_t x[9]);
 
