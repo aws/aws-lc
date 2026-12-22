@@ -250,6 +250,8 @@ static uint64_t get_fork_ube_generation_c11_atomic(void) {
   _Atomic uint32_t *const flag_ptr = fork_detect_addr;
   struct CRYPTO_STATIC_MUTEX *const lock = &fork_detect_ube_lock;
 
+  // Load the flag before |fgn|. Reading |fgn| first could return the parent's
+  // generation if another thread rearms the flag between the two reads.
   if (atomic_load_explicit(flag_ptr, memory_order_acquire) != 0) {
     return fgn;
   }
