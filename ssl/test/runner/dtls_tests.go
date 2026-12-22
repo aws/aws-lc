@@ -97,6 +97,10 @@ var shortTimeouts = []time.Duration{
 	60 * time.Second,
 }
 
+// dtlsPrevEpochExpiration is how long before the shim releases old epochs. Add
+// an extra second to allow the shim to be less precise.
+const dtlsPrevEpochExpiration = 4*time.Minute + 1*time.Second
+
 func addDTLSRetransmitTests() {
 	for _, shortTimeout := range []bool{false, true} {
 		for _, vers := range allVersions(dtls) {
@@ -108,6 +112,38 @@ func addDTLSRetransmitTests() {
 				suffix += "-Short"
 				flags = append(flags, "-initial-timeout-duration-ms", "250")
 				useTimeouts = shortTimeouts
+			}
+
+			// Testing NewSessionTicket is tricky. First, BoringSSL sends two
+			// tickets in a row. These are conceptually separate flights, but we
+			// test them as one flight. Second, these tickets are sent
+			// concurrently with the runner's first test message. The shim's
+			// reply will come in before any retransmit challenges.
+			// handleNewSessionTicket corrects for both effects.
+			handleNewSessionTicket := func(f ACKFlightFunc) ACKFlightFunc {
+				if vers.version < VersionTLS13 {
+					return f
+				}
+				return func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+					// BoringSSL sends two NewSessionTickets in a row.
+					if received[0].Type == typeNewSessionTicket && len(received) < 2 {
+						c.MergeIntoNextFlight()
+						return
+					}
+					// NewSessionTicket is sent in parallel with the runner's
+					// first application data. Consume the shim's reply.
+					testMessage := makeTestMessage(0, 32)
+					if received[0].Type == typeNewSessionTicket {
+						c.ReadAppData(c.InEpoch(), expectedReply(testMessage))
+					}
+					// Run the test, without any stray messages in the way.
+					f(c, prev, received, records)
+					// The test loop is expecting a reply to the first message.
+					// Prime the shim to send it again.
+					if received[0].Type == typeNewSessionTicket {
+						c.WriteAppData(c.OutEpoch(), testMessage)
+					}
+				}
 			}
 
 			// In all versions, the sender will retransmit the whole flight if
@@ -126,10 +162,19 @@ func addDTLSRetransmitTests() {
 				// Finally release the whole flight to the shim.
 				c.WriteFlight(next)
 			}
-			ackFlightBasic := func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+			ackFlightBasic := handleNewSessionTicket(func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
 				if vers.version >= VersionTLS13 {
-					// TODO(crbug.com/42290594): Implement retransmitting the
-					// final flight in DTLS 1.3.
+					// In DTLS 1.3, final flights (either handshake or post-handshake)
+					// are retransmited until ACKed. Exercise every timeout but
+					// the last one (which would fail the connection).
+					for _, t := range useTimeouts[:len(useTimeouts)-1] {
+						c.ExpectNextTimeout(t)
+						c.AdvanceClock(t)
+						c.ReadRetransmit()
+					}
+					c.ExpectNextTimeout(useTimeouts[len(useTimeouts)-1])
+					// Finally ACK the flight.
+					c.WriteACK(c.OutEpoch(), records)
 					return
 				}
 				// In DTLS 1.2, the final flight is retransmitted on receipt of
@@ -139,7 +184,7 @@ func addDTLSRetransmitTests() {
 					c.WriteFlight(prev)
 					c.ReadRetransmit()
 				}
-			}
+			})
 			testCases = append(testCases, testCase{
 				protocol: dtls,
 				name:     "DTLS-Retransmit-Client-Basic" + suffix,
@@ -257,9 +302,7 @@ func addDTLSRetransmitTests() {
 							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 								msg := next[0]
 								if msg.Type != typeServerHello {
-									// TODO(crbug.com/42290594): Do not manipulate NewSessionTicket
-									// flights for now. The shim actually does now ACK those on a
-									// timer, but we'll need to test those more explicitly.
+									// Post-handshake is tested separately.
 									c.WriteFlight(next)
 									return
 								}
@@ -410,9 +453,10 @@ func addDTLSRetransmitTests() {
 							MaxHandshakeRecordLength: 512,
 							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 								if len(received) > 0 {
+									ackEpoch := received[len(received)-1].Epoch
 									c.ExpectNextTimeout(useTimeouts[0])
-									c.WriteACK(c.OutEpoch(), records)
-									// After ACKing everything, the shim should stop the timer
+									c.WriteACK(ackEpoch, records)
+									// After everything is ACKed, the shim should stop the timer
 									// and wait for the next flight.
 									c.ExpectNoNextTimeout()
 									for _, t := range useTimeouts {
@@ -421,6 +465,16 @@ func addDTLSRetransmitTests() {
 								}
 								c.WriteFlight(next)
 							},
+							ACKFlightDTLS: handleNewSessionTicket(func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+								ackEpoch := received[len(received)-1].Epoch
+								c.ExpectNextTimeout(useTimeouts[0])
+								c.WriteACK(ackEpoch, records)
+								// After everything is ACKed, the shim should stop the timer.
+								c.ExpectNoNextTimeout()
+								for _, t := range useTimeouts {
+									c.AdvanceClock(t)
+								}
+							}),
 							SequenceNumberMapping: func(in uint64) uint64 {
 								// Perturb sequence numbers to test that ACKs are sorted.
 								return in ^ 63
@@ -450,9 +504,10 @@ func addDTLSRetransmitTests() {
 							MaxPacketLength: 512,
 							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 								if len(received) > 0 {
+									ackEpoch := received[len(received)-1].Epoch
 									for _, t := range useTimeouts[:len(useTimeouts)-1] {
 										if len(records) > 0 {
-											c.WriteACK(c.OutEpoch(), []DTLSRecordNumberInfo{records[len(records)-1]})
+											c.WriteACK(ackEpoch, []DTLSRecordNumberInfo{records[len(records)-1]})
 										}
 										c.AdvanceClock(t)
 										records = c.ReadRetransmit()
@@ -460,6 +515,16 @@ func addDTLSRetransmitTests() {
 								}
 								c.WriteFlight(next)
 							},
+							ACKFlightDTLS: handleNewSessionTicket(func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+								ackEpoch := received[len(received)-1].Epoch
+								for _, t := range useTimeouts[:len(useTimeouts)-1] {
+									if len(records) > 0 {
+										c.WriteACK(ackEpoch, []DTLSRecordNumberInfo{records[len(records)-1]})
+									}
+									c.AdvanceClock(t)
+									records = c.ReadRetransmit()
+								}
+							}),
 						},
 					},
 					shimCertificate: &rsaChainCertificate,
@@ -479,9 +544,10 @@ func addDTLSRetransmitTests() {
 							MaxPacketLength: 512,
 							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 								if len(received) > 0 {
+									ackEpoch := received[len(received)-1].Epoch
 									for _, t := range useTimeouts[:len(useTimeouts)-1] {
 										if len(records) > 0 {
-											c.WriteACK(c.OutEpoch(), []DTLSRecordNumberInfo{records[0]})
+											c.WriteACK(ackEpoch, []DTLSRecordNumberInfo{records[0]})
 										}
 										c.AdvanceClock(t)
 										records = c.ReadRetransmit()
@@ -489,6 +555,16 @@ func addDTLSRetransmitTests() {
 								}
 								c.WriteFlight(next)
 							},
+							ACKFlightDTLS: handleNewSessionTicket(func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+								ackEpoch := received[len(received)-1].Epoch
+								for _, t := range useTimeouts[:len(useTimeouts)-1] {
+									if len(records) > 0 {
+										c.WriteACK(ackEpoch, []DTLSRecordNumberInfo{records[0]})
+									}
+									c.AdvanceClock(t)
+									records = c.ReadRetransmit()
+								}
+							}),
 						},
 					},
 					shimCertificate: &rsaChainCertificate,
@@ -508,13 +584,14 @@ func addDTLSRetransmitTests() {
 							MaxPacketLength: 512,
 							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 								if len(received) > 0 {
+									ackEpoch := received[len(received)-1].Epoch
 									for i, t := range useTimeouts[:len(useTimeouts)-1] {
 										if len(records) > 0 {
 											ack := make([]DTLSRecordNumberInfo, 0, (len(records)+2)/3)
 											for i := 0; i < len(records); i += 3 {
 												ack = append(ack, records[i])
 											}
-											c.WriteACK(c.OutEpoch(), ack)
+											c.WriteACK(ackEpoch, ack)
 										}
 										// Change the MTU every iteration, to make the fragment
 										// patterns more complex.
@@ -525,6 +602,16 @@ func addDTLSRetransmitTests() {
 								}
 								c.WriteFlight(next)
 							},
+							ACKFlightDTLS: handleNewSessionTicket(func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+								ackEpoch := received[len(received)-1].Epoch
+								for _, t := range useTimeouts[:len(useTimeouts)-1] {
+									if len(records) > 0 {
+										c.WriteACK(ackEpoch, []DTLSRecordNumberInfo{records[0]})
+									}
+									c.AdvanceClock(t)
+									records = c.ReadRetransmit()
+								}
+							}),
 						},
 					},
 					shimCertificate: &rsaChainCertificate,
@@ -542,16 +629,29 @@ func addDTLSRetransmitTests() {
 							SendHelloRetryRequestCookie: []byte("cookie"),
 							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 								if len(received) > 0 {
+									ackEpoch := received[len(received)-1].Epoch
 									// Keep ACKing the same record over and over.
-									c.WriteACK(c.OutEpoch(), records[:1])
+									c.WriteACK(ackEpoch, records[:1])
 									c.AdvanceClock(useTimeouts[0])
 									c.ReadRetransmit()
-									c.WriteACK(c.OutEpoch(), records[:1])
+									c.WriteACK(ackEpoch, records[:1])
 									c.AdvanceClock(useTimeouts[1])
 									c.ReadRetransmit()
 								}
 								c.WriteFlight(next)
 							},
+							ACKFlightDTLS: handleNewSessionTicket(func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+								ackEpoch := received[len(received)-1].Epoch
+								// Keep ACKing the same record over and over.
+								c.WriteACK(ackEpoch, records[:1])
+								c.AdvanceClock(useTimeouts[0])
+								c.ReadRetransmit()
+								c.WriteACK(ackEpoch, records[:1])
+								c.AdvanceClock(useTimeouts[1])
+								c.ReadRetransmit()
+								// ACK everything to clear the timer.
+								c.WriteACK(ackEpoch, records)
+							}),
 						},
 					},
 					flags: flags,
@@ -559,7 +659,7 @@ func addDTLSRetransmitTests() {
 
 				// When ACKing ServerHello..Finished, the ServerHello might be
 				// ACKed at epoch 0 or epoch 2, depending on how far the client
-				// received. Test tha epoch 0 is allowed by ACKing each packet
+				// received. Test that epoch 0 is allowed by ACKing each packet
 				// at the record it was received.
 				testCases = append(testCases, testCase{
 					protocol: dtls,
@@ -585,8 +685,8 @@ func addDTLSRetransmitTests() {
 					flags: flags,
 				})
 
-				// However, records may not be ACKed at lower epoch than they
-				// were received.
+				// However, records in the handshake may not be ACKed at lower
+				// epoch than they were received.
 				testCases = append(testCases, testCase{
 					protocol: dtls,
 					testType: serverTest,
@@ -649,10 +749,11 @@ func addDTLSRetransmitTests() {
 							MaxPacketLength: 512,
 							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 								if len(received) > 0 {
-									c.WriteACK(c.OutEpoch(), records[len(records)/2:])
+									ackEpoch := received[len(received)-1].Epoch
+									c.WriteACK(ackEpoch, records[len(records)/2:])
 									c.AdvanceClock(useTimeouts[0])
 									c.ReadRetransmit()
-									c.WriteACK(c.OutEpoch(), records[:len(records)/2])
+									c.WriteACK(ackEpoch, records[:len(records)/2])
 									// Everything should be ACKed now. The shim should not
 									// retransmit anything.
 									c.AdvanceClock(useTimeouts[1])
@@ -746,17 +847,70 @@ func addDTLSRetransmitTests() {
 								// runner implicitly tests that the shim ACKs the Finished flight
 								// (or, in case, that it is does not), so this exercises the final
 								// ACK.
-								//
-								// TODO(crbug.com/42290594): Once we send partial ACKs, exercise
-								// those here.
 								for _, msg := range next {
 									shouldDiscard := DTLSFragment{Epoch: msg.Epoch, Sequence: 1000, ShouldDiscard: true}
 									c.WriteFragments([]DTLSFragment{shouldDiscard, msg.Fragment(0, len(msg.Data))})
+									// The shim has nothing to ACK and thus no ACK timer (which
+									// would be 1/4 of this value).
+									c.ExpectNextTimeout(useTimeouts[0])
 								}
 							},
 						},
 					},
 					flags: flags,
+				})
+
+				// The server must continue to ACK the Finished flight even after
+				// receiving application data from the client.
+				testCases = append(testCases, testCase{
+					protocol: dtls,
+					testType: serverTest,
+					name:     "DTLS-Retransmit-Server-ACKFinishedAfterAppData" + suffix,
+					config: Config{
+						MaxVersion: vers.version,
+						Bugs: ProtocolBugs{
+							// WriteFlightDTLS will handle consuming ACKs.
+							SkipImplicitACKRead: true,
+							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+								if next[len(next)-1].Type != typeFinished {
+									c.WriteFlight(next)
+									return
+								}
+
+								// Write Finished. The shim should ACK it immediately.
+								c.WriteFlight(next)
+								c.ReadACK(c.InEpoch())
+
+								// Exchange some application data.
+								msg := []byte("hello")
+								c.WriteAppData(c.OutEpoch(), msg)
+								c.ReadAppData(c.InEpoch(), expectedReply(msg))
+
+								// Act as if the ACK was dropped and retransmit Finished.
+								// The shim should process the retransmit from epoch 2 and
+								// ACK, although it has already received data at epoch 3.
+								c.WriteFlight(next)
+								ackTimeout := useTimeouts[0] / 4
+								c.AdvanceClock(ackTimeout)
+								c.ReadACK(c.InEpoch())
+
+								// Partially retransmit Finished. The shim should continue
+								// to ACK.
+								c.WriteFragments([]DTLSFragment{next[0].Fragment(0, 1)})
+								c.WriteFragments([]DTLSFragment{next[0].Fragment(1, 1)})
+								c.AdvanceClock(ackTimeout)
+								c.ReadACK(c.InEpoch())
+
+								// Eventually, the shim assumes we have received the ACK
+								// and drops epoch 2. Retransmits now go unanswered.
+								c.AdvanceClock(dtlsPrevEpochExpiration)
+								c.WriteFlight(next)
+							},
+						},
+					},
+					// Disable tickets on the shim to avoid NewSessionTicket
+					// interfering with the test callback.
+					flags: append(append([]string(nil), flags...), []string{"-no-ticket"}...),
 				})
 
 				// As a client, the shim must tolerate ACKs in response to its
@@ -780,7 +934,7 @@ func addDTLSRetransmitTests() {
 							MaxPacketLength:             512,
 							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 								if len(received) == 0 || received[0].Type != typeClientHello {
-									// Leave post-handshake flights alone.
+									// We test post-handshake flights separately.
 									c.WriteFlight(next)
 									return
 								}
@@ -849,6 +1003,34 @@ func addDTLSRetransmitTests() {
 								}
 								c.AdvanceClock(useTimeouts[len(useTimeouts)-1])
 							},
+						},
+					},
+					flags:         flags,
+					shouldFail:    true,
+					expectedError: ":READ_TIMEOUT_EXPIRED:",
+				})
+
+				// If the server never receives an ACK for NewSessionTicket, it
+				// is eventually fatal.
+				testCases = append(testCases, testCase{
+					testType: serverTest,
+					protocol: dtls,
+					name:     "DTLS-Retransmit-Server-NewSessionTicketTimeout" + suffix,
+					config: Config{
+						MaxVersion: vers.version,
+						Bugs: ProtocolBugs{
+							ACKFlightDTLS: handleNewSessionTicket(func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+								if received[0].Type != typeNewSessionTicket {
+									c.WriteACK(c.OutEpoch(), records)
+									return
+								}
+								// Time the peer out.
+								for _, t := range useTimeouts[:len(useTimeouts)-1] {
+									c.AdvanceClock(t)
+									c.ReadRetransmit()
+								}
+								c.AdvanceClock(useTimeouts[len(useTimeouts)-1])
+							}),
 						},
 					},
 					flags:         flags,
@@ -946,6 +1128,100 @@ func addDTLSRetransmitTests() {
 					},
 					flags: flags,
 				})
+
+				testCases = append(testCases, testCase{
+					protocol: dtls,
+					name:     "DTLS-Retransmit-Client-ACKPostHandshake" + suffix,
+					config: Config{
+						MaxVersion: vers.version,
+						Bugs: ProtocolBugs{
+							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+								if next[0].Type != typeNewSessionTicket {
+									c.WriteFlight(next)
+									return
+								}
+
+								// The test should try to send two NewSessionTickets in a row.
+								if len(next) != 2 {
+									panic("unexpected message count")
+								}
+
+								// Send part of first ticket post-handshake message.
+								first0, second0 := next[0].Split(len(next[0].Data) / 2)
+								first1, second1 := next[1].Split(len(next[1].Data) / 2)
+								c.WriteFragments([]DTLSFragment{first0})
+
+								// The shim should ACK on a timer.
+								c.ExpectNextTimeout(useTimeouts[0] / 4)
+								c.AdvanceClock(useTimeouts[0] / 4)
+								c.ReadACK(c.InEpoch())
+
+								// The shim is just waiting for us to retransmit.
+								c.ExpectNoNextTimeout()
+
+								// Send some more fragments.
+								c.WriteFragments([]DTLSFragment{first0, second1})
+
+								// The shim should ACK, again on a timer.
+								c.ExpectNextTimeout(useTimeouts[0] / 4)
+								c.AdvanceClock(useTimeouts[0] / 4)
+								c.ReadACK(c.InEpoch())
+								c.ExpectNoNextTimeout()
+
+								// Finish up both messages. We implicitly test if shim
+								// processed these messages by checking that it returned a new
+								// session.
+								c.WriteFragments([]DTLSFragment{first1, second0})
+
+								// The shim should ACK again, once the timer expires.
+								//
+								// TODO(crbug.com/42290594): Should the shim ACK immediately?
+								// Otherwise KeyUpdates are delayed, which will complicated
+								// downstream testing.
+								c.ExpectNextTimeout(useTimeouts[0] / 4)
+								c.AdvanceClock(useTimeouts[0] / 4)
+								c.ReadACK(c.InEpoch())
+								c.ExpectNoNextTimeout()
+							},
+						},
+					},
+					flags: flags,
+				})
+
+				testCases = append(testCases, testCase{
+					protocol: dtls,
+					name:     "DTLS-Retransmit-Client-ACKPostHandshakeTwice" + suffix,
+					config: Config{
+						MaxVersion: vers.version,
+						Bugs: ProtocolBugs{
+							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+								if next[0].Type != typeNewSessionTicket {
+									c.WriteFlight(next)
+									return
+								}
+
+								// The test should try to send two NewSessionTickets in a row.
+								if len(next) != 2 {
+									panic("unexpected message count")
+								}
+
+								// Send the flight. The shim should ACK it.
+								c.WriteFlight(next)
+								c.AdvanceClock(useTimeouts[0] / 4)
+								c.ReadACK(c.InEpoch())
+								c.ExpectNoNextTimeout()
+
+								// Retransmit the flight, as if we lost the ACK. The shim should
+								// ACK again.
+								c.WriteFlight(next)
+								c.AdvanceClock(useTimeouts[0] / 4)
+								c.ReadACK(c.InEpoch())
+								c.ExpectNoNextTimeout()
+							},
+						},
+					},
+					flags: flags,
+				})
 			}
 		}
 	}
@@ -981,7 +1257,14 @@ func addDTLSRetransmitTests() {
 		config: Config{
 			MaxVersion: VersionTLS12,
 			Bugs: ProtocolBugs{
-				RetransmitFinished: true,
+				WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+					c.WriteFlight(next)
+					for _, msg := range next {
+						if msg.Type == typeFinished {
+							c.WriteFlight([]DTLSMessage{msg})
+						}
+					}
+				},
 			},
 		},
 	})
@@ -995,7 +1278,14 @@ func addDTLSRetransmitTests() {
 		resumeConfig: &Config{
 			MaxVersion: VersionTLS12,
 			Bugs: ProtocolBugs{
-				RetransmitFinished: true,
+				WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+					c.WriteFlight(next)
+					for _, msg := range next {
+						if msg.Type == typeFinished {
+							c.WriteFlight([]DTLSMessage{msg})
+						}
+					}
+				},
 			},
 		},
 		resumeSession: true,
@@ -1040,6 +1330,78 @@ func addDTLSReorderTests() {
 					ReorderHandshakeFragments:       true,
 					MixCompleteMessageWithFragments: true,
 					MaxHandshakeRecordLength:        2,
+				},
+			},
+		})
+	}
+}
+
+func addDTLSFragmentWindowTests() {
+	for _, vers := range allVersions(dtls) {
+		// A handshake fragment with a sequence number exactly at the upper bound
+		// of the sliding window (handshake_read_seq + SSL_MAX_HANDSHAKE_FLIGHT,
+		// which is +7) should be silently discarded rather than triggering a
+		// fatal internal error alert.
+		testCases = append(testCases, testCase{
+			protocol: dtls,
+			testType: serverTest,
+			name:     "DTLS-FragmentWindow-UpperLimit-Discard-Server-" + vers.name,
+			config: Config{
+				MaxVersion: vers.version,
+				Bugs: ProtocolBugs{
+					WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+						for _, msg := range next {
+							if msg.Sequence == 0 && !msg.IsChangeCipherSpec {
+								// Injected future fragment with offset +7.
+								// Since SSL_MAX_HANDSHAKE_FLIGHT is 7, sequence + 7 is at the upper limit.
+								// This must be silently discarded by the shim.
+								shouldDiscard := DTLSFragment{
+									Epoch:         msg.Epoch,
+									Type:          msg.Type,
+									Sequence:      msg.Sequence + 7,
+									Offset:        0,
+									TotalLength:   len(msg.Data),
+									Data:          msg.Data,
+									ShouldDiscard: true,
+								}
+								c.WriteFragments([]DTLSFragment{shouldDiscard, msg.Fragment(0, len(msg.Data))})
+							} else {
+								c.WriteFragments([]DTLSFragment{msg.Fragment(0, len(msg.Data))})
+							}
+						}
+					},
+				},
+			},
+		})
+
+		testCases = append(testCases, testCase{
+			protocol: dtls,
+			testType: clientTest,
+			name:     "DTLS-FragmentWindow-UpperLimit-Discard-Client-" + vers.name,
+			config: Config{
+				MaxVersion: vers.version,
+				Bugs: ProtocolBugs{
+					PackHandshakeFragments: 4096,
+					WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+						for _, msg := range next {
+							if msg.Sequence == 0 && !msg.IsChangeCipherSpec {
+								// Injected future fragment with offset +7.
+								// This must be silently discarded by the shim.
+								shouldDiscard := DTLSFragment{
+									Epoch:         msg.Epoch,
+									Type:          msg.Type,
+									Sequence:      msg.Sequence + 7,
+									Offset:        0,
+									TotalLength:   len(msg.Data),
+									Data:          msg.Data,
+									ShouldDiscard: true,
+								}
+								c.WriteFragments([]DTLSFragment{shouldDiscard, msg.Fragment(0, len(msg.Data))})
+							} else {
+								c.WriteFragments([]DTLSFragment{msg.Fragment(0, len(msg.Data))})
+							}
+						}
+					},
 				},
 			},
 		})
