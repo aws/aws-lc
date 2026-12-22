@@ -9306,6 +9306,46 @@ TEST(X509Test, NamePrintMissingAttributeName) {
   }
 }
 
+// Regression test for https://github.com/aws/aws-lc/issues/3949: a
+// distinguished name carrying the X.520 organizationIdentifier attribute
+// (OID 2.5.4.97) must render by name under RFC 2253, matching OpenSSL,
+// rather than falling back to the numeric OID.
+TEST(X509Test, NamePrintOrganizationIdentifier) {
+  bssl::UniquePtr<X509_NAME> name(X509_NAME_new());
+  ASSERT_TRUE(name);
+  ASSERT_TRUE(X509_NAME_add_entry_by_NID(
+      name.get(), NID_organizationIdentifier, MBSTRING_ASC,
+      reinterpret_cast<const uint8_t *>("VATDE-123456789"), -1, /*loc=*/-1,
+      /*set=*/0));
+
+  // Re-encode and parse the name, mirroring how the attribute arrives from a
+  // certificate, and confirm the parsed OID resolves to the new NID.
+  uint8_t *der = nullptr;
+  int der_len = i2d_X509_NAME(name.get(), &der);
+  ASSERT_GT(der_len, 0);
+  bssl::UniquePtr<uint8_t> free_der(der);
+  const uint8_t *p = der;
+  bssl::UniquePtr<X509_NAME> parsed(d2i_X509_NAME(nullptr, &p, der_len));
+  ASSERT_TRUE(parsed);
+  ASSERT_EQ(1, X509_NAME_entry_count(parsed.get()));
+  const X509_NAME_ENTRY *entry = X509_NAME_get_entry(parsed.get(), 0);
+  ASSERT_TRUE(entry);
+  EXPECT_EQ(NID_organizationIdentifier,
+            OBJ_obj2nid(X509_NAME_ENTRY_get_object(entry)));
+
+  // RFC 2253 formatting uses the attribute name, not "2.5.4.97".
+  bssl::UniquePtr<BIO> bio(BIO_new(BIO_s_mem()));
+  ASSERT_TRUE(bio);
+  ASSERT_GE(X509_NAME_print_ex(bio.get(), parsed.get(), /*indent=*/0,
+                               XN_FLAG_RFC2253),
+            0);
+  const uint8_t *printed;
+  size_t printed_len;
+  ASSERT_TRUE(BIO_mem_contents(bio.get(), &printed, &printed_len));
+  EXPECT_EQ(std::string(printed, printed + printed_len),
+            "organizationIdentifier=VATDE-123456789");
+}
+
 TEST(X509Test, NamePrintLargeOutputOverflow) {
   // Each value dumps as '#' plus two hex digits per byte. Exercise overflow
   // when adding each part of the printed name, as well as exact-fit outputs.
