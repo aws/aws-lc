@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -215,6 +216,83 @@ TEST(InplaceVectorTest, ComplexType) {
   EXPECT_FALSE(vec_of_vecs5.TryPushBack(v));
 }
 
+TEST(InplaceVectorTest, EraseIf) {
+  // Test that EraseIf never causes a self-move, and also correctly works with
+  // a move-only type that cannot be default-constructed.
+  class NoSelfMove {
+   public:
+    explicit NoSelfMove(int v) : v_(new int(v)) {}
+    NoSelfMove(NoSelfMove &&other) { *this = std::move(other); }
+    NoSelfMove &operator=(NoSelfMove &&other) {
+      BSSL_CHECK(this != &other);
+      v_ = std::move(other.v_);
+      return *this;
+    }
+
+    int value() const { return *v_; }
+
+   private:
+    std::unique_ptr<int> v_;
+  };
+
+  InplaceVector<NoSelfMove, 8> vec;
+  auto reset = [&] {
+    vec.clear();
+    for (int i = 0; i < 8; i++) {
+      vec.PushBack(NoSelfMove(i));
+    }
+  };
+  auto expect = [&](const std::vector<int> &expected) {
+    ASSERT_EQ(vec.size(), expected.size());
+    for (size_t i = 0; i < vec.size(); i++) {
+      SCOPED_TRACE(i);
+      EXPECT_EQ(vec[i].value(), expected[i]);
+    }
+  };
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &) { return false; });
+  expect({0, 1, 2, 3, 4, 5, 6, 7});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &) { return true; });
+  expect({});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &v) { return v.value() < 4; });
+  expect({4, 5, 6, 7});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &v) { return v.value() >= 4; });
+  expect({0, 1, 2, 3});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &v) { return v.value() % 2 == 0; });
+  expect({1, 3, 5, 7});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &v) { return v.value() % 2 == 1; });
+  expect({0, 2, 4, 6});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &v) {
+    return 2 <= v.value() && v.value() <= 5;
+  });
+  expect({0, 1, 6, 7});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &v) { return v.value() == 0; });
+  expect({1, 2, 3, 4, 5, 6, 7});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &v) { return v.value() == 4; });
+  expect({0, 1, 2, 3, 5, 6, 7});
+
+  reset();
+  vec.EraseIf([](const NoSelfMove &v) { return v.value() == 7; });
+  expect({0, 1, 2, 3, 4, 5, 6});
+}
+
 TEST(InplaceVectorDeathTest, BoundsChecks) {
   InplaceVector<int, 4> vec;
   // The vector is currently empty.
@@ -232,6 +310,190 @@ TEST(InplaceVectorDeathTest, BoundsChecks) {
   EXPECT_DEATH_IF_SUPPORTED(vec.CopyFrom(too_much_data), "");
   vec.Resize(4);
   EXPECT_DEATH_IF_SUPPORTED(vec.PushBack(42), "");
+}
+
+TEST(DTLSMessageBitmapTest, Basic) {
+  // expect_bitmap checks that |b|'s unmarked bits are those listed in |ranges|.
+  // Each element of |ranges| must be non-empty and non-overlapping, and
+  // |ranges| must be sorted.
+  auto expect_bitmap = [](const DTLSMessageBitmap &b,
+                          const std::vector<DTLSMessageBitmap::Range> &ranges) {
+    EXPECT_EQ(ranges.empty(), b.IsComplete());
+    size_t start = 0;
+    for (const auto &r : ranges) {
+      for (; start < r.start; start++) {
+        SCOPED_TRACE(start);
+        EXPECT_EQ(b.NextUnmarkedRange(start), r);
+      }
+      for (; start < r.end; start++) {
+        SCOPED_TRACE(start);
+        EXPECT_EQ(b.NextUnmarkedRange(start),
+                  (DTLSMessageBitmap::Range{start, r.end}));
+      }
+    }
+    EXPECT_TRUE(b.NextUnmarkedRange(start).empty());
+    EXPECT_TRUE(b.NextUnmarkedRange(start + 1).empty());
+    EXPECT_TRUE(b.NextUnmarkedRange(start + 42).empty());
+
+    // This is implied from the previous checks, but NextUnmarkedRange should
+    // work as an iterator to reconstruct the ranges.
+    std::vector<DTLSMessageBitmap::Range> got_ranges;
+    for (auto r = b.NextUnmarkedRange(0); !r.empty();
+         r = b.NextUnmarkedRange(r.end)) {
+      got_ranges.push_back(r);
+    }
+    EXPECT_EQ(ranges, got_ranges);
+  };
+
+  // Initially, the bitmap is empty (fully marked).
+  DTLSMessageBitmap bitmap;
+  expect_bitmap(bitmap, {});
+
+  // It can also be initialized to the empty message and marked.
+  ASSERT_TRUE(bitmap.Init(0));
+  expect_bitmap(bitmap, {});
+  bitmap.MarkRange(0, 0);
+  expect_bitmap(bitmap, {});
+
+  // Track 100 bits and mark byte by byte.
+  ASSERT_TRUE(bitmap.Init(100));
+  expect_bitmap(bitmap, {{0, 100}});
+  for (size_t i = 0; i < 100; i++) {
+    SCOPED_TRACE(i);
+    bitmap.MarkRange(i, i + 1);
+    if (i < 99) {
+      expect_bitmap(bitmap, {{i + 1, 100}});
+    } else {
+      expect_bitmap(bitmap, {});
+    }
+  }
+
+  // Do the same but in reverse.
+  ASSERT_TRUE(bitmap.Init(100));
+  expect_bitmap(bitmap, {{0, 100}});
+  for (size_t i = 100; i > 0; i--) {
+    SCOPED_TRACE(i);
+    bitmap.MarkRange(i - 1, i);
+    if (i > 1) {
+      expect_bitmap(bitmap, {{0, i - 1}});
+    } else {
+      expect_bitmap(bitmap, {});
+    }
+  }
+
+  // Overlapping ranges are fine.
+  ASSERT_TRUE(bitmap.Init(100));
+  expect_bitmap(bitmap, {{0, 100}});
+  for (size_t i = 0; i < 100; i++) {
+    SCOPED_TRACE(i);
+    bitmap.MarkRange(i / 2, i + 1);
+    if (i < 99) {
+      expect_bitmap(bitmap, {{i + 1, 100}});
+    } else {
+      expect_bitmap(bitmap, {});
+    }
+  }
+
+  // Mark the middle chunk of every power of 3.
+  ASSERT_TRUE(bitmap.Init(100));
+  bitmap.MarkRange(1, 2);
+  bitmap.MarkRange(3, 6);
+  bitmap.MarkRange(9, 18);
+  bitmap.MarkRange(27, 54);
+  bitmap.MarkRange(81, 162);
+  expect_bitmap(bitmap, {{0, 1}, {2, 3}, {6, 9}, {18, 27}, {54, 81}});
+
+  // Mark most of the chunk shifted down a bit, so it both overlaps the previous
+  // and also leaves some of the right chunks unmarked.
+  bitmap.MarkRange(6 - 2, 9 - 2);
+  bitmap.MarkRange(18 - 4, 27 - 4);
+  bitmap.MarkRange(54 - 8, 81 - 8);
+  expect_bitmap(bitmap,
+                {{0, 1}, {2, 3}, {9 - 2, 9}, {27 - 4, 27}, {81 - 8, 81}});
+
+  // Re-mark things that have already been marked.
+  bitmap.MarkRange(1, 2);
+  bitmap.MarkRange(3, 6);
+  bitmap.MarkRange(9, 18);
+  bitmap.MarkRange(27, 54);
+  bitmap.MarkRange(81, 162);
+  expect_bitmap(bitmap,
+                {{0, 1}, {2, 3}, {9 - 2, 9}, {27 - 4, 27}, {81 - 8, 81}});
+
+  // Moves should work.
+  DTLSMessageBitmap bitmap2 = std::move(bitmap);
+  expect_bitmap(bitmap, {});
+  expect_bitmap(bitmap2,
+                {{0, 1}, {2, 3}, {9 - 2, 9}, {27 - 4, 27}, {81 - 8, 81}});
+
+  // Mark everything in two large ranges.
+  bitmap2.MarkRange(27 - 2, 100);
+  expect_bitmap(bitmap2, {{0, 1}, {2, 3}, {9 - 2, 9}, {27 - 4, 27 - 2}});
+  bitmap2.MarkRange(0, 50);
+  expect_bitmap(bitmap2, {});
+}
+
+TEST(MRUQueueTest, Basic) {
+  // Use a complex type to confirm the queue handles them correctly.
+  MRUQueue<std::unique_ptr<int>, 8> queue;
+  auto expect_queue = [&](const std::vector<int> &expected) {
+    EXPECT_EQ(queue.size(), expected.size());
+    EXPECT_EQ(queue.empty(), expected.empty());
+    std::vector<int> queue_values;
+    for (size_t i = 0; i < queue.size(); i++) {
+      queue_values.push_back(*queue[i]);
+    }
+    EXPECT_EQ(queue_values, expected);
+  };
+
+  expect_queue({});
+  queue.PushBack(std::unique_ptr<int>(new int(1)));
+  expect_queue({1});
+  queue.PushBack(std::unique_ptr<int>(new int(2)));
+  expect_queue({1, 2});
+  queue.PushBack(std::unique_ptr<int>(new int(3)));
+  expect_queue({1, 2, 3});
+  queue.PushBack(std::unique_ptr<int>(new int(4)));
+  expect_queue({1, 2, 3, 4});
+  queue.PushBack(std::unique_ptr<int>(new int(5)));
+  expect_queue({1, 2, 3, 4, 5});
+  queue.PushBack(std::unique_ptr<int>(new int(6)));
+  expect_queue({1, 2, 3, 4, 5, 6});
+  queue.PushBack(std::unique_ptr<int>(new int(7)));
+  expect_queue({1, 2, 3, 4, 5, 6, 7});
+  queue.PushBack(std::unique_ptr<int>(new int(8)));
+  expect_queue({1, 2, 3, 4, 5, 6, 7, 8});
+
+  // We are at capacity, so later additions will drop the start. Do more than 8
+  // insertions to test that the start index can wrap around.
+  queue.PushBack(std::unique_ptr<int>(new int(9)));
+  expect_queue({2, 3, 4, 5, 6, 7, 8, 9});
+  queue.PushBack(std::unique_ptr<int>(new int(10)));
+  expect_queue({3, 4, 5, 6, 7, 8, 9, 10});
+  queue.PushBack(std::unique_ptr<int>(new int(11)));
+  expect_queue({4, 5, 6, 7, 8, 9, 10, 11});
+  queue.PushBack(std::unique_ptr<int>(new int(12)));
+  expect_queue({5, 6, 7, 8, 9, 10, 11, 12});
+  queue.PushBack(std::unique_ptr<int>(new int(13)));
+  expect_queue({6, 7, 8, 9, 10, 11, 12, 13});
+  queue.PushBack(std::unique_ptr<int>(new int(14)));
+  expect_queue({7, 8, 9, 10, 11, 12, 13, 14});
+  queue.PushBack(std::unique_ptr<int>(new int(15)));
+  expect_queue({8, 9, 10, 11, 12, 13, 14, 15});
+  queue.PushBack(std::unique_ptr<int>(new int(16)));
+  expect_queue({9, 10, 11, 12, 13, 14, 15, 16});
+  queue.PushBack(std::unique_ptr<int>(new int(17)));
+  expect_queue({10, 11, 12, 13, 14, 15, 16, 17});
+
+  // Clearing the queue should not leave the start index in a bad place.
+  queue.Clear();
+  expect_queue({});
+  queue.PushBack(std::unique_ptr<int>(new int(1)));
+  expect_queue({1});
+  queue.PushBack(std::unique_ptr<int>(new int(2)));
+  expect_queue({1, 2});
+  queue.PushBack(std::unique_ptr<int>(new int(3)));
+  expect_queue({1, 2, 3});
 }
 
 
