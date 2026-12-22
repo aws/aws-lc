@@ -190,6 +190,15 @@ UniquePtr<T> MakeUnique(Args &&...args) {
 #define CONSTEXPR_ARRAY constexpr
 #endif
 
+// spans_alias returns one if |a| and |b| alias, and zero otherwise.
+template <typename T>
+inline int spans_alias(Span<const T> a, Span<const T> b) {
+  return buffers_alias(reinterpret_cast<const uint8_t *>(a.data()),
+                       a.size() * sizeof(T),
+                       reinterpret_cast<const uint8_t *>(b.data()),
+                       b.size() * sizeof(T));
+}
+
 // Array<T> is an owning array of elements of |T|.
 template <typename T>
 class Array {
@@ -294,7 +303,10 @@ class Array {
 
   // CopyFrom replaces the array with a newly-allocated copy of |in|. It returns
   // true on success and false on error.
+  //
+  // |in| may not alias |this|.
   bool CopyFrom(Span<const T> in) {
+    BSSL_CHECK(!spans_alias(Span<const T>(data_, size_), in));
     if (!InitForOverwrite(in.size())) {
       return false;
     }
@@ -377,6 +389,37 @@ class GrowableArray {
       return false;
     }
     size_ = in.size();
+    return true;
+  }
+
+  // Append copies |in| to the end of the array, growing if necessary. It
+  // returns false when allocation fails, in which case the array is unchanged.
+  bool Append(Span<const T> in) {
+    if (in.size() > array_.size() - size_) {
+      // Grow to at least double the current capacity, so that repeated appends
+      // are amortized, but never to less than is needed.
+      if (in.size() > std::numeric_limits<size_t>::max() - size_ ||
+          array_.size() > std::numeric_limits<size_t>::max() / 2) {
+        OPENSSL_PUT_ERROR(SSL, ERR_R_OVERFLOW);
+        return false;
+      }
+      size_t new_size = std::max(size_ + in.size(), array_.size() * 2);
+      // Not std::max: in C++11 that would odr-use |kDefaultSize|, which has no
+      // out-of-line definition.
+      if (new_size < kDefaultSize) {
+        new_size = kDefaultSize;
+      }
+      Array<T> new_array;
+      if (!new_array.Init(new_size)) {
+        return false;
+      }
+      for (size_t i = 0; i < size_; i++) {
+        new_array[i] = std::move(array_[i]);
+      }
+      array_ = std::move(new_array);
+    }
+    std::copy(in.begin(), in.end(), array_.data() + size_);
+    size_ += in.size();
     return true;
   }
 
@@ -514,7 +557,10 @@ class InplaceVector {
 
   // TryCopyFrom sets the vector to a copy of |in| and returns true, or returns
   // false if |in| is too large.
+  //
+  // |in| may not alias |this|.
   bool TryCopyFrom(Span<const T> in) {
+    BSSL_CHECK(!spans_alias(Span<const T>(data(), size()), in));
     if (in.size() > capacity()) {
       return false;
     }
@@ -3503,7 +3549,7 @@ class OPENSSL_EXPORT DTLSMessageBitmap {
   size_t first_unmarked_byte_ = 0;
 };
 
-struct hm_header_st {
+struct DTLSHandshakeHeader {
   uint8_t type;
   uint32_t msg_len;
   uint16_t seq;
@@ -3513,24 +3559,55 @@ struct hm_header_st {
 
 // An DTLSIncomingMessage is an incoming DTLS message, possibly not yet
 // assembled.
-struct DTLSIncomingMessage {
+class OPENSSL_EXPORT DTLSIncomingMessage {
+ public:
   static constexpr bool kAllowUniquePtr = true;
 
-  Span<uint8_t> msg() { return MakeSpan(data).subspan(DTLS1_HM_HEADER_LENGTH); }
-  Span<const uint8_t> msg() const {
-    return MakeSpan(data).subspan(DTLS1_HM_HEADER_LENGTH);
-  }
-  size_t msg_len() const { return msg().size(); }
+  explicit DTLSIncomingMessage(const DTLSHandshakeHeader &hdr);
 
-  // type is the type of the message.
-  uint8_t type = 0;
-  // seq is the sequence number of this message.
-  uint16_t seq = 0;
-  // data contains the message, including the message header of length
-  // |DTLS1_HM_HEADER_LENGTH|.
-  Array<uint8_t> data;
-  // reassembly tracks which parts of the message have been received.
-  DTLSMessageBitmap reassembly;
+  uint8_t type() const { return type_; }
+  uint16_t seq() const { return seq_; }
+  size_t msg_len() const { return msg_len_; }
+
+  // AddFragment adds the fragment to the incoming message. It returns true on
+  // success and false on error. The caller must have checked that |offset| and
+  // |data| fit in the message body.
+  bool AddFragment(uint32_t offset, Span<const uint8_t> data);
+
+  // IsComplete returns whether the incoming message is complete.
+  bool IsComplete() const;
+
+  // GetMessage sets |*out| to the message and returns true if it is complete.
+  // Otherwise, it returns false and leaves |*out| unchanged.
+  bool GetMessage(SSLMessage *out) const;
+
+  // HasReassemblyBuffer returns whether the message has switched from a list
+  // of fragments to a buffer of |msg_len| bytes plus a bitmap.
+  bool HasReassemblyBuffer() const { return !msg_.empty(); }
+
+ private:
+  // AddFragmentToBuffer copies a fragment into |msg_| and marks it in
+  // |reassembly_|. |HasReassemblyBuffer| must be true.
+  void AddFragmentToBuffer(uint32_t offset, Span<const uint8_t> data);
+
+  uint8_t type_;
+  uint16_t seq_;
+  uint32_t msg_len_;
+
+  // Before enough data has been received for the message to be complete, the
+  // message is stored in |fragments_|, which is proportional to total data
+  // received. Once the message might be complete, it switches to |msg_| and
+  // |reassembly_|, which are proportional to the final amount, and
+  // |fragments_| is freed.
+  //
+  // fragments_ contains fragment data in order of 24-bit offset, 24-bit
+  // length, data.
+  GrowableArray<uint8_t> fragments_;
+  // msg_ holds the message data, including |DTLS1_HM_HEADER_LENGTH| bytes of
+  // reconstructed header. It is empty until the switch.
+  Array<uint8_t> msg_;
+  // reassembly_ tracks which parts of |msg_| have been received.
+  DTLSMessageBitmap reassembly_;
 };
 
 struct DTLSOutgoingMessage {
@@ -3577,21 +3654,15 @@ struct DTLSTimer {
   // stopped.
   bool IsSet() const;
 
+  void UpdateDuration(uint64_t microseconds) { duration_ = microseconds; }
+
   // MicrosecondsRemaining returns the time remaining, in microseconds, at
   // |now|, or |kNever| if the timer is unset.
   uint64_t MicrosecondsRemaining(OPENSSL_timeval now) const;
 
  private:
-  // expire_time_ is the time when the timer expires, or zero if the timer is
-  // unset.
-  //
-  // TODO(crbug.com/366284846): This is an extremely inconvenient time
-  // representation. Switch libssl to something like a 64-bit count of
-  // microseconds. While it's decidedly past 1970 now, zero is a less obviously
-  // sound distinguished value for the monotonic clock, so maybe we should use a
-  // different distinguished time, like |INT64_MAX| in the microseconds
-  // representation.
-  OPENSSL_timeval expire_time_ = {0, 0};
+  uint64_t start_time_ = 0;
+  uint64_t duration_ = kNever;  // If set to kNever then this timer is unset.
 };
 
 // DTLS_MAX_EXTRA_WRITE_EPOCHS is the maximum number of additional write epochs
@@ -4126,7 +4197,7 @@ int dtls1_write_app_data(SSL *ssl, bool *out_needs_handshake,
 int dtls1_write_record(SSL *ssl, int type, Span<const uint8_t> in,
                        uint16_t epoch);
 
-bool dtls1_parse_fragment(CBS *cbs, struct hm_header_st *out_hdr,
+bool dtls1_parse_fragment(CBS *cbs, DTLSHandshakeHeader *out_hdr,
                           CBS *out_body);
 
 // DTLS1_MTU_TIMEOUTS is the maximum number of retransmit timeouts to expire
