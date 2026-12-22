@@ -1080,6 +1080,38 @@ TEST(CipherTest, AESDirectionChangeWithoutKey) {
   }
 }
 
+// |EVP_Cipher| fails on a length that is not a multiple of the block size.
+TEST(CipherTest, EVPCipherPartialBlock) {
+  const uint8_t kKey[32] = {0};
+  const uint8_t kIV[16] = {0};
+  uint8_t in[33] = {0}, out[33];
+  for (const EVP_CIPHER *cipher : {EVP_aes_128_ecb(), EVP_aes_128_cbc(),
+                                   EVP_aes_256_cbc(), EVP_des_ede3_cbc()}) {
+    SCOPED_TRACE(EVP_CIPHER_nid(cipher));
+    const size_t block_size = EVP_CIPHER_block_size(cipher);
+    for (int enc : {0, 1}) {
+      SCOPED_TRACE(enc);
+      bssl::ScopedEVP_CIPHER_CTX ctx;
+      ASSERT_TRUE(
+          EVP_CipherInit_ex(ctx.get(), cipher, nullptr, kKey, kIV, enc));
+      EXPECT_EQ(1, EVP_Cipher(ctx.get(), out, in, 2 * block_size));
+      for (size_t len : {size_t{1}, block_size - 1, block_size + 1}) {
+        SCOPED_TRACE(len);
+        ERR_clear_error();
+        EXPECT_EQ(0, EVP_Cipher(ctx.get(), out, in, len));
+        EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER,
+                                CIPHER_R_DATA_NOT_MULTIPLE_OF_BLOCK_LENGTH));
+      }
+    }
+  }
+
+  // Stream modes have a block size of one, so any length works.
+  bssl::ScopedEVP_CIPHER_CTX ctx;
+  ASSERT_TRUE(
+      EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_ctr(), nullptr, kKey, kIV));
+  EXPECT_EQ(1, EVP_Cipher(ctx.get(), out, in, 17));
+}
+
 static bool ChaCha20Poly1305IvValidate(size_t iv_size) {
   return iv_size == 12;
 }

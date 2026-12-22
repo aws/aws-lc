@@ -434,11 +434,8 @@ OPENSSL_EXPORT int EVP_DecryptFinal(EVP_CIPHER_CTX *ctx, uint8_t *out,
 // If |ctx|'s cipher does not have the |EVP_CIPH_FLAG_CUSTOM_CIPHER| flag, it
 // encrypts or decrypts |in_len| bytes from |in| and writes the resulting
 // |in_len| bytes to |out|. It returns one on success and zero on error.
-// |in_len| must be a multiple of the cipher's block size, or the behavior is
-// undefined.
-//
-// TODO(davidben): Rather than being undefined (it'll often round the length up
-// and likely read past the buffer), just fail the operation.
+// |in_len| must be a multiple of the cipher's block size; otherwise it fails
+// with |CIPHER_R_DATA_NOT_MULTIPLE_OF_BLOCK_LENGTH|.
 //
 // If |ctx|'s cipher has the |EVP_CIPH_FLAG_CUSTOM_CIPHER| flag, it runs in one
 // of two modes: If |in| is non-NULL, it behaves like |EVP_CipherUpdate|. If
