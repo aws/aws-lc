@@ -169,6 +169,7 @@ int EVP_read_pw_string(char *buf, int length, const char *prompt, int verify) {
 int EVP_read_pw_string_min(char *buf, int min_length, int length,
                            const char *prompt, int verify) {
   int ret = -1;
+  int console_opened = 0;
   char verify_buf[1024];
 
   if (!buf || min_length < 0 || min_length >= length) {
@@ -189,6 +190,7 @@ int EVP_read_pw_string_min(char *buf, int min_length, int length,
   if (!openssl_console_open()) {
     goto err;
   }
+  console_opened = 1;
 
   // Write initial password prompt
   if (!openssl_console_write(prompt)) {
@@ -223,9 +225,10 @@ int EVP_read_pw_string_min(char *buf, int min_length, int length,
     }
   }
 
-  openssl_console_close();
-
 err:
+  if (console_opened) {
+    openssl_console_close();
+  }
   openssl_console_release_mutex();
   OPENSSL_cleanse(verify_buf, sizeof(verify_buf));
   return ret;
