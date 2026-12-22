@@ -9,8 +9,12 @@ echo "Building CMake Version: ${CMAKE_VERSION:-unknown}"
 
 NUM_CPU_THREADS=$(grep -c ^processor /proc/cpuinfo)
 
-# At the moment this works fine for all versions, in the future build logic can be modified to
-# look at it ${CMAKE_VERSION}.
-./configure --prefix=/opt/cmake --system-curl --system-libarchive
+# Newer system curl headers define enum constants as long integers, which
+# breaks the CMake versions tested here (including 4.0). Use bundled curl.
+CONFIGURE_OPTS="--prefix=/opt/cmake --system-libarchive"
+
+echo "Using bundled curl for CMake ${CMAKE_VERSION}"
+
+./configure ${CONFIGURE_OPTS}
 make -j"${NUM_CPU_THREADS}"
 make install

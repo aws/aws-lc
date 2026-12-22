@@ -1,0 +1,12 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+rootProject.name='AWSLCAndroidTestRunner'
+rootProject.buildFileName = 'build-modern.gradle'
+include ':app'
+project(':app').buildFileName = 'build-modern.gradle'

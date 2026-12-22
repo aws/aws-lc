@@ -1,0 +1,47 @@
+Subject: [PATCH] Adapt ntlmclient DES calls for AWS-LC FIPS 4
+
+FIPS 4 uses a struct DES_cblock and const-qualifies DES inputs. Update the
+function pointers from the AWS-LC support patch and copy the NTLM byte
+arrays into typed blocks instead of passing incompatible pointers.
+
+diff --git a/deps/ntlmclient/crypt_openssl.c b/deps/ntlmclient/crypt_openssl.c
+--- a/deps/ntlmclient/crypt_openssl.c
++++ b/deps/ntlmclient/crypt_openssl.c
+@@ -184,6 +184,15 @@
+ 	ntlm_des_block *key)
+ {
+ 	DES_key_schedule keysched;
++#if defined(OPENSSL_IS_AWSLC)
++	DES_cblock des_key, des_plaintext, des_out;
++
++	memcpy(des_key.bytes, *key, sizeof(des_key.bytes));
++	memcpy(des_plaintext.bytes, *plaintext, sizeof(des_plaintext.bytes));
++	ntlm->crypt_ctx.des_set_key_fn(&des_key, &keysched);
++	ntlm->crypt_ctx.des_ecb_encrypt_fn(&des_plaintext, &des_out, &keysched, DES_ENCRYPT);
++	memcpy(*out, des_out.bytes, sizeof(des_out.bytes));
++#else
+ 
+ 	NTLM_UNUSED(ntlm);
+ 
+@@ -191,6 +200,7 @@
+ 
+ 	ntlm->crypt_ctx.des_set_key_fn(key, &keysched);
+ 	ntlm->crypt_ctx.des_ecb_encrypt_fn(plaintext, out, &keysched, DES_ENCRYPT);
++#endif
+ 
+ 	return true;
+ }
+diff --git a/deps/ntlmclient/crypt_openssl.h b/deps/ntlmclient/crypt_openssl.h
+--- a/deps/ntlmclient/crypt_openssl.h
++++ b/deps/ntlmclient/crypt_openssl.h
+@@ -66,8 +66,8 @@
+ 
+ 	void *openssl_handle;
+ 
+-	void (*des_ecb_encrypt_fn)(const_DES_cblock *input, DES_cblock *output, const DES_key_schedule *ks, int enc);
+-	int (*des_set_key_fn)(const_DES_cblock *key, DES_key_schedule *schedule);
++	void (*des_ecb_encrypt_fn)(const DES_cblock *input, DES_cblock *output, const DES_key_schedule *ks, int enc);
++	int (*des_set_key_fn)(const DES_cblock *key, DES_key_schedule *schedule);
+ 
+ 	uint32_t (*err_get_error_fn)(void);
+ 	const char *(*err_lib_error_string_fn)(uint32_t e);

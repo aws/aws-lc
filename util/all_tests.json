@@ -152,8 +152,10 @@
     ]
   },
   {
+    "comment": "Shard expensive CLI tests, including RSA key generation, to keep Valgrind runtime manageable.",
     "cmd": [
       "tool-openssl/tool_openssl_test"
-    ]
+    ],
+    "shard": true
   }
 ]

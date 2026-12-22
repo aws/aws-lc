@@ -65,19 +65,26 @@ mainSteps:
             curl "https://awscli.amazonaws.com/awscli-exe-linux-${AWS_CLI_PREFIX}64.zip" -o "awscliv2.zip"
             unzip -q awscliv2.zip
             ./aws/install
-            # Check if the source code is on S3, otherwise treat the source as a PR.
-            if [ "$(expr substr "$SOURCE" 1 16)" = "aws-lc-codebuild" ]; then
+            # Fetch the S3 archive or the exact Git commit selected by CodeBuild.
+            if [[ "$SOURCE" == "{S3_BUCKET}"* ]]; then
               aws s3api get-object --bucket {S3_BUCKET} --key "${SOURCE##{S3_BUCKET}/}" aws-lc-pr.zip
               unzip aws-lc-pr.zip
             else
-              git clone {SOURCE} aws-lc-pr
+              expected_commit="{COMMIT_ID}"
+              git init -q aws-lc-pr
               cd aws-lc-pr
-              git fetch origin pull/{PR_NUM}/head:temp
-              git checkout temp
-              git show
-              if [ "$(git log -n 1 --pretty=format:"%H")" != "{COMMIT_ID}" ]; then
+              git remote add origin "$SOURCE"
+              if ! git fetch --no-tags origin "$expected_commit"; then
+                echo "ERROR: Unable to fetch CodeBuild source commit ${expected_commit} from origin." >&2
                 exit 1
               fi
+              git checkout --detach FETCH_HEAD
+              actual_commit=$(git rev-parse HEAD)
+              if [ "$actual_commit" != "$expected_commit" ]; then
+                echo "ERROR: Expected CodeBuild source commit ${expected_commit}, got ${actual_commit}." >&2
+                exit 1
+              fi
+              git show
             fi
             
             # install docker if its not already installed

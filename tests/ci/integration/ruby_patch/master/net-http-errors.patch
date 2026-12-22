@@ -1,0 +1,12 @@
+diff --git a/test/net/http/test_https.rb b/test/net/http/test_https.rb
+--- a/test/net/http/test_https.rb
++++ b/test/net/http/test_https.rb
+@@ -204,7 +204,7 @@
+     ex = assert_raise(OpenSSL::SSL::SSLError){
+       http.request_get("/") {|res| }
+     }
+-    assert_match(/certificate verify failed/, ex.message)
++    assert_match(/certificate verify failed|CERTIFICATE_VERIFY_FAILED/, ex.message)
+   end
+ 
+   def test_verify_callback

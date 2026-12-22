@@ -557,7 +557,7 @@ elseif(FIPS_SHARED)
   # .data.rel.ro.local section which is discarded by our linker script and
   # results in undefined references when linking libcrypto.
   if(CMAKE_C_COMPILER_ID STREQUAL "GNU" AND
-     CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL "14" AND
+     NOT CMAKE_C_COMPILER_VERSION VERSION_LESS "14" AND
      CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
      ARCH STREQUAL "x86_64")
     target_compile_options(bcm_library PRIVATE -fno-tree-slp-vectorize)

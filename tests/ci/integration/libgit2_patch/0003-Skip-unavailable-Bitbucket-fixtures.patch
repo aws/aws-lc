@@ -1,0 +1,40 @@
+Subject: [PATCH] Skip unavailable Bitbucket clone fixtures
+
+Adapt the libgit2 CI portion of AWS-LC #3331 (c2f5a007be) to v1.9.4.
+The Bitbucket fixture rejects the checked-in test credentials. Clar's -x
+selector disables the whole clone suite even when given an individual
+case name, so skip only the three affected cases in the CI checkout.
+
+diff --git a/tests/libgit2/online/clone.c b/tests/libgit2/online/clone.c
+--- a/tests/libgit2/online/clone.c
++++ b/tests/libgit2/online/clone.c
+@@ -481,6 +481,8 @@ void test_online_clone__credentials_via_custom_headers(void)
+ 	git_str auth = GIT_STR_INIT;
+ 
++	cl_skip();
++
+ 	cl_git_pass(git_str_puts(&auth, "Authorization: Basic "));
+ 	cl_git_pass(git_str_encode_base64(&auth, creds, strlen(creds)));
+ 	g_options.fetch_opts.custom_headers.count = 1;
+ 	g_options.fetch_opts.custom_headers.strings = &auth.ptr;
+@@ -497,6 +499,8 @@ void test_online_clone__bitbucket_style(void)
+ 	};
+ 
++	cl_skip();
++
+ 	g_options.fetch_opts.callbacks.credentials = git_credential_userpass;
+ 	g_options.fetch_opts.callbacks.payload = &user_pass;
+ 
+ 	cl_git_pass(git_clone(&g_repo, BB_REPO_URL, "./foo", &g_options));
+@@ -511,9 +515,11 @@ void test_online_clone__bitbucket_uses_creds_in_url(void)
+ 	};
+ 
++	cl_skip();
++
+ 	g_options.fetch_opts.callbacks.credentials = git_credential_userpass;
+ 	g_options.fetch_opts.callbacks.payload = &user_pass;
+ 
+ 	/*
+ 	 * Correct user and pass are in the URL; the (incorrect) creds in
+ 	 * the `git_credential_userpass_payload` should be ignored.
+ 	 */
