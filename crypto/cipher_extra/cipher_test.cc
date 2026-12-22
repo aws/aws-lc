@@ -1112,6 +1112,52 @@ TEST(CipherTest, EVPCipherPartialBlock) {
   EXPECT_EQ(1, EVP_Cipher(ctx.get(), out, in, 17));
 }
 
+// The in-place uses that |EVP_EncryptUpdate| and |EVP_DecryptUpdate| document
+// as supported give the same result as separate buffers.
+TEST(CipherTest, InPlaceUpdate) {
+  const uint8_t kKey[16] = {1};
+  const uint8_t kIV[16] = {2};
+  std::vector<uint8_t> plaintext(64);
+  for (size_t i = 0; i < plaintext.size(); i++) {
+    plaintext[i] = static_cast<uint8_t>(i);
+  }
+
+  // Encrypt, with padding, in two calls of whole blocks.
+  std::vector<uint8_t> expected(plaintext.size() + 16), in_place = plaintext;
+  in_place.resize(expected.size());
+  int len1, len2, len3;
+  bssl::ScopedEVP_CIPHER_CTX ctx;
+  ASSERT_TRUE(
+      EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, kKey, kIV));
+  ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), expected.data(), &len1,
+                                plaintext.data(), 32));
+  ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), expected.data() + len1, &len2,
+                                plaintext.data() + 32, 32));
+  ASSERT_TRUE(
+      EVP_EncryptFinal_ex(ctx.get(), expected.data() + len1 + len2, &len3));
+  ASSERT_EQ(expected.size(), static_cast<size_t>(len1 + len2 + len3));
+
+  ASSERT_TRUE(
+      EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, kKey, kIV));
+  ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), in_place.data(), &len1,
+                                in_place.data(), 32));
+  ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), in_place.data() + 32, &len2,
+                                in_place.data() + 32, 32));
+  ASSERT_TRUE(EVP_EncryptFinal_ex(ctx.get(), in_place.data() + 64, &len3));
+  EXPECT_EQ(Bytes(expected), Bytes(in_place));
+
+  // Decrypt, with padding, in one call.
+  std::vector<uint8_t> decrypted = expected;
+  ASSERT_TRUE(
+      EVP_DecryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, kKey, kIV));
+  ASSERT_TRUE(EVP_DecryptUpdate(ctx.get(), decrypted.data(), &len1,
+                                decrypted.data(),
+                                static_cast<int>(decrypted.size())));
+  ASSERT_TRUE(EVP_DecryptFinal_ex(ctx.get(), decrypted.data() + len1, &len2));
+  decrypted.resize(static_cast<size_t>(len1 + len2));
+  EXPECT_EQ(Bytes(plaintext), Bytes(decrypted));
+}
+
 static bool ChaCha20Poly1305IvValidate(size_t iv_size) {
   return iv_size == 12;
 }

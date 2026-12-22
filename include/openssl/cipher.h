@@ -158,6 +158,11 @@ OPENSSL_EXPORT int EVP_DecryptInit_ex(EVP_CIPHER_CTX *ctx,
 // call, so |*out_len| may be zero. Across all data update and final calls, total
 // output is at most total input plus one block.
 //
+// |in| and |out| may be equal, and must not otherwise overlap. For block
+// ciphers, |in| may equal |out| only if no partial block is withheld from an
+// earlier call: that is, if each earlier call since |ctx| was configured passed
+// a multiple of the block size. Otherwise the output is undefined.
+//
 // If |ctx| is an AEAD cipher, e.g. |EVP_aes_128_gcm|, and |out| is NULL, this
 // function instead adds |in_len| bytes from |in| to the AAD and sets |*out_len|
 // to |in_len|. The AAD must be fully specified in this way before this function
@@ -186,6 +191,12 @@ OPENSSL_EXPORT int EVP_EncryptFinal_ex(EVP_CIPHER_CTX *ctx, uint8_t *out,
 // last block of ciphertext seen so far is withheld until a later call or
 // |EVP_DecryptFinal_ex| releases it, so |*out_len| may be zero. Across all data
 // update and final calls, total output is at most total input.
+//
+// |in| and |out| may be equal, and must not otherwise overlap. For block
+// ciphers with padding enabled, |in| may equal |out| only in the first call
+// since |ctx| was configured, because later calls first write the withheld
+// block to |out|. With padding disabled, the rule of |EVP_EncryptUpdate|
+// applies. Otherwise the output is undefined.
 //
 // If |ctx| is an AEAD cipher, e.g. |EVP_aes_128_gcm|, and |out| is NULL, this
 // function instead adds |in_len| bytes from |in| to the AAD and sets |*out_len|
