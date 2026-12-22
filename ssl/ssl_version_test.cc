@@ -3775,6 +3775,25 @@ TEST_P(KeyUpdateWriteTest, ResponseHeldProgressViaRead) {
   EXPECT_EQ(client_key_updates_, 1);
 }
 
+// Test that |SSL_write| alone sends a KeyUpdate that was queued behind a flight
+// the peer has already ACKed, even though the ACK has not been read yet.
+TEST_P(KeyUpdateWriteTest, WriteOnlyKeyUpdateBehindUnreadACK) {
+  ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+
+  // The client's Finished flight is ACKed by the server, but the client has not
+  // read the ACK, so the KeyUpdate is queued.
+  ASSERT_TRUE(SSL_key_update(client_.get(), SSL_KEY_UPDATE_NOT_REQUESTED));
+  EXPECT_FALSE(SSL_is_dtls_handshake_idle(client_.get()));
+
+  // |SSL_write| reads the ACK and sends the KeyUpdate before the data.
+  uint8_t byte = 21;
+  ASSERT_EQ(SSL_write(client_.get(), &byte, 1), 1);
+  byte = 0;
+  ASSERT_EQ(SSL_read(server_.get(), &byte, 1), 1);
+  EXPECT_EQ(byte, 21);
+  EXPECT_EQ(server_key_updates_, 1);
+}
+
 // Test that a KeyUpdate the application queued itself, rather than a response
 // owed to the peer, does not hold application data.
 TEST_P(KeyUpdateWriteTest, ApplicationKeyUpdateDoesNotHoldData) {

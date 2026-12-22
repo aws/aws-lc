@@ -2481,7 +2481,9 @@ func addKeyUpdateTests() {
 		},
 		shimCertificate:              &rsaChainCertificate,
 		shimSendsKeyUpdateBeforeRead: true,
-		flags:                        []string{"-mtu", "512"},
+		// SSL_write reads while a KeyUpdate is queued, so the shim needs an
+		// asynchronous transport to not block on the read.
+		flags: []string{"-mtu", "512", "-async"},
 	})
 
 	// The shim should not switch keys until it receives an ACK.
