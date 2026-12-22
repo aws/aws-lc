@@ -29,8 +29,8 @@ bool ssl_transfer_supported(const SSL *in) {
       in->quic_method != nullptr ||                       // (2)
       !in->s3 ||                                          // (3)
       !in->s3->established_session || SSL_in_init(in) ||  // (4)
-      !(in->version == TLS1_2_VERSION ||
-        in->version == TLS1_3_VERSION) ||      // (5)
+      !(in->s3->version == TLS1_2_VERSION ||
+        in->s3->version == TLS1_3_VERSION) ||      // (5)
       in->s3->unreported_bytes_written > 0 ||  // (6)
       in->s3->pending_write.size() > 0 ||
       in->s3->pending_flight_offset > 0 ||           // (7)
@@ -220,11 +220,15 @@ static int SSL3_STATE_to_bytes(SSL3_STATE *in, uint16_t protocol_version,
     return 0;
   }
 
+  uint8_t read_sequence[TLS_SEQ_NUM_SIZE], write_sequence[TLS_SEQ_NUM_SIZE];
+  CRYPTO_store_u64_be(read_sequence, in->read_sequence);
+  CRYPTO_store_u64_be(write_sequence, in->write_sequence);
+
   CBB s3, child;
   if (!CBB_add_asn1(cbb, &s3, CBS_ASN1_SEQUENCE) ||
         !CBB_add_asn1_uint64(&s3, SSL3_STATE_SERDE_VERSION_THREE) ||
-      !CBB_add_asn1_octet_string(&s3, in->read_sequence, TLS_SEQ_NUM_SIZE) ||
-      !CBB_add_asn1_octet_string(&s3, in->write_sequence, TLS_SEQ_NUM_SIZE) ||
+      !CBB_add_asn1_octet_string(&s3, read_sequence, TLS_SEQ_NUM_SIZE) ||
+      !CBB_add_asn1_octet_string(&s3, write_sequence, TLS_SEQ_NUM_SIZE) ||
       !CBB_add_asn1_octet_string(&s3, in->server_random, SSL3_RANDOM_SIZE) ||
       !CBB_add_asn1_octet_string(&s3, in->client_random, SSL3_RANDOM_SIZE) ||
       !CBB_add_asn1_octet_string(&s3, in->send_alert, SSL3_SEND_ALERT_SIZE) ||
@@ -484,7 +488,7 @@ static int SSL3_STATE_from_bytes(SSL *ssl, CBS *cbs, const SSL_CTX *ctx) {
   // We expect the caller to have configured |ssl| with the protocol
   // version prior to calling us.
   uint16_t protocol_version;
-  if (!ssl_protocol_version_from_wire(&protocol_version, ssl->version)) {
+  if (!ssl_protocol_version_from_wire(&protocol_version, ssl->s3->version)) {
     OPENSSL_PUT_ERROR(SSL, SSL_R_SERIALIZATION_INVALID_SSL3_STATE);
     return 0;
   }
@@ -790,9 +794,6 @@ static int SSL3_STATE_from_bytes(SSL *ssl, CBS *cbs, const SSL_CTX *ctx) {
   // Below comment is copied from |SSL_do_handshake|.
   // Destroy the handshake object if the handshake has completely finished.
   out->hs.reset();
-  // have_version is true if the connection's final version is known. Otherwise
-  // the version has not been negotiated yet.
-  out->have_version = true;
   OPENSSL_memcpy(out->server_random, CBS_data(&server_random),
                  SSL3_RANDOM_SIZE);
   OPENSSL_memcpy(out->client_random, CBS_data(&client_random),
@@ -850,8 +851,8 @@ static int SSL3_STATE_from_bytes(SSL *ssl, CBS *cbs, const SSL_CTX *ctx) {
   }
   // read_sequence & write_sequence must be set AFTER setting the traffic keys,
   // otherwise would be reset back to zero.
-  OPENSSL_memcpy(out->read_sequence, CBS_data(&read_seq), TLS_SEQ_NUM_SIZE);
-  OPENSSL_memcpy(out->write_sequence, CBS_data(&write_seq), TLS_SEQ_NUM_SIZE);
+  out->read_sequence = CRYPTO_load_u64_be(CBS_data(&read_seq));
+  out->write_sequence = CRYPTO_load_u64_be(CBS_data(&write_seq));
   OPENSSL_memcpy(out->send_alert, CBS_data(&send_alert), SSL3_SEND_ALERT_SIZE);
   OPENSSL_memcpy(out->previous_client_finished,
                  CBS_data(&previous_client_finished), previous_client_finished_len);
@@ -1020,7 +1021,7 @@ static int SSL_to_bytes_full(const SSL *in, CBB *cbb) {
   if (!CBB_add_asn1(cbb, &ssl, CBS_ASN1_SEQUENCE) ||
       !CBB_add_asn1_uint64(&ssl, SSL_SERIAL_VERSION) ||
       //    FIXME add hash of SSL_CTX
-      !CBB_add_asn1_uint64(&ssl, in->version) ||
+      !CBB_add_asn1_uint64(&ssl, in->s3->version) ||
       !CBB_add_asn1_uint64(&ssl, in->max_send_fragment) ||
       !SSL3_STATE_to_bytes(in->s3, ssl_protocol_version(in), &ssl) ||
       !CBB_add_asn1_uint64(&ssl, in->mode) ||
@@ -1092,13 +1093,13 @@ static int SSL_parse(SSL *ssl, CBS *cbs, SSL_CTX *ctx) {
     return 0;
   }
 
-  ssl->version = version;
+  ssl->s3->version = version;
   ssl->max_send_fragment = max_send_fragment;
 
   SSL_set_accept_state(ssl);
 
   // This is called separately to avoid overriding error code.
-  // This function expects ssl->version to have been set, otherwise will error!
+  // This function expects ssl->s3->version to have been set, otherwise will error!
   if (!SSL3_STATE_from_bytes(ssl, &ssl_cbs, ssl->ctx.get())) {
     return 0;
   }
