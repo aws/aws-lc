@@ -28,9 +28,8 @@ After a successful import, [META.yml](META.yml) will reflect the source, branch,
 
 ### Import Scope
 
-mlkem-native has a C-only version as well as native 'backends' in AVX2 and
-Neon for high performance. At present, [importer.sh](importer.sh) imports only
-the C-only version.
+[importer.sh](importer.sh) imports the portable C implementation and the
+AArch64 Neon and x86-64 AVX2 arithmetic backends.
 
 mlkem-native offers its own FIPS-202 implementation, including fast
 versions of batched FIPS-202. [importer.sh](importer.sh) does _not_ import those.
@@ -50,6 +49,11 @@ a compatibility layer between AWS-LC/OpenSSL and mlkem-native, covering:
   runtime-breakage of the PCT for testing purposes.
 * CT: If `BORINGSSL_CONSTANT_TIME_VALIDATION` is set, then
   `MLK_CONFIG_CT_TESTING_ENABLED` is set to enable valgrind testing.
+* CPU features: `MLK_CONFIG_CUSTOM_CAPABILITY_FUNC` maps the native backend
+  checks to AWS-LC's CPU detection. The AArch64 backend requires Neon, and the
+  x86-64 backend requires AVX2, BMI2, and POPCNT.
+* No-assembly builds: `OPENSSL_NO_ASM` disables native arithmetic backends.
+  GCC and Clang still use empty inline assembly for value barriers.
 * Zeroization: `MLK_CONFIG_CUSTOM_ZEROIZE` is set and `mlk_zeroize`
   mapped to `OPENSSL_cleanse` to use OpenSSL's zeroization function.
 * Randombytes: `MLK_CONFIG_CUSTOM_RANDOMBYTES` is set and `mlk_randombytes`
