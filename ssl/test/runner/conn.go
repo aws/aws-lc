@@ -1752,6 +1752,21 @@ func (c *Conn) ReadKeyUpdate() error {
 		return err
 	}
 
+	// In DTLS, the shim's NewSessionTicket may still be in flight. Process it
+	// and keep looking for the KeyUpdate.
+	for c.isDTLS && c.isClient {
+		newSessionTicket, ok := msg.(*newSessionTicketMsg)
+		if !ok {
+			break
+		}
+		if err := c.processTLS13NewSessionTicket(newSessionTicket, c.cipherSuite); err != nil {
+			return err
+		}
+		if msg, err = c.readHandshake(); err != nil {
+			return err
+		}
+	}
+
 	keyUpdate, ok := msg.(*keyUpdateMsg)
 	if !ok {
 		c.sendAlert(alertUnexpectedMessage)

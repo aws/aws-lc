@@ -908,7 +908,11 @@ int SSL_process_quic_post_handshake(SSL *ssl) {
   return 1;
 }
 
-static int ssl_read_impl(SSL *ssl) {
+// ssl_read_impl reads application data into |ssl->s3->pending_app_data|. If
+// |until_key_update_sent| is true, it instead returns one as soon as a DTLS
+// KeyUpdate response owed to the peer has been written. This lets |SSL_write|
+// drive the ACK processing that unblocks the response.
+static int ssl_read_impl(SSL *ssl, bool until_key_update_sent = false) {
   ssl_reset_error_state(ssl);
 
   if (ssl->do_handshake == NULL) {
@@ -936,6 +940,9 @@ static int ssl_read_impl(SSL *ssl) {
       int ret = ssl->method->flush(ssl);
       if (ret <= 0) {
         return ret;
+      }
+      if (until_key_update_sent && !dtls_key_update_response_blocked(ssl)) {
+        return 1;
       }
     }
 
@@ -1088,6 +1095,18 @@ int SSL_write(SSL *ssl, const void *buf, int num) {
     if (num < 0) {
       OPENSSL_PUT_ERROR(SSL, SSL_R_BAD_LENGTH);
       return -1;
+    }
+
+    // In DTLS 1.3, if a KeyUpdate response is owed but queued behind an
+    // unACKed flight, application data must wait for it (RFC 8446, section
+    // 4.6.3). Read until the ACK is processed and the response is written. If
+    // |SSL_read| would return or fail first, so does |SSL_write|.
+    if (num > 0 && SSL_is_dtls(ssl) && dtls_key_update_response_blocked(ssl)) {
+      ret = ssl_read_impl(ssl, /*until_key_update_sent=*/true);
+      if (ret <= 0) {
+        return ret;
+      }
+      ssl_reset_error_state(ssl);
     }
     ret = ssl->method->write_app_data(
         ssl, &needs_handshake, &bytes_written,

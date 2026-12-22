@@ -3567,6 +3567,12 @@ void CountKeyUpdates(int is_write, int version, int content_type,
   }
 }
 
+void AdvanceClockMs(int ms) {
+  g_current_time.tv_usec += ms * 1000;
+  g_current_time.tv_sec += g_current_time.tv_usec / 1000000;
+  g_current_time.tv_usec %= 1000000;
+}
+
 }  // namespace
 
 // KeyUpdateWriteTest tests when DTLS 1.3 writes a pending KeyUpdate.
@@ -3696,6 +3702,91 @@ TEST_P(KeyUpdateWriteTest, ResponseBeforeApplicationData) {
     EXPECT_EQ(*KeyUpdatesRead(requester), 1)
         << "KeyUpdate response was not sent before the application data";
   }
+}
+
+// Test that, if the response to a KeyUpdate with update_requested is queued
+// behind an unACKed flight, |SSL_write| holds application data until the ACK
+// arrives, and then sends the response first. The server's NewSessionTicket
+// flight is the unACKed flight.
+TEST_P(KeyUpdateWriteTest, ResponseHeldBehindNewSessionTicket) {
+  ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+
+  // The client reads the NewSessionTicket, but its ACK is delayed. It then
+  // sends a KeyUpdate before the ACK.
+  uint8_t byte;
+  ASSERT_EQ(SSL_read(client_.get(), &byte, 1), -1);
+  ASSERT_TRUE(SSL_key_update(client_.get(), SSL_KEY_UPDATE_REQUESTED));
+  ASSERT_EQ(SSL_write(client_.get(), nullptr, 0), 0);
+
+  // The server reads the request. Its response is queued behind the
+  // NewSessionTicket.
+  ASSERT_EQ(SSL_read(server_.get(), &byte, 1), -1);
+  EXPECT_EQ(server_key_updates_, 1);
+  EXPECT_FALSE(SSL_is_dtls_handshake_idle(server_.get()));
+
+  // A zero-length write has no application data to hold.
+  EXPECT_EQ(SSL_write(server_.get(), nullptr, 0), 0);
+
+  // Application data is held: nothing is written, and the server waits to read.
+  byte = 9;
+  EXPECT_EQ(SSL_write(server_.get(), &byte, 1), -1);
+  EXPECT_EQ(SSL_get_error(server_.get(), -1), SSL_ERROR_WANT_READ);
+  EXPECT_EQ(SSL_read(client_.get(), &byte, 1), -1);
+  EXPECT_EQ(SSL_get_error(client_.get(), -1), SSL_ERROR_WANT_READ);
+
+  // Once the client ACKs the NewSessionTicket, the server can write. The
+  // KeyUpdate goes first.
+  AdvanceClockMs(300);
+  ASSERT_EQ(DTLSv1_handle_timeout(client_.get()), 1);
+  byte = 9;
+  ASSERT_EQ(SSL_write(server_.get(), &byte, 1), 1);
+  byte = 0;
+  ASSERT_EQ(SSL_read(client_.get(), &byte, 1), 1);
+  EXPECT_EQ(byte, 9);
+  EXPECT_EQ(client_key_updates_, 1)
+      << "KeyUpdate response was not sent before the application data";
+}
+
+// Test that, when the held write is retried via |SSL_read| instead, the
+// response is still sent first.
+TEST_P(KeyUpdateWriteTest, ResponseHeldProgressViaRead) {
+  ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+
+  uint8_t byte;
+  ASSERT_EQ(SSL_read(client_.get(), &byte, 1), -1);
+  ASSERT_TRUE(SSL_key_update(client_.get(), SSL_KEY_UPDATE_REQUESTED));
+  ASSERT_EQ(SSL_write(client_.get(), nullptr, 0), 0);
+  ASSERT_EQ(SSL_read(server_.get(), &byte, 1), -1);
+
+  byte = 9;
+  EXPECT_EQ(SSL_write(server_.get(), &byte, 1), -1);
+  EXPECT_EQ(SSL_get_error(server_.get(), -1), SSL_ERROR_WANT_READ);
+
+  AdvanceClockMs(300);
+  ASSERT_EQ(DTLSv1_handle_timeout(client_.get()), 1);
+
+  // The server processes the ACK in |SSL_read|, which sends the response.
+  ASSERT_EQ(SSL_read(server_.get(), &byte, 1), -1);
+  EXPECT_EQ(SSL_get_error(server_.get(), -1), SSL_ERROR_WANT_READ);
+  byte = 9;
+  ASSERT_EQ(SSL_write(server_.get(), &byte, 1), 1);
+  byte = 0;
+  ASSERT_EQ(SSL_read(client_.get(), &byte, 1), 1);
+  EXPECT_EQ(client_key_updates_, 1);
+}
+
+// Test that a KeyUpdate the application queued itself, rather than a response
+// owed to the peer, does not hold application data.
+TEST_P(KeyUpdateWriteTest, ApplicationKeyUpdateDoesNotHoldData) {
+  ASSERT_NO_FATAL_FAILURE(ConnectDTLS13());
+
+  // The server's NewSessionTicket is unACKed, so the KeyUpdate is queued.
+  ASSERT_TRUE(SSL_key_update(server_.get(), SSL_KEY_UPDATE_NOT_REQUESTED));
+  uint8_t byte = 5;
+  EXPECT_EQ(SSL_write(server_.get(), &byte, 1), 1);
+  byte = 0;
+  ASSERT_EQ(SSL_read(client_.get(), &byte, 1), 1);
+  EXPECT_EQ(byte, 5);
 }
 
 // Test that, if the peer's request arrives while this side's own KeyUpdate is

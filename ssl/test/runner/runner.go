@@ -2558,6 +2558,45 @@ func addKeyUpdateTests() {
 		keyUpdateRequest: keyUpdateRequested,
 	})
 
+	// Like fixKeyUpdateReply, but for a server shim, where message numbers
+	// differ. The shim's reply to message n is read at the old epoch, as the
+	// shim has not seen the ACK yet, and then the message is resent at the new
+	// epoch.
+	fixServerKeyUpdateReply := func() ACKFlightFunc {
+		n := 0
+		return func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+			c.WriteACK(c.OutEpoch(), records)
+			if received[0].Type != typeKeyUpdate {
+				return
+			}
+			msg := makeTestMessage(n, 32)
+			n++
+			c.ReadAppData(c.InEpoch()-1, expectedReply(msg))
+			c.WriteAppData(c.OutEpoch(), msg)
+		}
+	}
+
+	// A server shim's NewSessionTicket is not yet ACKed when the runner sends
+	// KeyUpdate(update_requested), so the shim cannot send its response right
+	// away. It must hold application data until the ACK arrives and then send
+	// the KeyUpdate before any application data (RFC 8446, section 4.6.3).
+	testCases = append(testCases, testCase{
+		protocol: dtls,
+		testType: serverTest,
+		name:     "KeyUpdate-Requested-NewSessionTicketUnACKed-DTLS",
+		config: Config{
+			MaxVersion: VersionTLS13,
+			Bugs: ProtocolBugs{
+				RejectUnsolicitedKeyUpdate: true,
+				ACKFlightDTLS:              fixServerKeyUpdateReply(),
+			},
+		},
+		sendKeyUpdates:   1,
+		messageCount:     3,
+		keyUpdateRequest: keyUpdateRequested,
+		flags:            []string{"-async"},
+	})
+
 	mergeNewSessionTicketAndKeyUpdate := func(f WriteFlightFunc) WriteFlightFunc {
 		return func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
 			// Send NewSessionTicket and the first KeyUpdate all together.
