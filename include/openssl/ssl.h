@@ -349,6 +349,12 @@ OPENSSL_EXPORT int SSL_has_pending(const SSL *ssl);
 // zero-length |SSL_write| never waits. A KeyUpdate queued by |SSL_key_update|
 // does not hold application data.
 //
+// Whenever a KeyUpdate is queued behind an unACKed flight, |SSL_write| also
+// reads from the transport, as |SSL_read| would, to process the ACK. If the
+// KeyUpdate was queued by |SSL_key_update|, running out of input is not an
+// error and the data is written. Callers with a blocking transport should set a
+// receive timeout, or the call may block until the peer sends the ACK.
+//
 // TODO(davidben): Ensure 0 is only returned on transport EOF.
 // https://crbug.com/466303.
 OPENSSL_EXPORT int SSL_write(SSL *ssl, const void *buf, int num);
