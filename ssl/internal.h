@@ -3694,6 +3694,12 @@ struct DTLS1_STATE {
   // to send after the current flight is ACKed.
   QueuedKeyUpdate queued_key_update : 2;
 
+  // key_update_response_owed is true if the peer sent a KeyUpdate with
+  // update_requested and we have not yet written our own KeyUpdate in response.
+  // RFC 8446, section 4.6.3 requires that response before our next application
+  // data record. It is cleared lazily by |dtls1_write_app_data|.
+  bool key_update_response_owed : 1;
+
   uint16_t handshake_write_seq = 0;
   uint16_t handshake_read_seq = 0;
 
@@ -4088,6 +4094,11 @@ bool dtls1_add_change_cipher_spec(SSL *ssl);
 void dtls1_finish_flight(SSL *ssl);
 void dtls1_schedule_ack(SSL *ssl);
 int dtls1_flush(SSL *ssl);
+
+// dtls_key_update_response_blocked returns whether |ssl| owes the peer a
+// KeyUpdate response that cannot be written yet because it is queued behind an
+// unACKed flight. Application data must not be sent until it is written.
+bool dtls_key_update_response_blocked(const SSL *ssl);
 
 // ssl_add_message_cbb finishes the handshake message in |cbb| and adds it to
 // the pending flight. It returns true on success and false on error.

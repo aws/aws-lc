@@ -230,6 +230,12 @@ ssl_open_record_t dtls1_open_app_data(SSL *ssl, Span<uint8_t> *out,
   return ssl_open_record_success;
 }
 
+bool dtls_key_update_response_blocked(const SSL *ssl) {
+  return SSL_is_dtls(ssl) && ssl_protocol_version(ssl) >= TLS1_3_VERSION &&
+         ssl->d1->key_update_response_owed &&
+         ssl->d1->queued_key_update != QueuedKeyUpdate::kNone;
+}
+
 int dtls1_write_app_data(SSL *ssl, bool *out_needs_handshake,
                          size_t *out_bytes_written, Span<const uint8_t> in) {
   assert(!SSL_in_init(ssl));
@@ -253,6 +259,26 @@ int dtls1_write_app_data(SSL *ssl, bool *out_needs_handshake,
     int flush_ret = ssl->method->flush(ssl);
     if (flush_ret <= 0) {
       return flush_ret;
+    }
+
+    // RFC 8446, section 4.6.3: after a KeyUpdate with update_requested, we MUST
+    // send our own KeyUpdate before our next application data record. Only one
+    // flight may be outstanding, so if the response is still queued behind an
+    // unACKed flight, hold application data until the ACK is processed by
+    // |SSL_read| or the flight is retransmitted by |DTLSv1_handle_timeout|.
+    if (ssl->d1->key_update_response_owed) {
+      if (!dtls_key_update_response_blocked(ssl)) {
+        // Everything was flushed above.
+        ssl->d1->key_update_response_owed = false;
+      } else if (!in.empty()) {
+        ssl->s3->rwstate = SSL_ERROR_WANT_READ;
+        // |SSL_get_error| consults the BIO's retry flags for WANT_READ.
+        if (BIO *rbio = SSL_get_rbio(ssl)) {
+          BIO_clear_retry_flags(rbio);
+          BIO_set_retry_read(rbio);
+        }
+        return -1;
+      }
     }
   }
 
