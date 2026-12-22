@@ -1010,6 +1010,76 @@ func addDTLSRetransmitTests() {
 					expectedError: ":READ_TIMEOUT_EXPIRED:",
 				})
 
+				// Neither post-handshake messages nor application data implicitly
+				// ACK the Finished flight. The server may have sent either in
+				// half-RTT data. Test that the client continues to retransmit
+				// despite this.
+				testCases = append(testCases, testCase{
+					protocol: dtls,
+					name:     "DTLS-Retransmit-Client-NoImplictACKFinished" + suffix,
+					config: Config{
+						MaxVersion: vers.version,
+						Bugs: ProtocolBugs{
+							ACKFlightDTLS: func(c *DTLSController, prev, received []DTLSMessage, records []DTLSRecordNumberInfo) {
+								// Merge the Finished flight into the NewSessionTicket.
+								c.MergeIntoNextFlight()
+							},
+							WriteFlightDTLS: func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+								if next[0].Type != typeNewSessionTicket {
+									c.WriteFlight(next)
+									return
+								}
+								if len(received) == 0 || received[0].Type != typeFinished {
+									panic("Finished should be merged with NewSessionTicket")
+								}
+								// Merge NewSessionTicket into the KeyUpdate.
+								if next[len(next)-1].Type != typeKeyUpdate {
+									c.MergeIntoNextFlight()
+									return
+								}
+
+								// Write NewSessionTicket and the KeyUpdate and
+								// read the ACK.
+								c.WriteFlight(next)
+								ackTimeout := useTimeouts[0] / 4
+								c.AdvanceClock(ackTimeout)
+								c.ReadACK(c.InEpoch())
+
+								// The retransmit timer is still running.
+								c.AdvanceClock(useTimeouts[0] - ackTimeout)
+								c.ReadRetransmit()
+
+								// Application data can flow at the old epoch.
+								msg := []byte("test")
+								c.WriteAppData(c.OutEpoch()-1, msg)
+								c.ReadAppData(c.InEpoch(), expectedReply(msg))
+
+								// The retransmit timer is still running.
+								c.AdvanceClock(useTimeouts[1])
+								c.ReadRetransmit()
+
+								// Advance the shim to the next epoch.
+								c.WriteAppData(c.OutEpoch(), msg)
+								c.ReadAppData(c.InEpoch(), expectedReply(msg))
+
+								// The retransmit timer is still running. The shim
+								// actually could implicitly ACK at this point, but
+								// RFC 9147 does not list this as an implicit ACK.
+								c.AdvanceClock(useTimeouts[2])
+								c.ReadRetransmit()
+
+								// Finally ACK the final flight. Now the shim will
+								// stop the timer.
+								c.WriteACK(c.OutEpoch(), records)
+								c.ExpectNoNextTimeout()
+							},
+						},
+					},
+					sendKeyUpdates:   1,
+					keyUpdateRequest: keyUpdateNotRequested,
+					flags:            flags,
+				})
+
 				// If the server never receives an ACK for NewSessionTicket, it
 				// is eventually fatal.
 				testCases = append(testCases, testCase{
@@ -1333,11 +1403,52 @@ func addDTLSReorderTests() {
 				},
 			},
 		})
+
+		// After the handshake, DTLS 1.3 will not accept any records from
+		// epoch zero. This ensures that stray unauthenticated records cannot
+		// be used to close the connection.
+		if vers.version >= VersionTLS13 {
+			writeFlight := func(c *DTLSController, prev, received, next []DTLSMessage, records []DTLSRecordNumberInfo) {
+				c.WriteFlight(next)
+				// Skip the ClientHello flight, but target each of the others.
+				last := next[len(next)-1]
+				if last.Epoch != 0 {
+					// Send various stray plaintext records. These should be ignored
+					// because epoch 0 is closed.
+					c.WriteAppData(0, []byte("nope"))
+					c.WriteACK(0, nil)
+					c.WriteFragments([]DTLSFragment{{Epoch: 0, Sequence: last.Sequence + 1, ShouldDiscard: true}})
+				}
+			}
+			testCases = append(testCases, testCase{
+				testType: clientTest,
+				protocol: dtls,
+				name:     "DTLS-PlaintextAfterHandshake-Client-" + vers.name,
+				config: Config{
+					MaxVersion: vers.version,
+					Bugs: ProtocolBugs{
+						WriteFlightDTLS: writeFlight,
+					},
+				},
+			})
+			testCases = append(testCases, testCase{
+				testType: serverTest,
+				protocol: dtls,
+				name:     "DTLS-PlaintextAfterHandshake-Server-" + vers.name,
+				config: Config{
+					MaxVersion: vers.version,
+					Bugs: ProtocolBugs{
+						WriteFlightDTLS: writeFlight,
+					},
+				},
+			})
+		}
 	}
 }
 
 func addDTLSFragmentWindowTests() {
 	for _, vers := range allVersions(dtls) {
+		vers := vers // Go 1.20: loop variables are shared across iterations.
 		// A handshake fragment with a sequence number exactly at the upper bound
 		// of the sliding window (handshake_read_seq + SSL_MAX_HANDSHAKE_FLIGHT,
 		// which is +7) should be silently discarded rather than triggering a
