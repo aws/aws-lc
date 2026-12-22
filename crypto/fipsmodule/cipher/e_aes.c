@@ -76,6 +76,9 @@ typedef struct {
     cbc128_f cbc;
     ctr128_f ctr;
   } stream;
+  // key_enc is one if |ks| was set up for encryption and zero if for
+  // decryption. Only ECB and CBC use different key schedules for the two.
+  int key_enc;
 } EVP_AES_KEY;
 
 typedef struct {
@@ -99,6 +102,7 @@ typedef struct {
     AES_KEY ks;
   } ks;
   int iv_set;  // Nonzero if ctx->iv holds an explicit wrap IV.
+  int key_enc;  // One if |ks| was set up for wrapping, zero for unwrapping.
 } EVP_AES_WRAP_CTX;
 
 static int aes_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
@@ -181,12 +185,28 @@ static int aes_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
     return 0;
   }
 
+  dat->key_enc = enc;
+  return 1;
+}
+
+// aes_check_key_direction returns one if |key_enc|, the direction a key
+// schedule was set up for, matches |ctx|'s direction. Otherwise it sets an
+// error and returns zero. |EVP_CipherInit_ex| can change the direction without
+// a new key, which these key schedules cannot follow.
+static int aes_check_key_direction(const EVP_CIPHER_CTX *ctx, int key_enc) {
+  if (ctx->encrypt != key_enc) {
+    OPENSSL_PUT_ERROR(CIPHER, CIPHER_R_INVALID_OPERATION);
+    return 0;
+  }
   return 1;
 }
 
 static int aes_cbc_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
                           size_t len) {
   EVP_AES_KEY *dat = (EVP_AES_KEY *)ctx->cipher_data;
+  if (!aes_check_key_direction(ctx, dat->key_enc)) {
+    return 0;
+  }
 
   if (dat->stream.cbc) {
     (*dat->stream.cbc)(in, out, len, &dat->ks.ks, ctx->iv, ctx->encrypt);
@@ -203,6 +223,9 @@ static int aes_ecb_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
                           size_t len) {
   size_t bl = ctx->cipher->block_size;
   EVP_AES_KEY *dat = (EVP_AES_KEY *)ctx->cipher_data;
+  if (!aes_check_key_direction(ctx, dat->key_enc)) {
+    return 0;
+  }
 
   if (len < bl) {
     return 1;
@@ -589,6 +612,7 @@ static int aes_xts_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
       AES_set_decrypt_key(key, ctx->key_len * 4, &xctx->ks1.ks);
       xctx->xts.block1 = AES_decrypt;
     }
+    xctx->key_enc = enc;
 
     AES_set_encrypt_key(key + ctx->key_len / 2, ctx->key_len * 4,
                         &xctx->ks2.ks);
@@ -611,6 +635,10 @@ static int aes_xts_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
   EVP_AES_XTS_CTX *xctx = ctx->cipher_data;
   if (!xctx->xts.key1 || !xctx->xts.key2 || !out || !in ||
       len < AES_BLOCK_SIZE) {
+    return 0;
+  }
+
+  if (!aes_check_key_direction(ctx, xctx->key_enc)) {
     return 0;
   }
 
@@ -685,6 +713,7 @@ static int aes_wrap_init_key(EVP_CIPHER_CTX *ctx, const uint8_t *key,
       AES_set_decrypt_key(key, EVP_CIPHER_CTX_key_length(ctx) * 8,
                           &wctx->ks.ks);
     }
+    wctx->key_enc = ctx->encrypt;
     if (iv == NULL) {
       wctx->iv_set = 0;
     }
@@ -702,6 +731,9 @@ static int aes_wrap_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out, const uint8_t *in,
   // There is no final operation, so we always return zero length here.
   if (in == NULL) {
     return 0;
+  }
+  if (!aes_check_key_direction(ctx, wctx->key_enc)) {
+    return -1;
   }
 
   // Internal calls to |AES_wrap/unwrap_key| within the fipsmodule should be
@@ -959,6 +991,10 @@ DEFINE_METHOD_FUNCTION(EVP_CIPHER, EVP_aes_256_xts) {
 static int aes_hw_ecb_cipher(EVP_CIPHER_CTX *ctx, uint8_t *out,
                              const uint8_t *in, size_t len) {
   size_t bl = ctx->cipher->block_size;
+  if (!aes_check_key_direction(
+          ctx, ((const EVP_AES_KEY *)ctx->cipher_data)->key_enc)) {
+    return 0;
+  }
 
   if (len < bl) {
     return 1;

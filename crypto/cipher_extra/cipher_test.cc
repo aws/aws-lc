@@ -1009,6 +1009,77 @@ static void WycheproofFileTest(FileTest *t, std::vector<uint8_t> key,
   }
 }
 
+// CipherUpdateAll runs |in| through |ctx| in its configured direction, with
+// padding disabled. It returns false, leaving the error queue set, if the
+// cipher fails.
+static bool CipherUpdateAll(EVP_CIPHER_CTX *ctx, std::vector<uint8_t> *out,
+                            const std::vector<uint8_t> &in) {
+  // Key wrap writes eight bytes more than its input.
+  out->resize(in.size() + 8);
+  int len;
+  if (!EVP_CIPHER_CTX_set_padding(ctx, 0) ||
+      !EVP_CipherUpdate(ctx, out->data(), &len, in.data(),
+                        static_cast<int>(in.size()))) {
+    return false;
+  }
+  out->resize(static_cast<size_t>(len));
+  return true;
+}
+
+// Changing the direction of a context without a new key fails for the AES
+// modes whose key schedule depends on the direction, and works for the others.
+TEST(CipherTest, AESDirectionChangeWithoutKey) {
+  struct {
+    const EVP_CIPHER *cipher;
+    bool same_schedule;
+  } kTests[] = {
+      {EVP_aes_128_ecb(), false},  {EVP_aes_192_ecb(), false},
+      {EVP_aes_256_ecb(), false},  {EVP_aes_128_cbc(), false},
+      {EVP_aes_192_cbc(), false},  {EVP_aes_256_cbc(), false},
+      {EVP_aes_256_wrap(), false}, {EVP_aes_256_xts(), false},
+      {EVP_aes_128_ctr(), true},   {EVP_aes_128_ofb(), true},
+  };
+  std::vector<uint8_t> key(64);
+  for (size_t i = 0; i < key.size(); i++) {
+    key[i] = static_cast<uint8_t>(i);
+  }
+  const uint8_t kIV[16] = {0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+                           0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff};
+  const std::vector<uint8_t> plaintext(32, 0x42);
+
+  for (const auto &t : kTests) {
+    SCOPED_TRACE(EVP_CIPHER_nid(t.cipher));
+    // Key wrap takes no IV here; it then uses the default one.
+    const uint8_t *iv =
+        EVP_CIPHER_mode(t.cipher) == EVP_CIPH_WRAP_MODE ? nullptr : kIV;
+
+    bssl::ScopedEVP_CIPHER_CTX ctx;
+    ASSERT_TRUE(
+        EVP_EncryptInit_ex(ctx.get(), t.cipher, nullptr, key.data(), iv));
+    std::vector<uint8_t> ciphertext;
+    ASSERT_TRUE(CipherUpdateAll(ctx.get(), &ciphertext, plaintext));
+
+    // Change to decryption without a new key.
+    ASSERT_TRUE(EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, nullptr, iv));
+    std::vector<uint8_t> decrypted;
+    if (t.same_schedule) {
+      ASSERT_TRUE(CipherUpdateAll(ctx.get(), &decrypted, ciphertext));
+      EXPECT_EQ(Bytes(plaintext), Bytes(decrypted));
+      continue;
+    }
+    ERR_clear_error();
+    EXPECT_FALSE(CipherUpdateAll(ctx.get(), &decrypted, ciphertext));
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER,
+                            CIPHER_R_INVALID_OPERATION));
+
+    // Configuring the key with the direction works.
+    ASSERT_TRUE(
+        EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), iv));
+    ASSERT_TRUE(CipherUpdateAll(ctx.get(), &decrypted, ciphertext));
+    EXPECT_EQ(Bytes(plaintext), Bytes(decrypted));
+  }
+}
+
 static bool ChaCha20Poly1305IvValidate(size_t iv_size) {
   return iv_size == 12;
 }

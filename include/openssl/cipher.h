@@ -124,6 +124,11 @@ OPENSSL_EXPORT int EVP_CIPHER_CTX_reset(EVP_CIPHER_CTX *ctx);
 // as the key and |iv| as the IV (if any). These should have the correct
 // lengths given by |EVP_CIPHER_key_length| and |EVP_CIPHER_iv_length|. It
 // returns one on success and zero on error.
+//
+// In ciphers that use a different key schedule between encryption and
+// decryption (e.g. CBC and ECB modes), callers must configure |key| and |enc|
+// together. AES-ECB, AES-CBC, AES-XTS and AES key wrap fail with
+// |CIPHER_R_INVALID_OPERATION| if the direction was changed without a new key.
 OPENSSL_EXPORT int EVP_CipherInit_ex(EVP_CIPHER_CTX *ctx,
                                      const EVP_CIPHER *cipher, ENGINE *engine,
                                      const uint8_t *key, const uint8_t *iv,
