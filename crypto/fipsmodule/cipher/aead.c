@@ -215,7 +215,9 @@ int EVP_AEAD_CTX_seal_scatter(const EVP_AEAD_CTX *ctx, uint8_t *out,
   // |in| and |out| may alias exactly, |out_tag| may not alias.
   if (!check_alias(in, in_len, out, in_len) ||
       buffers_alias(out, in_len, out_tag, max_out_tag_len) ||
-      buffers_alias(in, in_len, out_tag, max_out_tag_len)) {
+      buffers_alias(in, in_len, out_tag, max_out_tag_len) ||
+      (extra_in_len != 0 &&
+       buffers_alias(extra_in, extra_in_len, out_tag, max_out_tag_len))) {
     OPENSSL_PUT_ERROR(CIPHER, CIPHER_R_OUTPUT_ALIASES_INPUT);
     goto error;
   }

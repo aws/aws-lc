@@ -1250,6 +1250,44 @@ TEST_P(PerAEADTest, NullKey) {
   ERR_clear_error();
 }
 
+// |EVP_AEAD_CTX_seal_scatter| rejects an |extra_in| that aliases |out_tag|,
+// which receives the encrypted |extra_in|.
+TEST_P(PerAEADTest, SealScatterExtraInAliasesTag) {
+  if (!aead()->seal_scatter_supports_extra_in) {
+    return;
+  }
+
+  std::vector<uint8_t> key(EVP_AEAD_key_length(aead()), 'K');
+  std::vector<uint8_t> nonce(EVP_AEAD_nonce_length(aead()), 'N');
+  bssl::ScopedEVP_AEAD_CTX ctx;
+  ASSERT_TRUE(EVP_AEAD_CTX_init_with_direction(
+      ctx.get(), aead(), key.data(), key.size(), EVP_AEAD_DEFAULT_TAG_LENGTH,
+      evp_aead_seal));
+
+  const uint8_t kIn[16] = {0};
+  const size_t kExtraInLen = 8;
+  uint8_t out[sizeof(kIn)];
+  std::vector<uint8_t> out_tag(EVP_AEAD_max_overhead(aead()) + kExtraInLen);
+  for (size_t offset : {0, 1, 4}) {
+    SCOPED_TRACE(offset);
+    size_t out_tag_len;
+    ERR_clear_error();
+    EXPECT_FALSE(EVP_AEAD_CTX_seal_scatter(
+        ctx.get(), out, out_tag.data(), &out_tag_len, out_tag.size(),
+        nonce.data(), nonce.size(), kIn, sizeof(kIn), out_tag.data() + offset,
+        kExtraInLen, nullptr, 0));
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER,
+                            CIPHER_R_OUTPUT_ALIASES_INPUT));
+  }
+
+  // An empty |extra_in| is not checked, wherever it points.
+  size_t out_tag_len;
+  EXPECT_TRUE(EVP_AEAD_CTX_seal_scatter(
+      ctx.get(), out, out_tag.data(), &out_tag_len, out_tag.size(),
+      nonce.data(), nonce.size(), kIn, sizeof(kIn), out_tag.data() + 1, 0,
+      nullptr, 0));
+}
+
 TEST_P(PerAEADTest, InvalidNonceLength) {
   size_t valid_nonce_len = EVP_AEAD_nonce_length(aead());
   std::vector<size_t> nonce_lens;
