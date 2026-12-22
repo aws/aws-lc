@@ -36,7 +36,7 @@ int SSL_SESSION_print(BIO *bp, const SSL_SESSION *sess) {
   if (BIO_puts(bp, "    Session-ID: ") <= 0) {
     return 0;
   }
-  for (size_t i = 0; i < sess->session_id_length; i++) {
+  for (size_t i = 0; i < sess->session_id.size(); i++) {
     if (BIO_printf(bp, "%02X", sess->session_id[i]) <= 0) {
       return 0;
     }
@@ -44,7 +44,7 @@ int SSL_SESSION_print(BIO *bp, const SSL_SESSION *sess) {
   if (BIO_puts(bp, "\n    Session-ID-ctx: ") <= 0) {
     return 0;
   }
-  for (size_t i = 0; i < sess->sid_ctx_length; i++) {
+  for (size_t i = 0; i < sess->sid_ctx.size(); i++) {
     if (BIO_printf(bp, "%02X", sess->sid_ctx[i]) <= 0) {
       return 0;
     }
@@ -56,7 +56,7 @@ int SSL_SESSION_print(BIO *bp, const SSL_SESSION *sess) {
   } else if (BIO_puts(bp, "\n    Master-Key: ") <= 0) {
     return 0;
   }
-  for (size_t i = 0; i < sess->secret_length; i++) {
+  for (size_t i = 0; i < sess->secret.size(); i++) {
     if (BIO_printf(bp, "%02X", sess->secret[i]) <= 0) {
       return 0;
     }
