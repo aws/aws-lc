@@ -397,9 +397,12 @@ static int ExportPKCS12(const ordered_args::ordered_args_map_t &args,
     ERR_print_errors_fp(stderr);
     return kToolExitFailure;
   }
+  // Pass the length PKCS12_create used rather than -1: this branch's
+  // PKCS12_set_mac does not treat -1 as NUL-terminated.
   if (mac_md != nullptr &&
-      !PKCS12_set_mac(p12.get(), passout.get().c_str(), -1, nullptr, 0,
-                      mac_iterations, mac_md)) {
+      !PKCS12_set_mac(p12.get(), passout.get().c_str(),
+                      static_cast<int>(strlen(passout.get().c_str())), nullptr,
+                      0, mac_iterations, mac_md)) {
     fprintf(stderr, "Error setting PKCS#12 MAC\n");
     ERR_print_errors_fp(stderr);
     return kToolExitFailure;
