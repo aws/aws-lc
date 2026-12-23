@@ -1,0 +1,15 @@
+{
+ "rules": [
+  {
+   "name": "drop-ku-ack",
+   "dir": "c2s",
+   "match": {
+    "label": "enc:ack?",
+    "min_len": 40,
+    "max_len": 40,
+    "nth": 3
+   },
+   "action": "drop"
+  }
+ ]
+}

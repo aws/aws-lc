@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "late-ticket-ack",
+   "dir": "c2s",
+   "match": {
+    "index": 6
+   },
+   "action": "delay",
+   "ms": 1500
+  }
+ ]
+}
