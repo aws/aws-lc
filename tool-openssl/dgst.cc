@@ -7,6 +7,7 @@
 
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/mem.h>
 #include <openssl/pem.h>
 
 #include "internal.h"
@@ -145,6 +146,24 @@ static bool GenerateHash(FILE *in_file, const std::string &in_path,
   return true;
 }
 
+// Decode directly into the key buffer: OPENSSL_hexstr2buf only scans the
+// first INT16_MAX characters.
+static bool DecodeHexKey(const char *hex, size_t len, std::string &out) {
+  if (len == 0 || len % 2 != 0) {
+    return false;
+  }
+  out.resize(len / 2);
+  for (size_t i = 0; i < out.size(); i++) {
+    uint8_t hi, lo;
+    if (!OPENSSL_fromxdigit(&hi, hex[2 * i]) ||
+        !OPENSSL_fromxdigit(&lo, hex[2 * i + 1])) {
+      return false;
+    }
+    out[i] = static_cast<char>((hi << 4) | lo);
+  }
+  return true;
+}
+
 // ParseMacOpts sets |key| to the HMAC key specified by |macopts|. As in
 // OpenSSL, every option must be valid and the last one determines the key.
 // Errors do not include the option's value because it may contain key material.
@@ -160,20 +179,18 @@ static bool ParseMacOpts(const std::vector<std::string> &macopts,
     }
 
     const std::string name = macopt.substr(0, colon);
-    const char *value = macopt.c_str() + colon + 1;
+    const char *value = macopt.data() + colon + 1;
+    const size_t len = macopt.size() - colon - 1;
     key.clear();
     if (name == "key") {
-      key.get().assign(value);
+      key.get().assign(value, len);
     } else if (name == "hexkey") {
-      size_t len = 0;
-      bssl::UniquePtr<uint8_t> bytes(OPENSSL_hexstr2buf(value, &len));
-      if (!bytes) {
+      if (!DecodeHexKey(value, len, key.get())) {
         fprintf(stderr,
-                "Error: Invalid -macopt hexkey: expected an even number of hex "
-                "digits\n");
+                "Error: Invalid -macopt hexkey: expected one or more pairs of "
+                "hex digits\n");
         return false;
       }
-      key.get().assign(reinterpret_cast<const char *>(bytes.get()), len);
     } else {
       fprintf(stderr,
               "Error: Unsupported -macopt parameter (expected key:<string> or "
@@ -442,7 +459,7 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
   }
 
   GetBoolArgument(&reverse, "-r", parsed_args);
-  GetString(&hmac_key.get(), "-hmac", "", parsed_args);
+  GetLastString(&hmac_key.get(), "-hmac", "", parsed_args);
   GetLastString(&mac_name, "-mac", "", parsed_args);
   FindAll(macopts, "-macopt", parsed_args);
   GetString(&passin.get(), "-passin", "", parsed_args);
@@ -472,6 +489,10 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
               "Error: Unsupported -mac algorithm '%s' (only HMAC is "
               "supported)\n",
               mac_name.c_str());
+      return false;
+    }
+    if (!sigopts.empty()) {
+      fprintf(stderr, "Error: -sigopt cannot be used with -mac; use -macopt\n");
       return false;
     }
     if (macopts.empty()) {
