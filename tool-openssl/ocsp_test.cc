@@ -267,19 +267,18 @@ TEST_F(OcspTest, ResponderRejectsEmptyRequest) {
   EXPECT_EQ(kToolExitFailure, ocspTool(args));
 }
 
-// Negative: a CertID whose hash the responder cannot resolve (SHA3-256, which
+// Negative: a CertID whose hash the responder cannot resolve (SHAKE128, which
 // EVP_get_digestbyobj does not map) is rejected rather than answered "unknown".
 TEST_F(OcspTest, ResponderRejectsUnsupportedCertIDHash) {
   {
-    bssl::UniquePtr<OCSP_REQUEST> req(OCSP_REQUEST_new());
-    ASSERT_TRUE(req);
-    OCSP_CERTID *id =
-        OCSP_cert_to_id(EVP_sha3_256(), leaf_.get(), ca_cert_.get());
-    ASSERT_TRUE(id);
-    ASSERT_TRUE(OCSP_request_add0_id(req.get(), id));
-    bssl::UniquePtr<BIO> bio(BIO_new_file(reqout_path, "wb"));
-    ASSERT_TRUE(bio);
-    ASSERT_TRUE(i2d_OCSP_REQUEST_bio(bio.get(), req.get()));
+    // One CertID naming id-shake128, with empty hashes and serial 1.
+    static const uint8_t kReq[] = {
+        0x30, 0x1e, 0x30, 0x1c, 0x30, 0x1a, 0x30, 0x18, 0x30, 0x16, 0x30,
+        0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02,
+        0x0b, 0x05, 0x00, 0x04, 0x00, 0x04, 0x00, 0x02, 0x01, 0x01};
+    ScopedFILE f(fopen(reqout_path, "wb"));
+    ASSERT_TRUE(f);
+    ASSERT_EQ(sizeof(kReq), fwrite(kReq, 1, sizeof(kReq), f.get()));
   }
   WriteIndex('V');
   args_list_t args = {"-reqin",   reqout_path,  "-index",   index_path,

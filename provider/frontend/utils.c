@@ -79,16 +79,21 @@ int awslc_prov_param_set_octet_string(const AWSLC_PROV_CTX *ctx,
                           OSSL_PARAM_set_octet_string(p, value, len), key);
 }
 
+int awslc_prov_param_get_utf8_string(const OSSL_PARAM *p, char *buf,
+                                     size_t size) {
+  // A NULL destination would have OpenSSL allocate one.
+  return buf != NULL && OSSL_PARAM_get_utf8_string(p, &buf, size);
+}
+
 int awslc_prov_param_get_digest(const AWSLC_PROV_CTX *ctx, const OSSL_PARAM *p,
                                 const char **out) {
-  char buf[64];
-  char *name = buf;
+  char name[64];
   const char *canonical = NULL;
 
   if (p == NULL) {
     return 1;
   }
-  if (!OSSL_PARAM_get_utf8_string(p, &name, sizeof(buf)) ||
+  if (!awslc_prov_param_get_utf8_string(p, name, sizeof(name)) ||
       (canonical = awslc_prov_digest_canonical_name(name)) == NULL) {
     AWSLC_PROV_ERROR_RAISE(ctx, AWSLC_PROV_R_INVALID_PARAMETER, p->key);
     return 0;

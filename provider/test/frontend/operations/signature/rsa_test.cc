@@ -248,6 +248,33 @@ TEST_F(RsaSignatureTest, MapsOpenSslSaltLengths) {
   ERR_clear_error();
 }
 
+// A UTF-8 value ends at its data_size, even when no NUL follows it.
+TEST_F(RsaSignatureTest, ReadsStringParamsOnlyToDataSize) {
+  PkeyPtr key = Decode();
+  ASSERT_TRUE(key);
+  MdCtxPtr ctx(EVP_MD_CTX_new());
+  EVP_PKEY_CTX *pctx = nullptr;
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(EVP_DigestSignInit_ex(ctx.get(), &pctx, kSignatureDigest,
+                                    libctx(), kRequireAwslc, key.get(),
+                                    nullptr));
+  char pad_mode[] = "pss!";
+  char saltlen[] = "3299";
+  OSSL_PARAM params[] = {OSSL_PARAM_construct_utf8_string(
+                             OSSL_SIGNATURE_PARAM_PAD_MODE, pad_mode, 3),
+                         OSSL_PARAM_construct_utf8_string(
+                             OSSL_SIGNATURE_PARAM_PSS_SALTLEN, saltlen, 2),
+                         OSSL_PARAM_construct_end()};
+  ASSERT_TRUE(EVP_PKEY_CTX_set_params(pctx, params));
+  std::vector<unsigned char> sig(256);
+  size_t len = sig.size();
+  ASSERT_TRUE(EVP_DigestSign(ctx.get(), sig.data(), &len, Message(),
+                             sizeof(kMessage) - 1));
+  sig.resize(len);
+  EXPECT_EQ(
+      1, Verify(key.get(), kRequireDefault, kSignatureDigest, Pss("32"), sig));
+}
+
 // PSS padding, the only one an RSA-PSS key has, waits for a digest before the
 // salt length resolves.
 TEST_F(RsaSignatureTest, InitsUnrestrictedRsaPssKeyBeforeDigest) {
@@ -288,16 +315,15 @@ TEST_F(RsaSignatureTest, ReportsParametersLikeDefault) {
     std::string mgf1_digest;
     std::vector<unsigned char> algorithm_id;
   };
-  auto report = [&](const char *propq, bool pss, bool verify) {
+  auto report = [&](const char *propq, const char *md, bool pss, bool verify) {
     Report out;
     MdCtxPtr ctx(EVP_MD_CTX_new());
     EVP_PKEY_CTX *pctx = nullptr;
     if (!ctx ||
-        !(verify
-              ? EVP_DigestVerifyInit_ex(ctx.get(), &pctx, kSignatureDigest,
-                                        libctx(), propq, key.get(), nullptr)
-              : EVP_DigestSignInit_ex(ctx.get(), &pctx, kSignatureDigest,
-                                      libctx(), propq, key.get(), nullptr))) {
+        !(verify ? EVP_DigestVerifyInit_ex(ctx.get(), &pctx, md, libctx(),
+                                           propq, key.get(), nullptr)
+                 : EVP_DigestSignInit_ex(ctx.get(), &pctx, md, libctx(), propq,
+                                         key.get(), nullptr))) {
       return out;
     }
     if (pss && EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING) <= 0) {
@@ -345,17 +371,20 @@ TEST_F(RsaSignatureTest, ReportsParametersLikeDefault) {
 
   const struct {
     const char *name;
+    const char *md;
     bool pss;
     bool verify;
   } kCases[] = {
-      {"PKCS#1 v1.5 sign", false, false},
-      {"PSS sign", true, false},
-      {"PSS verify", true, true},
+      {"PKCS#1 v1.5 sign", kSignatureDigest, false, false},
+      {"PSS sign", kSignatureDigest, true, false},
+      {"PSS verify", kSignatureDigest, true, true},
+      // PSS nests the digest's own AlgorithmIdentifier.
+      {"PSS sign, SHA-512/256", "SHA2-512/256", true, false},
   };
   for (const auto &c : kCases) {
     SCOPED_TRACE(c.name);
-    const Report ours = report(kRequireAwslc, c.pss, c.verify);
-    const Report theirs = report(kRequireDefault, c.pss, c.verify);
+    const Report ours = report(kRequireAwslc, c.md, c.pss, c.verify);
+    const Report theirs = report(kRequireDefault, c.md, c.pss, c.verify);
     ASSERT_FALSE(theirs.algorithm_id.empty());
     EXPECT_EQ(theirs.algorithm_id, ours.algorithm_id);
     EXPECT_EQ(theirs.padding, ours.padding);
@@ -373,9 +402,9 @@ TEST_F(RsaSignatureTest, ReportsParametersLikeDefault) {
 TEST_F(RsaSignatureTest, DeclaresParamsByOperation) {
   PkeyPtr key = Decode();
   ASSERT_TRUE(key);
-  const std::set<std::string> fixed = {OSSL_SIGNATURE_PARAM_PAD_MODE,
-                                       OSSL_SIGNATURE_PARAM_MGF1_DIGEST,
-                                       OSSL_SIGNATURE_PARAM_PSS_SALTLEN};
+  const std::set<std::string> fixed = {
+      OSSL_SIGNATURE_PARAM_PAD_MODE, OSSL_SIGNATURE_PARAM_MGF1_DIGEST,
+      OSSL_SIGNATURE_PARAM_MGF1_PROPERTIES, OSSL_SIGNATURE_PARAM_PSS_SALTLEN};
   std::set<std::string> settable = fixed;
   settable.insert(OSSL_SIGNATURE_PARAM_DIGEST);
 
@@ -398,6 +427,10 @@ TEST_F(RsaSignatureTest, DeclaresParamsByOperation) {
                                     libctx(), kRequireAwslc, key.get(),
                                     nullptr));
   EXPECT_EQ(fixed, Names(EVP_PKEY_CTX_settable_params(pctx)));
+  // A non-NULL mdprops sends OSSL_SIGNATURE_PARAM_MGF1_PROPERTIES, which this
+  // strict setter refuses with -2 unless it is declared.
+  ASSERT_GT(EVP_PKEY_CTX_set_rsa_padding(pctx, RSA_PKCS1_PSS_PADDING), 0);
+  EXPECT_GT(EVP_PKEY_CTX_set_rsa_mgf1_md_name(pctx, "SHA2-384", ""), 0);
 
   // A digest operation's digest is fixed.
   ERR_clear_error();
@@ -518,8 +551,6 @@ TEST_F(RsaSignatureTest, ReportsFipsIndicatorByEntryPoint) {
   MdCtxPtr ctx(EVP_MD_CTX_new());
   EVP_PKEY_CTX *pctx = nullptr;
   ASSERT_TRUE(ctx);
-  // Finalize in place, so the caller's context holds AWS-LC's verdict.
-  EVP_MD_CTX_set_flags(ctx.get(), EVP_MD_CTX_FLAG_FINALISE);
   ASSERT_TRUE(EVP_DigestSignInit_ex(ctx.get(), &pctx, kSignatureDigest,
                                     libctx(), kRequireAwslc, key.get(),
                                     nullptr));
@@ -555,9 +586,9 @@ TEST_F(RsaSignatureTest, ReportsFipsIndicatorByEntryPoint) {
 // executes unapproved.
 const Options kUnapprovedPss = Pss("20");
 
-// With EVP_MD_CTX_FLAG_FINALISE libcrypto finalizes the caller's context, so
-// AWS-LC's final-time verdict is what the caller reads.
-TEST_F(RsaSignatureTest, ReportsAwslcVerdictWhenFinalizedInPlace) {
+// Without EVP_MD_CTX_FLAG_FINALISE libcrypto finalizes a duplicate of the
+// caller's context, and AWS-LC's final-time verdict still reaches the caller's.
+TEST_F(RsaSignatureTest, ReportsAwslcVerdictOnCallersContext) {
   if (!kFipsBuild) {
     GTEST_SKIP() << "the init-time indicator is already 0";
   }
@@ -571,32 +602,59 @@ TEST_F(RsaSignatureTest, ReportsAwslcVerdictWhenFinalizedInPlace) {
   MdCtxPtr sign(EVP_MD_CTX_new());
   EVP_PKEY_CTX *sign_pctx = nullptr;
   ASSERT_TRUE(sign);
-  EVP_MD_CTX_set_flags(sign.get(), EVP_MD_CTX_FLAG_FINALISE);
   ASSERT_TRUE(EVP_DigestSignInit_ex(sign.get(), &sign_pctx, kSignatureDigest,
                                     libctx(), kRequireAwslc, key.get(),
                                     nullptr));
   ASSERT_TRUE(Apply(sign_pctx, kUnapprovedPss));
   std::vector<unsigned char> out(256);
   size_t len = out.size();
-  ASSERT_TRUE(
-      EVP_DigestSignUpdate(sign.get(), Message(), sizeof(kMessage) - 1));
-  ASSERT_TRUE(EVP_DigestSignFinal(sign.get(), out.data(), &len));
+  ASSERT_TRUE(EVP_DigestSign(sign.get(), out.data(), &len, Message(),
+                             sizeof(kMessage) - 1));
   EXPECT_EQ(0, FipsIndicator(sign_pctx));
   EXPECT_EQ(kFipsBuild, unapproved.count());
 
   MdCtxPtr verify(EVP_MD_CTX_new());
   EVP_PKEY_CTX *verify_pctx = nullptr;
   ASSERT_TRUE(verify);
-  EVP_MD_CTX_set_flags(verify.get(), EVP_MD_CTX_FLAG_FINALISE);
   ASSERT_TRUE(EVP_DigestVerifyInit_ex(verify.get(), &verify_pctx,
                                       kSignatureDigest, libctx(), kRequireAwslc,
                                       key.get(), nullptr));
   ASSERT_TRUE(Apply(verify_pctx, kUnapprovedPss));
-  ASSERT_TRUE(
-      EVP_DigestVerifyUpdate(verify.get(), Message(), sizeof(kMessage) - 1));
-  ASSERT_EQ(1, EVP_DigestVerifyFinal(verify.get(), sig.data(), sig.size()));
+  ASSERT_EQ(1, EVP_DigestVerify(verify.get(), sig.data(), sig.size(), Message(),
+                                sizeof(kMessage) - 1));
   EXPECT_EQ(0, FipsIndicator(verify_pctx));
   EXPECT_EQ(2 * kFipsBuild, unapproved.count());
+}
+
+// A parameter change gives a copy its own verdict, and does not re-approve it.
+TEST_F(RsaSignatureTest, ParameterChangeUnsharesVerdictWithoutReapproving) {
+  if (!kFipsBuild) {
+    GTEST_SKIP() << "the init-time indicator is already 0";
+  }
+  PkeyPtr key = Decode();
+  ASSERT_TRUE(key);
+
+  MdCtxPtr approved(EVP_MD_CTX_new());
+  MdCtxPtr unapproved(EVP_MD_CTX_new());
+  ASSERT_TRUE(approved);
+  ASSERT_TRUE(unapproved);
+  ASSERT_TRUE(EVP_DigestSignInit_ex(approved.get(), nullptr, kSignatureDigest,
+                                    libctx(), kRequireAwslc, key.get(),
+                                    nullptr));
+  ASSERT_TRUE(EVP_MD_CTX_copy_ex(unapproved.get(), approved.get()));
+  EVP_PKEY_CTX *unapproved_pctx = EVP_MD_CTX_get_pkey_ctx(unapproved.get());
+  ASSERT_TRUE(Apply(unapproved_pctx, kUnapprovedPss));
+  for (EVP_MD_CTX *ctx : {unapproved.get(), approved.get()}) {
+    std::vector<unsigned char> sig(256);
+    size_t len = sig.size();
+    ASSERT_TRUE(
+        EVP_DigestSign(ctx, sig.data(), &len, Message(), sizeof(kMessage) - 1));
+  }
+  EXPECT_EQ(0, FipsIndicator(unapproved_pctx));
+  EXPECT_EQ(1, FipsIndicator(EVP_MD_CTX_get_pkey_ctx(approved.get())));
+
+  ASSERT_TRUE(Apply(unapproved_pctx, Pss("digest")));
+  EXPECT_EQ(0, FipsIndicator(unapproved_pctx));
 }
 
 // A wrong signature is 0, not -1, and the reason is AWS-LC's, filed under the

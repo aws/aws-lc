@@ -19,6 +19,7 @@
 #include "boundary/operations/rsa.h"
 #include "boundary/utils.h"
 #include "frontend/operations/rsa.h"
+#include "frontend/operations/signature/signature.h"
 #include "frontend/provider.h"
 #include "frontend/utils.h"
 
@@ -35,11 +36,7 @@ typedef struct {
   int restricted;
   // An AWSLC_PROV_RSA_SIG
   void *rsa_ctx;
-  // Set at init and replaced by AWS-LC's verdict at final. libcrypto runs
-  // EVP_DigestSignFinal and EVP_DigestVerifyFinal on a duplicate it then frees
-  // unless EVP_MD_CTX_FLAG_FINALISE is set, so without the flag the caller
-  // reads the init value.
-  int fips_approved;
+  AWSLC_PROV_SIGNATURE_VERDICT *verdict;
 } AWSLC_PROV_RSA_SIG_CTX;
 
 static const struct {
@@ -74,6 +71,7 @@ static const OSSL_PARAM awslc_prov_rsa_sig_settable[] = {
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_DIGEST, NULL, 0),
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PAD_MODE, NULL, 0),
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_MGF1_DIGEST, NULL, 0),
+    OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_MGF1_PROPERTIES, NULL, 0),
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PSS_SALTLEN, NULL, 0),
     OSSL_PARAM_END};
 
@@ -81,6 +79,7 @@ static const OSSL_PARAM awslc_prov_rsa_sig_settable[] = {
 static const OSSL_PARAM awslc_prov_rsa_sig_settable_fixed_digest[] = {
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PAD_MODE, NULL, 0),
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_MGF1_DIGEST, NULL, 0),
+    OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_MGF1_PROPERTIES, NULL, 0),
     OSSL_PARAM_utf8_string(OSSL_SIGNATURE_PARAM_PSS_SALTLEN, NULL, 0),
     OSSL_PARAM_END};
 
@@ -151,6 +150,7 @@ static void awslc_prov_rsa_sig_freectx(void *vctx) {
   }
   awslc_prov_rsa_sig_free(ctx->rsa_ctx);
   awslc_prov_rsa_free(ctx->rsa_key);
+  awslc_prov_signature_verdict_free(ctx->verdict);
   awslc_prov_clear_free(ctx, sizeof(*ctx));
 }
 
@@ -169,6 +169,7 @@ static void *awslc_prov_rsa_sig_dupctx(void *vctx) {
     *copy = *ctx;
     copy->rsa_key = NULL;
     copy->rsa_ctx = NULL;
+    awslc_prov_signature_verdict_up_ref(copy->verdict);
     if (ctx->rsa_key == NULL || awslc_prov_rsa_up_ref(ctx->rsa_key)) {
       copy->rsa_key = ctx->rsa_key;
       copy->rsa_ctx = awslc_prov_rsa_sig_dup(ctx->rsa_ctx);
@@ -185,7 +186,7 @@ static void *awslc_prov_rsa_sig_dupctx(void *vctx) {
 static int awslc_prov_rsa_sig_get_padding(const OSSL_PARAM *p,
                                           AWSLC_PROV_RSA_PADDING *out) {
   int mode = 0;
-  const char *name = NULL;
+  char name[64];
 
   if (p->data_type == OSSL_PARAM_INTEGER && OSSL_PARAM_get_int(p, &mode)) {
     for (size_t i = 0; i < AWSLC_PROV_COUNT(awslc_prov_rsa_sig_paddings); i++) {
@@ -194,7 +195,7 @@ static int awslc_prov_rsa_sig_get_padding(const OSSL_PARAM *p,
         return 1;
       }
     }
-  } else if (OSSL_PARAM_get_utf8_string_ptr(p, &name)) {
+  } else if (awslc_prov_param_get_utf8_string(p, name, sizeof(name))) {
     for (size_t i = 0; i < AWSLC_PROV_COUNT(awslc_prov_rsa_sig_paddings); i++) {
       if (strcmp(awslc_prov_rsa_sig_paddings[i].padding_name, name) == 0) {
         *out = awslc_prov_rsa_sig_paddings[i].awslc_padding;
@@ -207,13 +208,13 @@ static int awslc_prov_rsa_sig_get_padding(const OSSL_PARAM *p,
 
 static int awslc_prov_rsa_sig_get_saltlen(const OSSL_PARAM *p, int *out) {
   int value = 0;
-  const char *text = NULL;
+  char text[64];
 
   if (p->data_type == OSSL_PARAM_INTEGER) {
     if (!OSSL_PARAM_get_int(p, &value)) {
       return 0;
     }
-  } else if (OSSL_PARAM_get_utf8_string_ptr(p, &text)) {
+  } else if (awslc_prov_param_get_utf8_string(p, text, sizeof(text))) {
     char *end = NULL;
     long parsed = 0;
 
@@ -289,6 +290,8 @@ static int awslc_prov_rsa_sig_parse_params(const AWSLC_PROV_CTX *provctx,
                            OSSL_SIGNATURE_PARAM_PSS_SALTLEN);
     return 0;
   }
+  // OSSL_SIGNATURE_PARAM_MGF1_PROPERTIES is accepted and ignored: the digests
+  // are AWS-LC's own, so there is nothing to fetch.
   if (!awslc_prov_param_get_digest(
           provctx, OSSL_PARAM_locate_const(params, OSSL_SIGNATURE_PARAM_DIGEST),
           &out->digest) ||
@@ -345,6 +348,7 @@ static int awslc_prov_rsa_sig_set_ctx_params(void *vctx,
   AWSLC_PROV_RSA_SIG_CTX *ctx = (AWSLC_PROV_RSA_SIG_CTX *)vctx;
   AWSLC_PROV_RSA_SIG_PARAMS parsed;
   void *staged = NULL;
+  AWSLC_PROV_SIGNATURE_VERDICT *verdict = NULL;
   const char *step = AWSLC_PROV_RSA_SIG_NAME;
   AWSLC_PROV_CALL call;
   int ok = 0;
@@ -368,14 +372,19 @@ static int awslc_prov_rsa_sig_set_ctx_params(void *vctx,
 
   awslc_prov_call_begin(&call, ctx->provctx);
   staged = awslc_prov_rsa_sig_dup(ctx->rsa_ctx);
-  ok =
-      staged != NULL && awslc_prov_rsa_sig_apply_params(staged, &parsed, &step);
+  verdict = awslc_prov_signature_verdict_new(
+      awslc_prov_signature_verdict_approved(ctx->verdict));
+  ok = staged != NULL && verdict != NULL &&
+       awslc_prov_rsa_sig_apply_params(staged, &parsed, &step);
   if (!AWSLC_PROV_CALL_END(&call, ok, step)) {
     awslc_prov_rsa_sig_free(staged);
+    awslc_prov_signature_verdict_free(verdict);
     return 0;
   }
   awslc_prov_rsa_sig_free(ctx->rsa_ctx);
   ctx->rsa_ctx = staged;
+  awslc_prov_signature_verdict_free(ctx->verdict);
+  ctx->verdict = verdict;
   return 1;
 }
 
@@ -448,9 +457,9 @@ static int awslc_prov_rsa_sig_get_ctx_params(void *vctx, OSSL_PARAM params[]) {
   if (ctx == NULL) {
     return 0;
   }
-  if (!awslc_prov_param_set_int(ctx->provctx, params,
-                                OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR,
-                                ctx->fips_approved)) {
+  if (!awslc_prov_param_set_int(
+          ctx->provctx, params, OSSL_SIGNATURE_PARAM_FIPS_APPROVED_INDICATOR,
+          awslc_prov_signature_verdict_approved(ctx->verdict))) {
     return 0;
   }
   if (ctx->rsa_ctx == NULL) {
@@ -520,6 +529,7 @@ static int awslc_prov_rsa_sig_init(AWSLC_PROV_RSA_SIG_CTX *ctx, void *provkey,
   AWSLC_PROV_RSA_SIG_PARAMS parsed;
   void *rsa_key = NULL;
   void *staged = NULL;
+  AWSLC_PROV_SIGNATURE_VERDICT *verdict = NULL;
   const char *step = AWSLC_PROV_RSA_SIG_NAME;
   AWSLC_PROV_CALL call;
   int ok = 0;
@@ -559,10 +569,13 @@ static int awslc_prov_rsa_sig_init(AWSLC_PROV_RSA_SIG_CTX *ctx, void *provkey,
   staged = awslc_prov_rsa_sig_new(
       rsa_key, key != NULL ? key->pss : ctx->pss,
       key != NULL ? key->restricted : ctx->restricted, operation, digest);
-  ok =
-      staged != NULL && awslc_prov_rsa_sig_apply_params(staged, &parsed, &step);
+  verdict =
+      awslc_prov_signature_verdict_new(awslc_prov_ctx_is_fips(ctx->provctx));
+  ok = staged != NULL && verdict != NULL &&
+       awslc_prov_rsa_sig_apply_params(staged, &parsed, &step);
   if (!AWSLC_PROV_CALL_END(&call, ok, step)) {
     awslc_prov_rsa_sig_free(staged);
+    awslc_prov_signature_verdict_free(verdict);
     if (key != NULL) {
       awslc_prov_rsa_free(rsa_key);
     }
@@ -570,13 +583,14 @@ static int awslc_prov_rsa_sig_init(AWSLC_PROV_RSA_SIG_CTX *ctx, void *provkey,
   }
   awslc_prov_rsa_sig_free(ctx->rsa_ctx);
   ctx->rsa_ctx = staged;
+  awslc_prov_signature_verdict_free(ctx->verdict);
+  ctx->verdict = verdict;
   if (key != NULL) {
     awslc_prov_rsa_free(ctx->rsa_key);
     ctx->rsa_key = rsa_key;
     ctx->pss = key->pss;
     ctx->restricted = key->restricted;
   }
-  ctx->fips_approved = awslc_prov_ctx_is_fips(ctx->provctx);
   return 1;
 }
 
@@ -632,17 +646,19 @@ static int awslc_prov_rsa_sig_signed(AWSLC_PROV_RSA_SIG_CTX *ctx,
                                      AWSLC_PROV_CALL *call, int ok,
                                      unsigned char *sig, size_t sigsize,
                                      int approvable) {
+  int approved = 1;
   int published = 0;
 
   if (approvable) {
     published = AWSLC_PROV_CALL_END_CHECK_APPROVED(
         call, ok, AWSLC_PROV_RSA_SIG_NAME,
-        AWSLC_PROV_SIGN_OPERATION_DESCRIPTION, &ctx->fips_approved);
+        AWSLC_PROV_SIGN_OPERATION_DESCRIPTION, &approved);
   } else {
     published = AWSLC_PROV_CALL_END_UNAPPROVED(
         call, ok, AWSLC_PROV_RSA_SIG_NAME,
-        AWSLC_PROV_SIGN_OPERATION_DESCRIPTION, &ctx->fips_approved);
+        AWSLC_PROV_SIGN_OPERATION_DESCRIPTION, &approved);
   }
+  awslc_prov_signature_verdict_record(ctx->verdict, approved);
   if (!published) {
     awslc_prov_cleanse(sig, sigsize);
   }
@@ -672,6 +688,7 @@ static int awslc_prov_rsa_sig_verify_op(void *vctx, const unsigned char *sig,
                                         size_t tbslen) {
   AWSLC_PROV_RSA_SIG_CTX *ctx = (AWSLC_PROV_RSA_SIG_CTX *)vctx;
   AWSLC_PROV_CALL call;
+  int approved = 1;
 
   if (!awslc_prov_rsa_sig_ready(ctx)) {
     return 0;
@@ -679,9 +696,11 @@ static int awslc_prov_rsa_sig_verify_op(void *vctx, const unsigned char *sig,
   awslc_prov_call_begin(&call, ctx->provctx);
   int ok =
       awslc_prov_rsa_sig_verify(ctx->rsa_ctx, sig, siglen, tbs, tbslen);
-  return AWSLC_PROV_CALL_END_UNAPPROVED(&call, ok, AWSLC_PROV_RSA_SIG_NAME,
-                                        AWSLC_PROV_VERIFY_OPERATION_DESCRIPTION,
-                                        &ctx->fips_approved);
+  ok = AWSLC_PROV_CALL_END_UNAPPROVED(&call, ok, AWSLC_PROV_RSA_SIG_NAME,
+                                      AWSLC_PROV_VERIFY_OPERATION_DESCRIPTION,
+                                      &approved);
+  awslc_prov_signature_verdict_record(ctx->verdict, approved);
+  return ok;
 }
 
 static int awslc_prov_rsa_sig_verify_recover_op(void *vctx, unsigned char *rout,
@@ -691,6 +710,7 @@ static int awslc_prov_rsa_sig_verify_recover_op(void *vctx, unsigned char *rout,
                                                 size_t siglen) {
   AWSLC_PROV_RSA_SIG_CTX *ctx = (AWSLC_PROV_RSA_SIG_CTX *)vctx;
   AWSLC_PROV_CALL call;
+  int approved = 1;
 
   if (!awslc_prov_rsa_sig_ready(ctx)) {
     return 0;
@@ -701,14 +721,14 @@ static int awslc_prov_rsa_sig_verify_recover_op(void *vctx, unsigned char *rout,
   if (rout == NULL) {
     return AWSLC_PROV_CALL_END(&call, ok, AWSLC_PROV_RSA_SIG_NAME);
   }
-  if (!AWSLC_PROV_CALL_END_UNAPPROVED(
-          &call, ok, AWSLC_PROV_RSA_SIG_NAME,
-          AWSLC_PROV_VERIFY_RECOVER_OPERATION_DESCRIPTION,
-          &ctx->fips_approved)) {
+  ok = AWSLC_PROV_CALL_END_UNAPPROVED(
+      &call, ok, AWSLC_PROV_RSA_SIG_NAME,
+      AWSLC_PROV_VERIFY_RECOVER_OPERATION_DESCRIPTION, &approved);
+  awslc_prov_signature_verdict_record(ctx->verdict, approved);
+  if (!ok) {
     awslc_prov_cleanse(rout, routsize);
-    return 0;
   }
-  return 1;
+  return ok;
 }
 
 static int awslc_prov_rsa_sig_digest_update(void *vctx,
@@ -751,15 +771,18 @@ static int awslc_prov_rsa_sig_digest_verify_final(void *vctx,
                                                   size_t siglen) {
   AWSLC_PROV_RSA_SIG_CTX *ctx = (AWSLC_PROV_RSA_SIG_CTX *)vctx;
   AWSLC_PROV_CALL call;
+  int approved = 1;
 
   if (!awslc_prov_rsa_sig_ready(ctx)) {
     return 0;
   }
   awslc_prov_call_begin(&call, ctx->provctx);
   int ok = awslc_prov_rsa_sig_verify_final(ctx->rsa_ctx, sig, siglen);
-  return AWSLC_PROV_CALL_END_CHECK_APPROVED(
+  ok = AWSLC_PROV_CALL_END_CHECK_APPROVED(
       &call, ok, AWSLC_PROV_RSA_SIG_NAME,
-      AWSLC_PROV_VERIFY_OPERATION_DESCRIPTION, &ctx->fips_approved);
+      AWSLC_PROV_VERIFY_OPERATION_DESCRIPTION, &approved);
+  awslc_prov_signature_verdict_record(ctx->verdict, approved);
+  return ok;
 }
 
 const OSSL_DISPATCH awslc_prov_rsa_signature_functions[] = {

@@ -231,10 +231,9 @@ static int awslc_prov_rsa_read_pss_params(const AWSLC_PROV_CTX *provctx,
     pss.saltlen = AWSLC_PROV_RSA_PSS_DEFAULT_SALTLEN;
   }
   if (mgf != NULL) {
-    char buf[64];
-    char *name = buf;
+    char name[64];
 
-    if (!OSSL_PARAM_get_utf8_string(mgf, &name, sizeof(buf)) ||
+    if (!awslc_prov_param_get_utf8_string(mgf, name, sizeof(name)) ||
         strcasecmp(name, AWSLC_PROV_RSA_PSS_MGF) != 0) {
       AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER,
                              mgf->key);

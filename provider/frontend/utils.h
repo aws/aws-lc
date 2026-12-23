@@ -32,6 +32,12 @@ int awslc_prov_param_set_octet_string(const AWSLC_PROV_CTX *ctx,
                                       OSSL_PARAM params[], const char *key,
                                       const void *value, size_t len);
 
+// Copy the UTF-8 string in |p| into |buf| and NUL-terminate it, reading no
+// further than |p->data_size|. Fails, for the caller to raise, when |p| holds
+// another type or the string and its NUL do not fit in |size| bytes.
+int awslc_prov_param_get_utf8_string(const OSSL_PARAM *p, char *buf,
+                                     size_t size);
+
 // Read the digest name in |p| into |*out| as its canonical name, from
 // awslc_prov_digest_canonical_name. A NULL |p| succeeds and leaves |*out|; an
 // unreadable or unknown name raises AWSLC_PROV_R_INVALID_PARAMETER naming it.
