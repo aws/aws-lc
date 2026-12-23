@@ -392,7 +392,7 @@ int awslc_prov_rsa_sig_algorithm_id(const void *sig_ptr, unsigned char *out,
   const AWSLC_PROV_RSA_SIG *sig = (const AWSLC_PROV_RSA_SIG *)sig_ptr;
   const EVP_MD *md = awslc_prov_rsa_sig_md(sig);
   const int padding = awslc_prov_rsa_sig_padding(sig);
-  CBB cbb, algorithm;
+  CBB cbb, algorithm, null;
   int ok = 0;
 
   if (md == NULL || out == NULL || out_len == NULL ||
@@ -401,7 +401,6 @@ int awslc_prov_rsa_sig_algorithm_id(const void *sig_ptr, unsigned char *out,
   }
   if (padding == AWSLC_PROV_RSA_PADDING_PKCS1) {
     int sig_nid = NID_undef;
-    CBB null;
 
     ok = OBJ_find_sigid_by_algs(&sig_nid, EVP_MD_type(md), EVP_PKEY_RSA) &&
          CBB_add_asn1(&cbb, &algorithm, CBS_ASN1_SEQUENCE) &&
