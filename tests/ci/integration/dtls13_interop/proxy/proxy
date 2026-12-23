@@ -1,0 +1,490 @@
+#!/usr/bin/env python3
+"""Seeded UDP impairment proxy for one client/server pair on loopback.
+
+See README.md.  Python 3 standard library only.
+"""
+
+import argparse
+import fnmatch
+import heapq
+import json
+import os
+import random
+import select
+import signal
+import socket
+import struct
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from dtls_classify import classify  # noqa: E402
+
+DIRS = ("c2s", "s2c")
+RULE_KEYS = {"name", "dir", "match", "action", "actions", "max"}
+MATCH_KEYS = {"index", "nth", "flight", "in_flight", "label", "epoch",
+              "epoch_bits", "ct", "min_len", "max_len"}
+ACTION_KEYS = {
+    "drop": set(), "dup": {"copies", "gap_ms"}, "delay": {"ms"},
+    "hold": {"after", "after_dir", "timeout_ms"}, "truncate": {"to"},
+    "corrupt": {"offset", "xor"},
+}
+RANDOM_KEYS = {"dir", "loss", "dup", "reorder", "reorder_hold", "delay_ms"}
+DEFAULT_HOLD_TIMEOUT_MS = 3000
+
+
+class Stop(Exception):
+    pass
+
+
+class ScheduleError(ValueError):
+    pass
+
+
+def as_list(v):
+    return v if isinstance(v, list) else [v]
+
+
+def _check_keys(obj, allowed, where):
+    if not isinstance(obj, dict):
+        raise ScheduleError("%s: expected an object" % where)
+    bad = set(obj) - allowed
+    if bad:
+        raise ScheduleError("%s: unknown key(s) %s" % (where, sorted(bad)))
+
+
+def load_schedule(path):
+    if not path:
+        return {"rules": [], "random": None}
+    with open(path) as f:
+        sch = json.load(f)
+    _check_keys(sch, {"seed", "rules", "random", "comment"}, "schedule")
+    rules = []
+    for i, r in enumerate(sch.get("rules", [])):
+        w = "rules[%d]" % i
+        _check_keys(r, RULE_KEYS | set().union(*ACTION_KEYS.values()), w)
+        if r.get("dir", "both") not in DIRS + ("both",):
+            raise ScheduleError("%s: dir must be c2s, s2c or both" % w)
+        _check_keys(r.get("match", {}), MATCH_KEYS, w + ".match")
+        acts = list(r.get("actions", []))
+        if "action" in r:
+            a = {k: v for k, v in r.items()
+                 if k not in RULE_KEYS - {"action"}}
+            acts.append(a)
+        if not acts:
+            raise ScheduleError("%s: no action" % w)
+        for a in acts:
+            if a.get("action") not in ACTION_KEYS:
+                raise ScheduleError("%s: unknown action %r" % (w, a.get("action")))
+            _check_keys(a, ACTION_KEYS[a["action"]] | {"action"}, w + " action")
+        rules.append({"name": r.get("name", "rule%d" % i),
+                      "dir": r.get("dir", "both"), "match": r.get("match", {}),
+                      "actions": acts, "max": r.get("max"),
+                      "seen": 0, "fired": 0})
+    rnd = sch.get("random")
+    if rnd is not None:
+        _check_keys(rnd, RANDOM_KEYS, "random")
+    return {"rules": rules, "random": rnd, "seed": sch.get("seed")}
+
+
+def match_rule(rule, d, idx, flight, in_flight, info):
+    """True when rule predicates (except nth/max) hold; nth handled by caller."""
+    m = rule["match"]
+    if rule["dir"] not in ("both", d):
+        return False
+
+    def one_of(key, val):
+        return val in as_list(m[key])
+    if "index" in m and not one_of("index", idx):
+        return False
+    if "flight" in m and not one_of("flight", flight):
+        return False
+    if "in_flight" in m and not one_of("in_flight", in_flight):
+        return False
+    if "label" in m and not any(fnmatch.fnmatchcase(l, pat)
+                                for pat in as_list(m["label"])
+                                for l in info["labels"]):
+        return False
+    recs = info["records"]
+    if "epoch" in m and not any(r.get("epoch") in as_list(m["epoch"]) for r in recs):
+        return False
+    if "epoch_bits" in m and not any(r.get("epoch_bits") in as_list(m["epoch_bits"])
+                                     for r in recs):
+        return False
+    if "ct" in m and not any(r.get("ct") in as_list(m["ct"]) for r in recs):
+        return False
+    if "min_len" in m and info["len"] < m["min_len"]:
+        return False
+    if "max_len" in m and info["len"] > m["max_len"]:
+        return False
+    return True
+
+
+def ip_checksum(b):
+    if len(b) % 2:
+        b += b"\0"
+    s = sum(struct.unpack(">%dH" % (len(b) // 2), b))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return ~s & 0xFFFF
+
+
+class Pcap:
+    """Classic pcap, LINKTYPE_RAW (101): packets start at the IPv4 header."""
+
+    RX_IP = "127.0.0.1"   # what the proxy received
+    TX_IP = "127.0.0.2"   # what the proxy forwarded (same ports as on the wire)
+
+    def __init__(self, path):
+        self.f = open(path, "wb")
+        self.f.write(struct.pack("<IHHiIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 101))
+        self.f.flush()
+        self.ident = 0
+
+    def write(self, ts, ip, sport, dport, payload):
+        udp_len = 8 + len(payload)
+        src = socket.inet_aton(ip)
+        pseudo = src + src + struct.pack(">BBH", 0, 17, udp_len)
+        hdr0 = struct.pack(">HHHH", sport, dport, udp_len, 0)
+        ck = ip_checksum(pseudo + hdr0 + payload) or 0xFFFF
+        udp = struct.pack(">HHHH", sport, dport, udp_len, ck)
+        self.ident = (self.ident + 1) & 0xFFFF
+        iph = struct.pack(">BBHHHBBH4s4s", 0x45, 0, 20 + udp_len, self.ident,
+                          0x4000, 64, 17, 0, src, src)
+        iph = iph[:10] + struct.pack(">H", ip_checksum(iph)) + iph[12:]
+        pkt = iph + udp + payload
+        self.f.write(struct.pack("<IIII", int(ts), int((ts % 1) * 1e6),
+                                 len(pkt), len(pkt)))
+        self.f.write(pkt)
+        self.f.flush()
+
+    def close(self):
+        self.f.close()
+
+
+class Proxy:
+    def __init__(self, args, sched):
+        self.args = args
+        self.rules = sched["rules"]
+        self.rnd_cfg = sched["random"]
+        self.rng = random.Random(args.seed)
+        self.t0 = time.time()
+        self.log_f = (sys.stderr if args.log in (None, "-")
+                      else open(args.log, "w"))
+        self.pcap = Pcap(args.pcap) if args.pcap else None
+        self.sl = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sl.bind((args.listen_host, args.listen))
+        self.su = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.su.bind((args.listen_host, 0))
+        self.upstream = args.upstream_addr
+        self.client = None
+        self.count = {"c2s": 0, "s2c": 0}
+        self.flight = {"c2s": 0, "s2c": 0}
+        self.in_flight = 0
+        self.last_dir = None
+        self.heap = []      # (due, n, dir, data, idx, copy)
+        self.n = 0
+        self.held = []      # dicts
+        self.stats = {"rx": 0, "tx": 0, "drop": 0, "ignored": 0}
+        self.last_activity = time.monotonic()
+
+    # -- logging -----------------------------------------------------------
+    def log(self, ev, **kw):
+        rec = {"ev": ev, "t": round(time.time() - self.t0, 6)}
+        rec.update(kw)
+        self.log_f.write(json.dumps(rec, sort_keys=False) + "\n")
+        self.log_f.flush()
+
+    # -- wire --------------------------------------------------------------
+    def addrs(self, d):
+        """(rx_src, rx_dst, tx_src, tx_dst) for direction d."""
+        lp = self.sl.getsockname()[1]
+        up = self.su.getsockname()[1]
+        if d == "c2s":
+            return self.client, ("", lp), ("", up), self.upstream
+        return self.upstream, ("", up), ("", lp), self.client
+
+    def send(self, d, data, idx, copy, why):
+        _, _, tx_src, tx_dst = self.addrs(d)
+        sock = self.su if d == "c2s" else self.sl
+        try:
+            sock.sendto(data, tx_dst)
+        except OSError as e:
+            self.log("tx_error", dir=d, idx=idx, error=str(e))
+            return
+        self.stats["tx"] += 1
+        self.last_activity = time.monotonic()
+        if self.pcap:
+            self.pcap.write(time.time(), Pcap.TX_IP, tx_src[1], tx_dst[1], data)
+        self.log("tx", dir=d, idx=idx, copy=copy, len=len(data), why=why)
+        # a datagram going out counts toward releasing held ones
+        for h in list(self.held):
+            if h["after_dir"] == d and not (h["dir"] == d and h["idx"] == idx):
+                h["remaining"] -= 1
+                if h["remaining"] <= 0:
+                    self.release(h, "after")
+
+    def release(self, h, why):
+        if h not in self.held:
+            return
+        self.held.remove(h)
+        self.log("release", dir=h["dir"], idx=h["idx"], why=why)
+        for c, data in enumerate(h["items"]):
+            self.send(h["dir"], data, h["idx"], c, "released:" + why)
+
+    # -- decisions ---------------------------------------------------------
+    def decide(self, d, idx, flight, in_flight, data, info):
+        """Return (final_actions, rule_names, items, delay_ms, hold)."""
+        acts, names = [], []
+        drop, copies, gap, delay, hold = False, 0, 0, 0, None
+        data = bytes(data)
+        for rule in self.rules:
+            if not match_rule(rule, d, idx, flight, in_flight, info):
+                continue
+            rule["seen"] += 1
+            nth = rule["match"].get("nth")
+            if nth is not None and rule["seen"] not in as_list(nth):
+                continue
+            if rule["max"] is not None and rule["fired"] >= rule["max"]:
+                continue
+            rule["fired"] += 1
+            names.append(rule["name"])
+            for a in rule["actions"]:
+                k = a["action"]
+                rec = {"action": k, "rule": rule["name"]}
+                if k == "drop":
+                    drop = True
+                elif k == "dup":
+                    n = int(a.get("copies", 1))
+                    copies += n
+                    gap = int(a.get("gap_ms", gap))
+                    rec["copies"] = n
+                elif k == "delay":
+                    delay += int(a["ms"])
+                    rec["ms"] = int(a["ms"])
+                elif k == "hold" and hold is None:
+                    hold = {"after": int(a.get("after", 1)),
+                            "after_dir": a.get("after_dir", d),
+                            "timeout_ms": int(a.get("timeout_ms",
+                                                    DEFAULT_HOLD_TIMEOUT_MS))}
+                    rec.update(hold)
+                elif k == "truncate":
+                    data = data[:int(a["to"])]
+                    rec["to"] = int(a["to"])
+                elif k == "corrupt":
+                    off = int(a["offset"])
+                    x = int(a.get("xor", 0xFF)) & 0xFF
+                    o = off if off >= 0 else len(data) + off
+                    rec.update({"offset": off, "xor": x})
+                    if 0 <= o < len(data):
+                        b = bytearray(data)
+                        b[o] ^= x
+                        data = bytes(b)
+                    else:
+                        rec["skipped"] = "offset outside datagram"
+                acts.append(rec)
+        # seeded random mode: always draw the same number of values per
+        # datagram so decisions depend only on seed and datagram order.
+        rc = self.rnd_cfg
+        if rc is not None:
+            u = [self.rng.random() for _ in range(6)]
+            if rc.get("dir", "both") in ("both", d):
+                if u[0] * 100 < rc.get("loss", 0):
+                    drop = True
+                    acts.append({"action": "drop", "rule": "random"})
+                if u[1] * 100 < rc.get("dup", 0):
+                    copies += 1
+                    acts.append({"action": "dup", "rule": "random", "copies": 1})
+                if u[2] * 100 < rc.get("reorder", 0) and hold is None:
+                    rh = rc.get("reorder_hold", 1)
+                    lo, hi = rh[:2] if isinstance(rh, list) else (rh, rh)
+                    hold = {"after": lo + int(u[3] * (hi - lo + 1)),
+                            "after_dir": d,
+                            "timeout_ms": DEFAULT_HOLD_TIMEOUT_MS}
+                    acts.append(dict({"action": "hold", "rule": "random"}, **hold))
+                dl = rc.get("delay_ms")
+                if dl:
+                    lo, hi = (dl if isinstance(dl, list) else [0, dl])[:2]
+                    ms = int(lo + u[4] * (hi - lo))
+                    if ms:
+                        delay += ms
+                        acts.append({"action": "delay", "rule": "random", "ms": ms})
+        if drop:
+            return acts, names, [], 0, None, True
+        items = [data] * (1 + copies)
+        return acts, names, items, (delay, gap), hold, False
+
+    # -- receive path ------------------------------------------------------
+    def on_datagram(self, d, data, src):
+        self.stats["rx"] += 1
+        self.last_activity = time.monotonic()
+        self.count[d] += 1
+        idx = self.count[d]
+        if self.last_dir != d:
+            self.flight[d] += 1
+            self.in_flight = 0
+            self.last_dir = d
+        self.in_flight += 1
+        flight, in_flight = self.flight[d], self.in_flight
+        _, rx_dst, _, _ = self.addrs(d)
+        if self.pcap:
+            self.pcap.write(time.time(), Pcap.RX_IP, src[1], rx_dst[1], data)
+        info = classify(data)
+        info["len"] = len(data)
+        acts, names, items, dl, hold, dropped = self.decide(
+            d, idx, flight, in_flight, data, info)
+        self.log("dgram", dir=d, idx=idx, flight=flight, in_flight=in_flight,
+                 len=len(data), labels=info["labels"], records=[
+                     {k: v for k, v in r.items() if k != "off"}
+                     for r in info["records"]],
+                 actions=acts, final="drop" if dropped else "forward",
+                 src="%s:%d" % src)
+        if dropped:
+            self.stats["drop"] += 1
+            return
+        delay, gap = dl
+        if hold:
+            h = {"dir": d, "idx": idx, "items": items,
+                 "remaining": hold["after"], "after_dir": hold["after_dir"],
+                 "deadline": time.monotonic() + hold["timeout_ms"] / 1000.0}
+            if delay:
+                # delay then hold: start holding after the delay
+                h["deadline"] += delay / 1000.0
+            self.held.append(h)
+            return
+        now = time.monotonic()
+        for c, item in enumerate(items):
+            due = now + (delay + (gap if c else 0)) / 1000.0
+            self.n += 1
+            heapq.heappush(self.heap, (due, self.n, d, item, idx, c))
+
+    def flush_due(self):
+        now = time.monotonic()
+        while self.heap and self.heap[0][0] <= now:
+            _, _, d, item, idx, c = heapq.heappop(self.heap)
+            self.send(d, item, idx, c, "forward")
+        for h in list(self.held):
+            if h["deadline"] <= now:
+                self.release(h, "timeout")
+
+    def next_timeout(self):
+        now = time.monotonic()
+        t = [self.last_activity + self.args.idle_timeout - now]
+        if self.heap:
+            t.append(self.heap[0][0] - now)
+        t.extend(h["deadline"] - now for h in self.held)
+        return max(0.0, min(t))
+
+    def run(self):
+        a = self.args
+        lport = self.sl.getsockname()[1]
+        self.log("start", seed=a.seed, listen="%s:%d" % (a.listen_host, lport),
+                 upstream="%s:%d" % self.upstream, schedule=a.schedule,
+                 rules=len(self.rules), random=self.rnd_cfg,
+                 idle_timeout=a.idle_timeout)
+        if a.ready_file:
+            with open(a.ready_file, "w") as f:
+                f.write("%d\n" % lport)
+        print("listening %s:%d" % (a.listen_host, lport), flush=True)
+        reason = "idle"
+        try:
+            while True:
+                self.flush_due()
+                if time.monotonic() - self.last_activity >= a.idle_timeout:
+                    break
+                r, _, _ = select.select([self.sl, self.su], [], [],
+                                        self.next_timeout())
+                for s in r:
+                    try:
+                        data, src = s.recvfrom(65535)
+                    except OSError:
+                        continue
+                    if s is self.sl:
+                        if self.client is None:
+                            self.client = src
+                        if src != self.client:
+                            self.stats["ignored"] += 1
+                            self.log("ignored", src="%s:%d" % src, len=len(data))
+                            continue
+                        self.on_datagram("c2s", data, src)
+                    else:
+                        if src != self.upstream:
+                            self.stats["ignored"] += 1
+                            self.log("ignored", src="%s:%d" % src, len=len(data))
+                            continue
+                        if self.client is None:
+                            continue
+                        self.on_datagram("s2c", data, src)
+        except Stop:
+            reason = "signal"
+        finally:
+            self.log("end", reason=reason, **self.stats,
+                     pending=len(self.heap), held=len(self.held))
+            if self.pcap:
+                self.pcap.close()
+            if self.log_f is not sys.stderr:
+                self.log_f.close()
+        return 0
+
+
+def resolve_loopback(host):
+    ip = socket.gethostbyname(host)
+    if not ip.startswith("127."):
+        raise SystemExit("proxy: %s resolves to %s; loopback only" % (host, ip))
+    return ip
+
+
+def parse_args(argv):
+    p = argparse.ArgumentParser(description="Seeded UDP impairment proxy (loopback only)")
+    p.add_argument("--listen", type=int, required=True,
+                   help="UDP port to listen on (0 = pick one)")
+    p.add_argument("--listen-host", default="127.0.0.1")
+    p.add_argument("--upstream", required=True, help="HOST:PORT of the server")
+    p.add_argument("--schedule", help="JSON schedule file")
+    p.add_argument("--seed", type=int, help="RNG seed (default: schedule seed, else random)")
+    p.add_argument("--pcap", help="write received+forwarded datagrams here")
+    p.add_argument("--log", help="JSON lines log (default stderr; '-' = stderr)")
+    p.add_argument("--idle-timeout", type=float, default=30.0,
+                   help="exit after this many seconds without traffic")
+    p.add_argument("--ready-file", help="write the listen port here once bound")
+    for k in ("loss", "dup", "reorder"):
+        p.add_argument("--" + k, type=float, help="random mode %s percent" % k)
+    p.add_argument("--delay-ms", type=float, help="random mode delay jitter, 0..N ms")
+    p.add_argument("--random-dir", choices=("both",) + DIRS)
+    a = p.parse_args(argv)
+    host, _, port = a.upstream.rpartition(":")
+    try:
+        a.upstream_addr = (resolve_loopback(host), int(port))
+    except ValueError:
+        p.error("--upstream must be HOST:PORT")
+    a.listen_host = resolve_loopback(a.listen_host)
+    return a
+
+
+def main(argv=None):
+    a = parse_args(argv if argv is not None else sys.argv[1:])
+    try:
+        sched = load_schedule(a.schedule)
+    except (ScheduleError, ValueError, OSError) as e:
+        print("proxy: bad schedule: %s" % e, file=sys.stderr)
+        return 2
+    rnd = dict(sched["random"] or {})
+    for k, v in (("loss", a.loss), ("dup", a.dup), ("reorder", a.reorder),
+                 ("delay_ms", a.delay_ms), ("dir", a.random_dir)):
+        if v is not None:
+            rnd[k] = v
+    sched["random"] = rnd or None
+    if a.seed is None:
+        a.seed = sched.get("seed")
+    if a.seed is None:
+        a.seed = int.from_bytes(os.urandom(4), "big")
+
+    def on_sig(signum, frame):
+        raise Stop()
+    signal.signal(signal.SIGTERM, on_sig)
+    signal.signal(signal.SIGINT, on_sig)
+    return Proxy(a, sched).run()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

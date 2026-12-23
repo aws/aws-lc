@@ -1,0 +1,46 @@
+{
+ "rules": [
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 15
+   },
+   "action": "drop"
+  },
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 16
+   },
+   "action": "drop"
+  },
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 17
+   },
+   "action": "drop"
+  },
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 18
+   },
+   "action": "drop"
+  },
+  {
+   "name": "drop-first-acks",
+   "dir": "c2s",
+   "match": {
+    "label": "enc:ack?",
+    "min_len": 80
+   },
+   "action": "drop",
+   "max": 2
+  }
+ ]
+}

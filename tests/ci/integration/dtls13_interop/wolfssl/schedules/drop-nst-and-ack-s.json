@@ -1,0 +1,22 @@
+{
+ "rules": [
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 5
+   },
+   "action": "drop"
+  },
+  {
+   "name": "drop-nst-ack",
+   "dir": "c2s",
+   "match": {
+    "label": "enc:ack?",
+    "min_len": 40,
+    "nth": 1
+   },
+   "action": "drop"
+  }
+ ]
+}

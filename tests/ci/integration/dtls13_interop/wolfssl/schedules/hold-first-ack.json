@@ -1,0 +1,14 @@
+{
+ "rules": [
+  {
+   "name": "ack-after-app",
+   "dir": "s2c",
+   "match": {
+    "label": "enc:ack?",
+    "nth": 1
+   },
+   "action": "hold",
+   "after": 1
+  }
+ ]
+}

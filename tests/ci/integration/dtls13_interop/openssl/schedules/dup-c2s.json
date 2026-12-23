@@ -1,0 +1,10 @@
+{
+ "rules": [
+  {
+   "name": "dup-c2s",
+   "dir": "c2s",
+   "action": "dup",
+   "copies": 1
+  }
+ ]
+}

@@ -1,0 +1,12 @@
+{
+ "rules": [
+  {
+   "name": "drop-kuack-wolf-c",
+   "dir": "c2s",
+   "match": {
+    "index": 7
+   },
+   "action": "drop"
+  }
+ ]
+}

@@ -1,0 +1,12 @@
+{
+ "rules": [
+  {
+   "name": "drop-ack-of-client-finished",
+   "dir": "s2c",
+   "match": {
+    "index": 3
+   },
+   "action": "drop"
+  }
+ ]
+}

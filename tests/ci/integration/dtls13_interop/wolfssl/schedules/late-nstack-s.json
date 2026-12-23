@@ -1,0 +1,15 @@
+{
+ "rules": [
+  {
+   "name": "late-nstack-s",
+   "dir": "c2s",
+   "match": {
+    "label": "enc:ack?",
+    "min_len": 40,
+    "nth": 1
+   },
+   "action": "delay",
+   "ms": 1500
+  }
+ ]
+}

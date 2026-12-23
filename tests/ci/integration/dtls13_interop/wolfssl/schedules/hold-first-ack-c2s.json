@@ -1,0 +1,14 @@
+{
+ "rules": [
+  {
+   "name": "ack-after-app-c2s",
+   "dir": "c2s",
+   "match": {
+    "label": "enc:ack?",
+    "nth": 1
+   },
+   "action": "hold",
+   "after": 1
+  }
+ ]
+}

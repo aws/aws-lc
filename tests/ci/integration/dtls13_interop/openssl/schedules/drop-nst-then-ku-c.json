@@ -1,0 +1,36 @@
+{
+ "rules": [
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 15
+   },
+   "action": "drop"
+  },
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 16
+   },
+   "action": "drop"
+  },
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 17
+   },
+   "action": "drop"
+  },
+  {
+   "name": "drop-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 18
+   },
+   "action": "drop"
+  }
+ ]
+}
