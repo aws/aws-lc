@@ -32,7 +32,7 @@
 #include "fork_ube_detect.h"
 #include "../internal.h"
 
-#if defined(OPENSSL_LINUX) && defined(OPENSSL_C11_ATOMIC)
+#if defined(AWSLC_FORK_UBE_DETECTION_SUPPORTED) && defined(OPENSSL_C11_ATOMIC)
 #include <stdatomic.h>
 #define AWSLC_FORK_UBE_C11_ATOMIC
 #endif
