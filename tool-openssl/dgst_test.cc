@@ -865,6 +865,10 @@ TEST_F(DgstOptionUsageErrorsTest, InvalidCombinations) {
       {"-sign", pubkey_path, "-sigopt", "abc:xyz", in_path},
       // unsupported digest
       {"-sha3224", in_path},
+      // an empty key path does not fall back to an unkeyed digest
+      {"-sign", "", in_path},
+      {"-verify", "", "-signature", sig_path, in_path},
+      {"-verify", "", in_path},
       // wrong and invalid passwords
       {"-sign", protected_key_path, "-passin", "invalid : format", "-out",
        sig_path, in_path},
@@ -916,6 +920,16 @@ TEST_F(DgstOptionUsageErrorsTest, Mac) {
        "-sigopt cannot be used with -hmac"},
       {{"-sigopt", "key:" + kKey, "-hmac", "other"},
        "-sigopt cannot be used with -hmac"},
+      // Only -verify reads -signature.
+      {{"-hmac", kKey, "-signature", sig_path},
+       "-signature cannot be used with -hmac"},
+      {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey, "-signature", sig_path},
+       "-signature cannot be used with -mac"},
+      {{"-sign", key_path, "-signature", sig_path},
+       "-signature cannot be used with -sign"},
+      // The -name=value form is not supported, and its value is not printed.
+      {{"-hmac=" + kKey}, "Unknown flag: -hmac ("},
+      {{"-mac", "HMAC", "-macopt=hexkey:" + kKey}, "Unknown flag: -macopt ("},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey, "-hmac", kKey},
        kExclusive},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey, "-hmac", ""}, kExclusive},
