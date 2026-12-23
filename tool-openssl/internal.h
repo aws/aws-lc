@@ -175,14 +175,20 @@ int encTool(const args_list_t &args);
 int genpkeyTool(const args_list_t &args);
 int genrsaTool(const args_list_t &args);
 int md5Tool(const args_list_t &args);
+int ocspTool(const args_list_t &args);
 int pkcs8Tool(const args_list_t &args);
 int pkcs12Tool(const args_list_t &args);
 int pkeyTool(const args_list_t &args);
 int pkeyutlTool(const args_list_t &args);
+int randTool(const args_list_t &args);
 int RehashTool(const args_list_t &args);
 int reqTool(const args_list_t &args);
 int rsaTool(const args_list_t &args);
 int sha1Tool(const args_list_t &args);
+int sha224Tool(const args_list_t &args);
+int sha256Tool(const args_list_t &args);
+int sha384Tool(const args_list_t &args);
+int sha512Tool(const args_list_t &args);
 int SClientTool(const args_list_t &args);
 int VerifyTool(const args_list_t &args);
 int VersionTool(const args_list_t &args);
@@ -300,6 +306,9 @@ std::string GetLastOption(std::initializer_list<const char *> options,
                           const ordered_args_map_t &args);
 }  // namespace ordered_args
 
-void SetUmaskForPrivateKey();
+// NewPrivateFileBIO opens |path| for writing with owner-only permissions (0600
+// on POSIX), truncating any existing file. Use this for private keys and other
+// secrets. It returns nullptr on failure, after printing the reason to stderr.
+bssl::UniquePtr<BIO> NewPrivateFileBIO(const std::string &path);
 
 #endif  // TOOL_OPENSSL_INTERNAL_H

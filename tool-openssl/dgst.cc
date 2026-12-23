@@ -16,14 +16,15 @@ static const argument_t kArguments[] = {
     {"-help", kBooleanArgument, "Display option summary"},
     {"-binary", kBooleanArgument, "Output in binary form"},
     {"-hex", kBooleanArgument, "Output as hex dump"},
-    {"-md5", kExclusiveBooleanArgument, "Supported digest function"},
-    {"-ripemd160", kExclusiveBooleanArgument, "Supported digest function"},
-    {"-sha1", kExclusiveBooleanArgument, "Supported digest function"},
-    {"-sha256", kExclusiveBooleanArgument,
-     "Supported digest function (default)"},
-    {"-sha224", kExclusiveBooleanArgument, "Supported digest function"},
-    {"-sha384", kExclusiveBooleanArgument, "Supported digest function"},
-    {"-sha512", kExclusiveBooleanArgument, "Supported digest function"},
+    {"-r", kBooleanArgument,
+     "Output digest in coreutils format: <hash> *<file>"},
+    {"-md5", kBooleanArgument, "Supported digest function"},
+    {"-ripemd160", kBooleanArgument, "Supported digest function"},
+    {"-sha1", kBooleanArgument, "Supported digest function"},
+    {"-sha256", kBooleanArgument, "Supported digest function (default)"},
+    {"-sha224", kBooleanArgument, "Supported digest function"},
+    {"-sha384", kBooleanArgument, "Supported digest function"},
+    {"-sha512", kBooleanArgument, "Supported digest function"},
     {"-hmac", kOptionalArgument,
      "Create a hashed MAC with the corresponding key"},
     {"-sigopt", kDuplicateArgument, "Signature parameter in n:v form"},
@@ -305,29 +306,53 @@ end:
 static bool WriteOutput(BIO *out_bio, const std::vector<uint8_t> &data,
                         const std::string &sig_name,
                         const std::string &digest_name,
-                        const std::string &in_path, bool out_bin) {
+                        const std::string &in_path, bool from_stdin,
+                        bool out_bin, bool reverse) {
   if (out_bin) {
     if (BIO_write(out_bio, data.data(), data.size()) <= 0) {
       goto end;
     }
-  } else {
-    if (!sig_name.empty()) {
-      if (BIO_printf(out_bio, "%s-%s", sig_name.c_str(), digest_name.c_str()) <=
-          0) {
-        goto end;
+  } else if (reverse) {
+    // coreutils-style output matching `openssl dgst -r`: "<hash> *<file>".
+    // A newline in the filename is escaped as "\n" and the record is prefixed
+    // with a backslash so it stays on one line, matching OpenSSL. Backslashes
+    // are not escaped, consistent with OpenSSL.
+    bool escaped_newline = false;
+    std::string name;
+    name.reserve(in_path.size());
+    for (char c : in_path) {
+      if (c == '\n') {
+        escaped_newline = true;
+        name.append("\\n");
+      } else {
+        name.push_back(c);
       }
-    } else {
-      if (BIO_printf(out_bio, "%s", digest_name.c_str()) <= 0) {
+    }
+    if (escaped_newline && BIO_puts(out_bio, "\\") <= 0) {
+      goto end;
+    }
+    for (size_t i = 0; i < data.size(); i++) {
+      if (BIO_printf(out_bio, "%02x", data[i]) <= 0) {
         goto end;
       }
     }
-
-    if (!in_path.empty()) {
-      if (BIO_printf(out_bio, "(%s)=", in_path.c_str()) <= 0) {
+    if (BIO_printf(out_bio, " *%s\n", name.c_str()) <= 0) {
+      goto end;
+    }
+  } else {
+    if (from_stdin) {
+      // OpenSSL 1.1.1 omits the algorithm label for stdin, but not for a
+      // file named "stdin".
+      if (BIO_puts(out_bio, "(stdin)= ") <= 0) {
         goto end;
       }
     } else {
-      if (BIO_printf(out_bio, "(stdin)=") <= 0) {
+      if (!sig_name.empty() &&
+          BIO_printf(out_bio, "%s-", sig_name.c_str()) <= 0) {
+        goto end;
+      }
+      if (BIO_printf(out_bio, "%s(%s)= ", digest_name.c_str(),
+                     in_path.c_str()) <= 0) {
         goto end;
       }
     }
@@ -361,11 +386,11 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
     return false;
   }
 
-  std::string hmac, digest_name, sign_key_file, out_path, verify_key_file,
-      signature_file, keyform;
+  std::string hmac, sign_key_file, out_path, verify_key_file, signature_file,
+      keyform;
   std::vector<std::string> sigopts;
   Password passin;
-  bool out_bin = false, binary = false, hex = false;
+  bool out_bin = false, binary = false, hex = false, reverse = false;
 
   if (HasArgument(parsed_args, "-help")) {
     PrintUsage(kArguments);
@@ -374,6 +399,7 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
 
   GetBoolArgument(&binary, "-binary", parsed_args);
   GetBoolArgument(&hex, "-hex", parsed_args);
+  GetBoolArgument(&reverse, "-r", parsed_args);
   GetString(&hmac, "-hmac", "", parsed_args);
   GetString(&passin.get(), "-passin", "", parsed_args);
   GetString(&sign_key_file, "-sign", "", parsed_args);
@@ -407,10 +433,15 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
     return false;
   }
 
-  // Default digest is SHA-256.
+  // The parser has checked the option names and preserved their order, so
+  // each explicit digest flag overrides the previous selection.
+  for (const auto &arg : parsed_args) {
+    if (const EVP_MD *md = EVP_get_digestbyname(arg.first.c_str() + 1)) {
+      digest = md;
+    }
+  }
   if (digest == nullptr) {
-    GetExclusiveBoolArgument(&digest_name, kArguments, "-sha256", parsed_args);
-    digest = EVP_get_digestbyname(digest_name.substr(1).c_str());
+    digest = EVP_sha256();
   }
 
   if (hex) {
@@ -434,11 +465,12 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
   }
 
   bssl::UniquePtr<EVP_PKEY> pkey;
+  const bool from_stdin = in_files.empty();
   size_t i = 0;
   do {
     ScopedFILE in_file;
     std::string in_path;
-    if (in_files.empty()) {
+    if (from_stdin) {
       in_path = "stdin";
       in_file.reset(stdin);
     } else {
@@ -463,7 +495,7 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
       }
 
       WriteOutput(out_bio.get(), mac, "HMAC", EVP_MD_get0_name(digest), in_path,
-                  out_bin);
+                  from_stdin, out_bin, reverse);
     } else if (!verify_key_file.empty()) {
       if (!LoadPublicKey(verify_key_file, pkey)) {
         return false;
@@ -485,7 +517,8 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
       }
 
       WriteOutput(out_bio.get(), signature, GetSigName(EVP_PKEY_id(pkey.get())),
-                  EVP_MD_get0_name(digest), in_path, out_bin);
+                  EVP_MD_get0_name(digest), in_path, from_stdin, out_bin,
+                  reverse);
     } else {
       std::vector<uint8_t> hash(EVP_MAX_MD_SIZE);
 
@@ -494,11 +527,7 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
       }
 
       WriteOutput(out_bio.get(), hash, "", EVP_MD_get0_name(digest), in_path,
-                  out_bin);
-    }
-
-    if (in_files.empty()) {
-      break;
+                  from_stdin, out_bin, reverse);
     }
   } while (i < in_files.size());
 
@@ -515,4 +544,20 @@ int md5Tool(const args_list_t &args) {
 int sha1Tool(const args_list_t &args) {
   return dgstToolInternal(args, EVP_sha1()) ? kToolExitSuccess
                                             : kToolExitFailure;
+}
+int sha224Tool(const args_list_t &args) {
+  return dgstToolInternal(args, EVP_sha224()) ? kToolExitSuccess
+                                              : kToolExitFailure;
+}
+int sha256Tool(const args_list_t &args) {
+  return dgstToolInternal(args, EVP_sha256()) ? kToolExitSuccess
+                                              : kToolExitFailure;
+}
+int sha384Tool(const args_list_t &args) {
+  return dgstToolInternal(args, EVP_sha384()) ? kToolExitSuccess
+                                              : kToolExitFailure;
+}
+int sha512Tool(const args_list_t &args) {
+  return dgstToolInternal(args, EVP_sha512()) ? kToolExitSuccess
+                                              : kToolExitFailure;
 }
