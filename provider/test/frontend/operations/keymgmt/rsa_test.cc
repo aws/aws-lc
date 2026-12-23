@@ -41,8 +41,9 @@ constexpr char kMessage[] = "RSA key management";
 constexpr int kAwslcLibRsa = 4;
 constexpr int kAwslcRsaBadRsaParameters = 104;
 constexpr int kAwslcRsaNNotEqualPQ = 132;
+constexpr int kAwslcLibDigest = 29;
+constexpr int kAwslcDigestUnknownHash = 102;
 constexpr int kAwslcLibEvp = 6;
-constexpr int kAwslcEvpDecodeError = 102;
 constexpr int kAwslcEvpInvalidPssSaltLen = 501;
 
 // Every component name OpenSSL uses for a two-prime key, in export order.
@@ -574,7 +575,7 @@ TEST_F(RsaKeymgmtTest, DeclaresPssImportTypes) {
             Names(EVP_PKEY_fromdata_settable(ctx.get(), EVP_PKEY_KEYPAIR)));
 }
 
-// AWS-LC's RSASSA-PSS-params parser refuses a SHA3 digest, so the restriction
+// AWS-LC cannot encode a SHA3 digest in RSASSA-PSS-params, so the restriction
 // is refused when set, before a key is generated.
 TEST_F(RsaKeymgmtTest, RefusesPssRestrictionAwslcCannotEnforce) {
   PkeyCtxPtr ctx(EVP_PKEY_CTX_new_from_name(libctx(), "RSA-PSS", kRequireAwslc));
@@ -586,14 +587,13 @@ TEST_F(RsaKeymgmtTest, RefusesPssRestrictionAwslcCannotEnforce) {
       EVP_PKEY_CTX_set_rsa_pss_keygen_md_name(ctx.get(), "SHA3-256", nullptr),
       0);
   const std::vector<ErrorRecord> ours = ProviderErrors(DrainErrors());
-  ASSERT_FALSE(ours.empty());
-  const ErrorRecord &refusal = ours.back();
-  EXPECT_EQ((unsigned long)AWSLC_PROV_ERROR_REASON(kAwslcLibEvp,
-                                                   kAwslcEvpDecodeError),
-            refusal.reason());
-  EXPECT_NE(std::string::npos, refusal.data.find("AWS-LC")) << refusal.data;
-  EXPECT_NE(std::string::npos, refusal.data.find("DECODE_ERROR"))
-      << refusal.data;
+  ASSERT_EQ(1u, ours.size());
+  EXPECT_EQ((unsigned long)AWSLC_PROV_ERROR_REASON(kAwslcLibDigest,
+                                                   kAwslcDigestUnknownHash),
+            ours[0].reason());
+  EXPECT_NE(std::string::npos, ours[0].data.find("AWS-LC")) << ours[0].data;
+  EXPECT_NE(std::string::npos, ours[0].data.find("UNKNOWN_HASH"))
+      << ours[0].data;
 }
 
 // Explicit transfer default -> awslc -> default, restrictions included. A

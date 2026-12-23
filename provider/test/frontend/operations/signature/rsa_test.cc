@@ -399,6 +399,28 @@ TEST_F(RsaSignatureTest, ReportsParametersLikeDefault) {
   EXPECT_EQ(0ul, ERR_peek_error());
 }
 
+// RSASSA-PSS-params names no SHA-3 digest, so neither provider encodes one.
+TEST_F(RsaSignatureTest, RefusesPssAlgorithmIdForSha3) {
+  PkeyPtr key = Decode();
+  ASSERT_TRUE(key);
+
+  for (const char *propq : {kRequireAwslc, kRequireDefault}) {
+    SCOPED_TRACE(propq);
+    MdCtxPtr ctx(EVP_MD_CTX_new());
+    EVP_PKEY_CTX *pctx = nullptr;
+    ASSERT_TRUE(ctx);
+    ASSERT_TRUE(EVP_DigestSignInit_ex(ctx.get(), &pctx, "SHA3-256", libctx(),
+                                      propq, key.get(), nullptr));
+    ASSERT_TRUE(Apply(pctx, kPss));
+    unsigned char aid[128];
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_ALGORITHM_ID,
+                                          aid, sizeof(aid)),
+        OSSL_PARAM_construct_end()};
+    EXPECT_LE(EVP_PKEY_CTX_get_params(pctx, params), 0);
+  }
+}
+
 TEST_F(RsaSignatureTest, DeclaresParamsByOperation) {
   PkeyPtr key = Decode();
   ASSERT_TRUE(key);

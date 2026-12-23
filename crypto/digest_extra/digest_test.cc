@@ -487,9 +487,11 @@ TEST(DigestTest, ASN1) {
     if (!seen.insert(md).second || OBJ_length(obj) == 0) {
       continue;
     }
-    // SHAKE's AlgorithmIdentifier omits the parameters (RFC 8702), but
-    // |EVP_marshal_digest_algorithm| always writes NULL.
-    if (EVP_MD_flags(md) & EVP_MD_FLAG_XOF) {
+    // SHAKE (RFC 8702) and SHA-3 (RFC 9688) AlgorithmIdentifiers omit the
+    // parameters, but |EVP_marshal_digest_algorithm| always writes NULL.
+    const int nid = EVP_MD_type(md);
+    if ((EVP_MD_flags(md) & EVP_MD_FLAG_XOF) || nid == NID_sha3_224 ||
+        nid == NID_sha3_256 || nid == NID_sha3_384 || nid == NID_sha3_512) {
       continue;
     }
     SCOPED_TRACE(t.md.name);
