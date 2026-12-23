@@ -483,16 +483,21 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
     return false;
   }
 
+  // OpenSSL applies -sigopt to the HMAC key: an unknown option fails, and in
+  // OpenSSL 3.x a key: or hexkey: replaces the key. Reject it rather than
+  // ignore it.
+  if (use_hmac && !sigopts.empty()) {
+    fprintf(stderr, "Error: -sigopt cannot be used with %s\n",
+            has_mac ? "-mac; use -macopt" : "-hmac");
+    return false;
+  }
+
   if (has_mac) {
     if (OPENSSL_strcasecmp(mac_name.c_str(), "HMAC") != 0) {
       fprintf(stderr,
               "Error: Unsupported -mac algorithm '%s' (only HMAC is "
               "supported)\n",
               mac_name.c_str());
-      return false;
-    }
-    if (!sigopts.empty()) {
-      fprintf(stderr, "Error: -sigopt cannot be used with -mac; use -macopt\n");
       return false;
     }
     if (macopts.empty()) {

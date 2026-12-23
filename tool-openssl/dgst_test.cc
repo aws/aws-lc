@@ -865,7 +865,6 @@ TEST_F(DgstOptionUsageErrorsTest, InvalidCombinations) {
       {"-sign", pubkey_path, "-sigopt", "abc:xyz", in_path},
       // unsupported digest
       {"-sha3224", in_path},
-
       // wrong and invalid passwords
       {"-sign", protected_key_path, "-passin", "invalid : format", "-out",
        sig_path, in_path},
@@ -913,6 +912,10 @@ TEST_F(DgstOptionUsageErrorsTest, Mac) {
        "-sigopt cannot be used with -mac"},
       {{"-sigopt", "key:" + kKey, "-mac", "HMAC", "-macopt", "key:other"},
        "-sigopt cannot be used with -mac"},
+      {{"-hmac", kKey, "-sigopt", "bogus:1"},
+       "-sigopt cannot be used with -hmac"},
+      {{"-sigopt", "key:" + kKey, "-hmac", "other"},
+       "-sigopt cannot be used with -hmac"},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey, "-hmac", kKey},
        kExclusive},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey, "-hmac", ""}, kExclusive},
