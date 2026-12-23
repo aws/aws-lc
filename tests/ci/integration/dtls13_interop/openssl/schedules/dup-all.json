@@ -1,0 +1,9 @@
+{
+ "rules": [
+  {
+   "name": "dup-all",
+   "action": "dup",
+   "copies": 1
+  }
+ ]
+}

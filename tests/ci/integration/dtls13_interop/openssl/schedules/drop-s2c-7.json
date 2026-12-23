@@ -1,0 +1,12 @@
+{
+ "rules": [
+  {
+   "name": "drop-s2c-7",
+   "dir": "s2c",
+   "match": {
+    "index": 7
+   },
+   "action": "drop"
+  }
+ ]
+}

@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "hold-first-fragment",
+   "dir": "s2c",
+   "match": {
+    "index": 1
+   },
+   "action": "hold",
+   "after": 1
+  }
+ ]
+}

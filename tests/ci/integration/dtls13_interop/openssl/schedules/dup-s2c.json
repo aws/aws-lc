@@ -1,0 +1,10 @@
+{
+ "rules": [
+  {
+   "name": "dup-s2c",
+   "dir": "s2c",
+   "action": "dup",
+   "copies": 1
+  }
+ ]
+}

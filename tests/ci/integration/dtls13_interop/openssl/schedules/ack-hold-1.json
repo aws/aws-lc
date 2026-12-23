@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "hold-ack",
+   "dir": "s2c",
+   "match": {
+    "index": 3
+   },
+   "action": "hold",
+   "after": 1
+  }
+ ]
+}

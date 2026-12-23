@@ -1,0 +1,12 @@
+{
+ "rules": [
+  {
+   "name": "drop-ack-of-peer-tickets",
+   "dir": "c2s",
+   "match": {
+    "index": 6
+   },
+   "action": "drop"
+  }
+ ]
+}

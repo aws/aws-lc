@@ -1,0 +1,14 @@
+{
+ "rules": [
+  {
+   "name": "hold-chfrag1",
+   "dir": "c2s",
+   "match": {
+    "label": "hs:fragment",
+    "nth": 1
+   },
+   "action": "hold",
+   "after": 1
+  }
+ ]
+}

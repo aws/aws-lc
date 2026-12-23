@@ -1,0 +1,12 @@
+{
+ "rules": [
+  {
+   "name": "drop-c2s-4",
+   "dir": "c2s",
+   "match": {
+    "index": 4
+   },
+   "action": "drop"
+  }
+ ]
+}
