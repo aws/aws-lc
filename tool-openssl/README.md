@@ -54,6 +54,14 @@ When signing with `-CA`, AWS-LC persists the serial in a file formed by replacin
 
 When `-in` and `-out` name the same file, the input is read in full before the output is opened, so an in-place rewrite does not truncate its own input.
 
+### dgst
+
+`-mac HMAC` computes an HMAC with the key given by `-macopt key:<string>` (the literal bytes of the string) or `-macopt hexkey:<hex>` (hex-encoded bytes, for keys that cannot be passed as an argument). `-hmac <string>` is equivalent to `-mac HMAC -macopt key:<string>`. The algorithm name is case-insensitive, and HMAC is the only one supported. `-macopt` may be repeated: every value must be valid, and the last one sets the key. `-mac`, `-hmac`, `-sign`, and `-verify` are mutually exclusive.
+
+As in OpenSSL, `-mac HMAC` without a `-macopt` fails rather than using an empty key. Unlike OpenSSL, `-macopt` without `-mac` also fails; OpenSSL ignores it and prints an unkeyed digest. An explicitly empty key (`key:` or `hexkey:`) is accepted, whereas OpenSSL 1.1.1 accepts only `key:` and OpenSSL 3.x accepts neither. `hexkey:` does not allow the `:` byte separators that OpenSSL 1.1.1 permits. Errors about a `-macopt` value do not print it, since it may contain the key.
+
+As in OpenSSL, the last of `-hex` and `-binary` wins. With neither, `-sign` output is binary and all other output is hex. Binary output takes precedence over `-r`.
+
 ### enc
 
 `enc` supports raw-key encryption and decryption with `-K` and, when required by the cipher, `-iv`. Supported ciphers are AES-128, AES-192, and AES-256 in CBC, CFB, CTR, ECB, and OFB modes; DES-CBC; and 3DES-CBC. The OpenSSL aliases `aes128` and `aes256` are also supported.
