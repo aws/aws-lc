@@ -158,6 +158,7 @@ TEST_F(DgstComparisonTest, MacAndOutputMode) {
       {"-sha512 -mac hmac" + hexkey, true},
       {"-sha1 -mac HMAC" + key, true},
       {"-sha256 -hmac " + ShellEscape("test_key:string"), true},
+      {"-sha256 -binary -hmac first -hmac second", false},
       {"-sha256 -mac HMAC" + key + hexkey, true},
       {"-sha256 -mac HMAC" + hexkey + key, true},
       {"-sha256 -r -mac HMAC" + hexkey, false},
@@ -662,9 +663,20 @@ TEST_F(DgstTest, MacOptKey) {
       "HMAC-SHA256(" + std::string(in_path) +
       ")= e755b906d5f59f50ad09aba49185b4abcd0c4102256aba055a7fbdd286a88610\n";
   EXPECT_EQ(empty_key_mac, mac({"key:"}));
-  EXPECT_EQ(empty_key_mac, mac({"hexkey:"}));
   EXPECT_EQ(empty_key_mac, mac({"key:K", "key:"}));
   EXPECT_EQ(empty_key_mac, hmac(""));
+  EXPECT_EQ(empty_key_mac, Dgst({"-sha256", "-hmac", "K", "-hmac", ""}));
+}
+
+TEST_F(DgstTest, LongHexKey) {
+  // Exercise both sides of the 32767-character limit in OPENSSL_hexstr2buf.
+  for (size_t len : {16383u, 16384u, 16385u}) {
+    SCOPED_TRACE(len);
+    const std::string key(len, 'K');
+    const std::string hexkey = "hexkey:" + ToHex(key);
+    EXPECT_EQ(Dgst({"-sha256", "-hmac", key}),
+              Dgst({"-sha256", "-mac", "HMAC", "-macopt", hexkey}));
+  }
 }
 
 // The last of -hex and -binary wins. With neither, only -sign and -verify
@@ -889,6 +901,7 @@ TEST_F(DgstOptionUsageErrorsTest, Mac) {
       {{"-mac", "HMAC", "-macopt", "digest:" + kKey}, kBadName},
       {{"-mac", "HMAC", "-macopt", "KEY:" + kKey}, kBadName},
       {{"-mac", "HMAC", "-macopt", kKey + ":" + kKey}, kBadName},
+      {{"-mac", "HMAC", "-macopt", "hexkey:"}, kBadHex},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey + "0"}, kBadHex},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey + "0g"}, kBadHex},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey + ":00"}, kBadHex},
@@ -896,6 +909,10 @@ TEST_F(DgstOptionUsageErrorsTest, Mac) {
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey + "0", "-macopt",
         "hexkey:" + kKey},
        kBadHex},
+      {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey, "-sigopt", "bogus:1"},
+       "-sigopt cannot be used with -mac"},
+      {{"-sigopt", "key:" + kKey, "-mac", "HMAC", "-macopt", "key:other"},
+       "-sigopt cannot be used with -mac"},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey, "-hmac", kKey},
        kExclusive},
       {{"-mac", "HMAC", "-macopt", "hexkey:" + kKey, "-hmac", ""}, kExclusive},
