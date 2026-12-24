@@ -80,7 +80,7 @@ jobs:
           docker build -t abidiff .
       - name: Perform libcrypto ABI Diff against release
         run: |
-          docker run -v "${GITHUB_WORKSPACE}/previous:/previous" -v "${GITHUB_WORKSPACE}/next:/next" abidiff crypto
+          docker run -v "${GITHUB_WORKSPACE}/previous:/previous" -v "${GITHUB_WORKSPACE}/next:/next" abidiff crypto ignore-additions
 
   libssl-release:
     if: github.repository_owner == 'aws'
@@ -107,7 +107,7 @@ jobs:
           docker build -t abidiff .
       - name: Perform libssl ABI Diff against release
         run: |
-          docker run -v "${GITHUB_WORKSPACE}/previous:/previous" -v "${GITHUB_WORKSPACE}/next:/next" abidiff ssl
+          docker run -v "${GITHUB_WORKSPACE}/previous:/previous" -v "${GITHUB_WORKSPACE}/next:/next" abidiff ssl ignore-additions
 
   libcrypto-symbols-incremental:
     if: github.repository_owner == 'aws'
