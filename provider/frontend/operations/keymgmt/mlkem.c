@@ -1,8 +1,8 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
-// Front side: the ML-KEM key managers' dispatch slots. AWS-LC validates a
-// private key at import, and a public key only at encapsulate and validate.
+// Front side: the ML-KEM key managers' dispatch slots. AWS-LC validates every
+// key, private or public, when it is imported or set.
 
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
@@ -425,10 +425,6 @@ static int awslc_prov_mlkem_set_params(void *keydata,
     AWSLC_PROV_ERROR_RAISE(key->provctx, AWSLC_PROV_R_INVALID_PARAMETER,
                            OSSL_PKEY_PARAM_ENCODED_PUBLIC_KEY);
     return 0;
-  }
-  // An empty value sets nothing, on any key.
-  if (pub_len == 0) {
-    return 1;
   }
   if (key->pkey != NULL) {
     AWSLC_PROV_ERROR_RAISE(key->provctx, AWSLC_PROV_R_INVALID_PARAMETER,

@@ -87,42 +87,47 @@ TEST_F(MlKemKeymgmtTest, DefaultEncodesAwslcKeyWithItsSeed) {
   EXPECT_EQ(1, EVP_PKEY_eq(key.get(), decoded.get()));
 }
 
-// default -> awslc, for each private-key shape the import branches on.
+// default -> awslc, for each parameter set and private-key shape the import
+// branches on.
 TEST_F(MlKemKeymgmtTest, ImportsEachPrivateKeyShape) {
-  PkeyPtr original = Generate(kRequireDefault);
-  ASSERT_TRUE(original);
-  const Bytes seed = Octets(original.get(), OSSL_PKEY_PARAM_ML_KEM_SEED);
-  const Bytes priv = Octets(original.get(), OSSL_PKEY_PARAM_PRIV_KEY);
-  ASSERT_FALSE(seed.empty());
-  ASSERT_FALSE(priv.empty());
+  for (const char *name : {"ML-KEM-512", "ML-KEM-768", "ML-KEM-1024"}) {
+    SCOPED_TRACE(name);
+    PkeyPtr original = Generate(kRequireDefault, nullptr, name);
+    ASSERT_TRUE(original);
+    const Bytes seed = Octets(original.get(), OSSL_PKEY_PARAM_ML_KEM_SEED);
+    const Bytes priv = Octets(original.get(), OSSL_PKEY_PARAM_PRIV_KEY);
+    ASSERT_FALSE(seed.empty());
+    ASSERT_FALSE(priv.empty());
 
-  const struct {
-    const char *name;
-    std::vector<std::pair<const char *, Bytes>> octets;
-    bool has_seed;
-  } kShapes[] = {
-      {"seed", {{OSSL_PKEY_PARAM_ML_KEM_SEED, seed}}, true},
-      {"priv", {{OSSL_PKEY_PARAM_PRIV_KEY, priv}}, false},
-      {"seed+priv",
-       {{OSSL_PKEY_PARAM_ML_KEM_SEED, seed}, {OSSL_PKEY_PARAM_PRIV_KEY, priv}},
-       true},
-  };
-  for (const auto &shape : kShapes) {
-    SCOPED_TRACE(shape.name);
-    ParamsPtr params = OctetParams(shape.octets);
-    ASSERT_TRUE(params);
-    PkeyPtr imported =
-        FromData(kMlKem, kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
-    ASSERT_TRUE(imported);
-    EXPECT_EQ(kProviderName, ProviderOf(imported.get()));
-    Bytes got;
-    EXPECT_EQ(shape.has_seed,
-              GetOctets(imported.get(), OSSL_PKEY_PARAM_ML_KEM_SEED, &got));
-    EXPECT_EQ(1, EVP_PKEY_eq(original.get(), imported.get()));
-    EXPECT_TRUE(AgreesAcross(imported.get(), kRequireDefault, kRequireAwslc));
+    const struct {
+      const char *name;
+      std::vector<std::pair<const char *, Bytes>> octets;
+      bool has_seed;
+    } kShapes[] = {
+        {"seed", {{OSSL_PKEY_PARAM_ML_KEM_SEED, seed}}, true},
+        {"priv", {{OSSL_PKEY_PARAM_PRIV_KEY, priv}}, false},
+        {"seed+priv",
+         {{OSSL_PKEY_PARAM_ML_KEM_SEED, seed},
+          {OSSL_PKEY_PARAM_PRIV_KEY, priv}},
+         true},
+    };
+    for (const auto &shape : kShapes) {
+      SCOPED_TRACE(shape.name);
+      ParamsPtr params = OctetParams(shape.octets);
+      ASSERT_TRUE(params);
+      PkeyPtr imported =
+          FromData(name, kRequireAwslc, EVP_PKEY_KEYPAIR, params.get());
+      ASSERT_TRUE(imported);
+      EXPECT_EQ(kProviderName, ProviderOf(imported.get()));
+      Bytes got;
+      EXPECT_EQ(shape.has_seed,
+                GetOctets(imported.get(), OSSL_PKEY_PARAM_ML_KEM_SEED, &got));
+      EXPECT_EQ(1, EVP_PKEY_eq(original.get(), imported.get()));
+      EXPECT_TRUE(AgreesAcross(imported.get(), kRequireDefault, kRequireAwslc));
+    }
+    // The default key itself, imported implicitly by the awslc KEM.
+    EXPECT_TRUE(AgreesAcross(original.get(), kRequireDefault, kRequireAwslc));
   }
-  // The default key itself, imported implicitly by the awslc KEM.
-  EXPECT_TRUE(AgreesAcross(original.get(), kRequireDefault, kRequireAwslc));
 }
 
 // OpenSSL's hybrid key managers import an ML-KEM public key under a key pair
@@ -201,6 +206,11 @@ TEST_F(MlKemKeymgmtTest, EmptyKeyTakesEncodedPublicKeyOnce) {
   EXPECT_EQ(kProviderName, ProviderOf(server.get()));
   Bytes pub;
   EXPECT_FALSE(GetOctets(server.get(), OSSL_PKEY_PARAM_PUB_KEY, &pub));
+
+  ERR_clear_error();
+  EXPECT_FALSE(
+      EVP_PKEY_set1_encoded_public_key(server.get(), client_pub.data(), 0));
+  EXPECT_FALSE(ProviderErrors(DrainErrors()).empty());
 
   ASSERT_TRUE(EVP_PKEY_set1_encoded_public_key(server.get(), client_pub.data(),
                                                client_pub.size()));
@@ -304,6 +314,16 @@ TEST_F(MlKemKeymgmtTest, DuplicatesMatchesAndValidates) {
   ASSERT_TRUE(check);
   EXPECT_EQ(1, EVP_PKEY_check(check.get()));
   EXPECT_EQ(1, EVP_PKEY_public_check(check.get()));
+
+  // A key with no private half takes its own duplication path.
+  PkeyPtr pub = CopyInto(key.get(), kMlKem, kRequireAwslc, EVP_PKEY_PUBLIC_KEY);
+  ASSERT_TRUE(pub);
+  PkeyPtr pub_dup(EVP_PKEY_dup(pub.get()));
+  ASSERT_TRUE(pub_dup);
+  EXPECT_EQ(kProviderName, ProviderOf(pub_dup.get()));
+  EXPECT_EQ(1, EVP_PKEY_eq(pub.get(), pub_dup.get()));
+  EXPECT_EQ(std::set<std::string>{OSSL_PKEY_PARAM_PUB_KEY},
+            ExportedNames(pub_dup.get(), EVP_PKEY_KEYPAIR));
 }
 
 // AWS-LC rejects an out-of-range public key at import and at set, under the
