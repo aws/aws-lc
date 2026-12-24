@@ -48,9 +48,10 @@ void HMAC_verify_service_indicator(const EVP_MD *evp_md,
                                    int key_length_approved);
 void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
     size_t salt_len, size_t info_len);
-void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md);
+void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md, size_t prk_len);
 void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
-                                     size_t salt_len, unsigned iterations);
+                                     size_t salt_len, unsigned iterations,
+                                     size_t out_len);
 void SSHKDF_verify_service_indicator(const EVP_MD *evp_md);
 void TLSKDF_verify_service_indicator(const EVP_MD *dgst, const char *label,
                                      size_t label_len);
@@ -110,11 +111,12 @@ OPENSSL_INLINE void HKDF_verify_service_indicator(
     OPENSSL_UNUSED size_t info_len) {}
 
 OPENSSL_INLINE void HKDFExpand_verify_service_indicator(
-    OPENSSL_UNUSED const EVP_MD *evp_md) {}
+    OPENSSL_UNUSED const EVP_MD *evp_md, OPENSSL_UNUSED size_t prk_len) {}
 
 OPENSSL_INLINE void PBKDF2_verify_service_indicator(
     OPENSSL_UNUSED const EVP_MD *evp_md, OPENSSL_UNUSED size_t password_len,
-    OPENSSL_UNUSED size_t salt_len, OPENSSL_UNUSED unsigned iterations) {}
+    OPENSSL_UNUSED size_t salt_len, OPENSSL_UNUSED unsigned iterations,
+    OPENSSL_UNUSED size_t out_len) {}
 
 OPENSSL_INLINE void SSHKDF_verify_service_indicator(
     OPENSSL_UNUSED const EVP_MD *evp_md) {}

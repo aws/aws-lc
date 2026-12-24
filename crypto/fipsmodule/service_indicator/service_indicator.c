@@ -528,9 +528,12 @@ void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
   }
 }
 
-void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md) {
-  // HKDF_expand is a "KBKDF in Feedback Mode" per NIST SP800-108r1 with SHA 1,
-  // SHA224, SHA256, SHA384, and SHA512 is approved.
+void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md, size_t prk_len) {
+  // For the KBKDF feedback-mode profile (SP 800-108 Rev. 1), require a
+  // key-derivation key of at least 112 bits (SP 800-131A Rev. 2, Section 8).
+  if (prk_len < 14) {
+    return;
+  }
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:
@@ -546,7 +549,8 @@ void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md) {
   }
 }
 void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
-                                     size_t salt_len, unsigned iterations) {
+                                     size_t salt_len, unsigned iterations,
+                                     size_t out_len) {
   // PBKDF with SHA1, SHA224, SHA256, SHA384, and SHA512 are approved.
   //
   // FIPS 140 parameter requirements, per NIST SP800-132:
@@ -560,6 +564,8 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
   //   actual iteration count should be much higher (at least hundreds of
   //   thousands), but as a general-purpose cryptographic library, AWS-LC
   //   can't make this decision.
+  //
+  // Require at least 128 bits of output, the lower end of the tested range.
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:
@@ -568,7 +574,8 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
     case NID_sha512:
     case NID_sha512_224:
     case NID_sha512_256:
-      if (password_len >= 14 && salt_len >= 16 && iterations >= 1000) {
+      if (password_len >= 14 && salt_len >= 16 && iterations >= 1000 &&
+          out_len >= 16) {
         FIPS_service_indicator_update_state();
       }
       break;

@@ -161,7 +161,7 @@ out:
 
   FIPS_service_indicator_unlock_state();
   if (ret == 1) {
-    HKDFExpand_verify_service_indicator(digest);
+    HKDFExpand_verify_service_indicator(digest, prk_len);
   }
 
   return ret;

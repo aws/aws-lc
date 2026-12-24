@@ -2324,6 +2324,41 @@ TEST(EVP_HKDF_ServiceIndicatorTest, EVP_HKDF_Expand) {
     }
 }
 
+TEST(HKDF_ServiceIndicatorTest, ExpandOnlyPRKLength) {
+  const EVP_MD *digest = EVP_sha256();
+  for (size_t prk_len : {size_t{13}, size_t{14}}) {
+    SCOPED_TRACE(prk_len);
+    const FIPSStatus expected =
+        prk_len >= 14 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED;
+    uint8_t output[42];  // Exercise two iterations of the expand loop.
+    FIPSStatus approved;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved, ASSERT_TRUE(HKDF_expand(output, sizeof(output), digest,
+                                          kPlaintext, prk_len, kHKDF_info_tc1,
+                                          sizeof(kHKDF_info_tc1))));
+    EXPECT_EQ(expected, approved);
+
+    bssl::UniquePtr<EVP_PKEY_CTX> pctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr));
+    ASSERT_TRUE(pctx);
+    ASSERT_TRUE(EVP_PKEY_derive_init(pctx.get()));
+    ASSERT_TRUE(EVP_PKEY_CTX_hkdf_mode(pctx.get(),
+                                      EVP_PKEY_HKDEF_MODE_EXPAND_ONLY));
+    ASSERT_TRUE(EVP_PKEY_CTX_set_hkdf_md(pctx.get(), digest));
+    ASSERT_TRUE(EVP_PKEY_CTX_set1_hkdf_key(pctx.get(), kPlaintext, prk_len));
+    ASSERT_TRUE(EVP_PKEY_CTX_add1_hkdf_info(pctx.get(), kHKDF_info_tc1,
+                                           sizeof(kHKDF_info_tc1)));
+    uint8_t evp_output[sizeof(output)];
+    size_t evp_output_len = sizeof(evp_output);
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved, ASSERT_TRUE(EVP_PKEY_derive(pctx.get(), evp_output,
+                                              &evp_output_len)));
+    EXPECT_EQ(expected, approved);
+    ASSERT_EQ(sizeof(output), evp_output_len);
+    EXPECT_EQ(Bytes(output, sizeof(output)), Bytes(evp_output, evp_output_len));
+  }
+}
+
 // RSA tests are not parameterized with the |kRSATestVectors| as key
 // generation for RSA is time consuming.
 TEST(ServiceIndicatorTest, RSAKeyGen) {
@@ -4322,6 +4357,32 @@ TEST_P(PBKDF2_ServiceIndicatorTest, PBKDF2) {
   EXPECT_EQ(Bytes(test.expected_output, test.output_len),
             Bytes(output, test.output_len));
   EXPECT_EQ(approved, test.expect_approved);
+}
+
+TEST(ServiceIndicatorTest, PBKDF2OutputLength) {
+  // With SHA-1 the 25-byte reference spans two blocks. The shorter outputs
+  // must remain valid prefixes even when not approved.
+  const size_t kOutputLengths[] = {0, 13, 14, 15, 16,
+                                   sizeof(kPBKDF2DerivedKey5SHA1)};
+  for (size_t out_len : kOutputLengths) {
+    SCOPED_TRACE(out_len);
+    uint8_t output[sizeof(kPBKDF2DerivedKey5SHA1)];
+    for (auto &byte : output) {
+      byte = 0xa5;
+    }
+    FIPSStatus approved;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(PKCS5_PBKDF2_HMAC(
+            reinterpret_cast<const char *>(kPBKDF2Password2),
+            sizeof(kPBKDF2Password2), kPBKDF2Salt2, sizeof(kPBKDF2Salt2),
+            4096, EVP_sha1(), out_len, output)));
+    EXPECT_EQ(out_len >= 16 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED, approved);
+    EXPECT_EQ(Bytes(kPBKDF2DerivedKey5SHA1, out_len), Bytes(output, out_len));
+    for (size_t i = out_len; i < sizeof(output); i++) {
+      EXPECT_EQ(0xa5, output[i]);
+    }
+  }
 }
 
 // SSHKDF test vector from NIST CAVS 14.1 test vectors
