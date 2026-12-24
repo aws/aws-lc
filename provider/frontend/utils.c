@@ -42,6 +42,14 @@ int awslc_prov_param_set_int(const AWSLC_PROV_CTX *ctx, OSSL_PARAM params[],
          awslc_prov_param_settled(ctx, OSSL_PARAM_set_int(p, value), key);
 }
 
+int awslc_prov_param_set_uint(const AWSLC_PROV_CTX *ctx, OSSL_PARAM params[],
+                              const char *key, unsigned int value) {
+  OSSL_PARAM *p = OSSL_PARAM_locate(params, key);
+
+  return p == NULL ||
+         awslc_prov_param_settled(ctx, OSSL_PARAM_set_uint(p, value), key);
+}
+
 int awslc_prov_param_set_size_t(const AWSLC_PROV_CTX *ctx, OSSL_PARAM params[],
                                 const char *key, size_t value) {
   OSSL_PARAM *p = OSSL_PARAM_locate(params, key);
