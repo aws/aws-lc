@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include <memory>
+#include <set>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -477,6 +478,39 @@ TEST(DigestTest, ASN1) {
   // Garbage parameters are not.
   CBS_init(&cbs, kSHA256GarbageParam, sizeof(kSHA256GarbageParam));
   EXPECT_FALSE(EVP_parse_digest_algorithm(&cbs));
+
+  // Every digest with an OID marshals to that OID and parses back.
+  std::set<const EVP_MD *> seen;
+  for (const auto &t : kTestVectors) {
+    const EVP_MD *md = t.md.func();
+    const ASN1_OBJECT *obj = OBJ_nid2obj(EVP_MD_type(md));
+    if (!seen.insert(md).second || OBJ_length(obj) == 0) {
+      continue;
+    }
+    // SHAKE (RFC 8702) and SHA-3 (RFC 9688) AlgorithmIdentifiers omit the
+    // parameters, but |EVP_marshal_digest_algorithm| always writes NULL.
+    const int nid = EVP_MD_type(md);
+    if ((EVP_MD_flags(md) & EVP_MD_FLAG_XOF) || nid == NID_sha3_224 ||
+        nid == NID_sha3_256 || nid == NID_sha3_384 || nid == NID_sha3_512) {
+      continue;
+    }
+    SCOPED_TRACE(t.md.name);
+    cbb.Reset();
+    ASSERT_TRUE(CBB_init(cbb.get(), 0));
+    if (!EVP_marshal_digest_algorithm(cbb.get(), md)) {
+      ADD_FAILURE() << "EVP_marshal_digest_algorithm failed";
+      ERR_clear_error();
+      continue;
+    }
+    CBS_init(&cbs, CBB_data(cbb.get()), CBB_len(cbb.get()));
+    CBS algorithm, oid;
+    ASSERT_TRUE(CBS_get_asn1(&cbs, &algorithm, CBS_ASN1_SEQUENCE));
+    ASSERT_TRUE(CBS_get_asn1(&algorithm, &oid, CBS_ASN1_OBJECT));
+    EXPECT_EQ(Bytes(OBJ_get0_data(obj), OBJ_length(obj)),
+              Bytes(CBS_data(&oid), CBS_len(&oid)));
+    CBS_init(&cbs, CBB_data(cbb.get()), CBB_len(cbb.get()));
+    EXPECT_EQ(md, EVP_parse_digest_algorithm(&cbs));
+  }
 }
 
 TEST(DigestTest, TransformBlocks) {
