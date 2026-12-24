@@ -5312,10 +5312,7 @@ TEST(ServiceIndicatorTest, DRBG) {
   CTR_DRBG_STATE drbg;
   uint8_t output[sizeof(kDRBGOutput)];
 
-  // Test running the DRBG interfaces and check |CTR_DRBG_generate| for approval
-  // at the end since it indicates a service is being done. |CTR_DRBG_init| and
-  // |CTR_DRBG_reseed| should not be approved, because the functions do not
-  // indicate that a service has been fully completed yet.
+  // Caller-supplied entropy does not yield an approved service.
   CALL_SERVICE_AND_CHECK_APPROVED(approved,
       ASSERT_TRUE(CTR_DRBG_init(&drbg, kDRBGEntropy, kDRBGPersonalization,
                                 sizeof(kDRBGPersonalization))));
@@ -5323,7 +5320,7 @@ TEST(ServiceIndicatorTest, DRBG) {
   CALL_SERVICE_AND_CHECK_APPROVED(approved,
       ASSERT_TRUE(CTR_DRBG_generate(&drbg, output, sizeof(kDRBGOutput), kDRBGAD,
                                     sizeof(kDRBGAD))));
-  EXPECT_EQ(approved, AWSLC_APPROVED);
+  EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
   EXPECT_EQ(Bytes(kDRBGOutput), Bytes(output));
 
   CALL_SERVICE_AND_CHECK_APPROVED(approved,
@@ -5333,12 +5330,32 @@ TEST(ServiceIndicatorTest, DRBG) {
   CALL_SERVICE_AND_CHECK_APPROVED(approved,
       ASSERT_TRUE(CTR_DRBG_generate(&drbg, output, sizeof(kDRBGReseedOutput),
                                     kDRBGAD, sizeof(kDRBGAD))));
-  EXPECT_EQ(approved, AWSLC_APPROVED);
+  EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
   EXPECT_EQ(Bytes(kDRBGReseedOutput), Bytes(output));
 
+  bssl::UniquePtr<CTR_DRBG_STATE> allocated;
   CALL_SERVICE_AND_CHECK_APPROVED(
-      approved, ASSERT_TRUE(RAND_bytes(output, sizeof(output))));
-  EXPECT_EQ(approved, AWSLC_APPROVED);
+      approved, allocated.reset(CTR_DRBG_new(kDRBGEntropy, kDRBGPersonalization,
+                                           sizeof(kDRBGPersonalization))));
+  ASSERT_TRUE(allocated);
+  EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved, ASSERT_TRUE(CTR_DRBG_generate(allocated.get(), output,
+                                            sizeof(output), kDRBGAD,
+                                            sizeof(kDRBGAD))));
+  EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
+  EXPECT_EQ(Bytes(kDRBGOutput), Bytes(output));
+}
+
+TEST(ServiceIndicatorTest, RANDBytes) {
+  // A request crossing the CTR-DRBG generate limit is still one service.
+  std::vector<uint8_t> output(CTR_DRBG_MAX_GENERATE_LENGTH + 1);
+  for (size_t len : {size_t{0}, size_t{32}, output.size()}) {
+    SCOPED_TRACE(len);
+    const uint64_t before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(RAND_bytes(output.data(), len));
+    EXPECT_EQ(before + (len == 0 ? 0 : 1), FIPS_service_indicator_after_call());
+  }
 }
 
 static const struct SSKDFDigestTestVector {
