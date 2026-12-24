@@ -413,6 +413,9 @@ int EVP_PKEY_keygen_deterministic(EVP_PKEY_CTX *ctx,
                                   EVP_PKEY **out_pkey,
                                   const uint8_t *seed,
                                   size_t *seed_len) {
+  // Key generation from a caller-supplied seed is not approved. Suppress
+  // indicator updates from the underlying services, including self-tests.
+  FIPS_service_indicator_lock_state();
   int ret = 0;
   if (!ctx || !ctx->pmeth || !ctx->pmeth->keygen_deterministic) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
@@ -453,6 +456,7 @@ int EVP_PKEY_keygen_deterministic(EVP_PKEY_CTX *ctx,
 
   ret = 1;
 end:
+  FIPS_service_indicator_unlock_state();
   return ret;
 }
 

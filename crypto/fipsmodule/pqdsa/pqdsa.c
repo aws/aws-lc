@@ -7,6 +7,7 @@
 #include "../delocate.h"
 #include "../../evp_extra/internal.h"
 #include "../ml_dsa/ml_dsa.h"
+#include "../service_indicator/internal.h"
 #include "internal.h"
 
 // ML-DSA OIDs as defined within:
@@ -104,8 +105,13 @@ int PQDSA_KEY_set_raw_keypair_from_seed(PQDSA_KEY *key, CBS *in) {
     goto err;
   }
 
-  if (!key->pqdsa->method->pqdsa_keygen_internal(public_key, private_key,
-                                                  CBS_data(in))) {
+  // Importing a key is not an approved service, so suppress the underlying
+  // indicator updates.
+  FIPS_service_indicator_lock_state();
+  const int keygen_ok = key->pqdsa->method->pqdsa_keygen_internal(
+      public_key, private_key, CBS_data(in));
+  FIPS_service_indicator_unlock_state();
+  if (!keygen_ok) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
     goto err;
   }
@@ -148,7 +154,13 @@ int PQDSA_KEY_set_raw_private_key(PQDSA_KEY *key, CBS *in) {
     goto err;
   }
 
-  if (!key->pqdsa->method->pqdsa_pack_pk_from_sk(public_key, private_key)) {
+  // Importing a key is not an approved service, so suppress the underlying
+  // indicator updates.
+  FIPS_service_indicator_lock_state();
+  const int pack_ok =
+      key->pqdsa->method->pqdsa_pack_pk_from_sk(public_key, private_key);
+  FIPS_service_indicator_unlock_state();
+  if (!pack_ok) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
     goto err;
   }
@@ -205,10 +217,13 @@ int PQDSA_KEY_set_raw_keypair_from_both(PQDSA_KEY *key, CBS *seed,
     goto err;
   }
 
-  // Generate keypair from seed.
-  if (!key->pqdsa->method->pqdsa_keygen_internal(seed_public_key,
-                                                 seed_private_key,
-                                                 CBS_data(seed))) {
+  // Generate keypair from seed. Importing a key is not an approved service, so
+  // suppress the underlying indicator updates here and below.
+  FIPS_service_indicator_lock_state();
+  const int keygen_ok = key->pqdsa->method->pqdsa_keygen_internal(
+      seed_public_key, seed_private_key, CBS_data(seed));
+  FIPS_service_indicator_unlock_state();
+  if (!keygen_ok) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
     goto err;
   }
@@ -219,8 +234,11 @@ int PQDSA_KEY_set_raw_keypair_from_both(PQDSA_KEY *key, CBS *seed,
     goto err;
   }
 
-  if (!key->pqdsa->method->pqdsa_pack_pk_from_sk(expanded_public_key,
-                                                 CBS_data(expanded_key))) {
+  FIPS_service_indicator_lock_state();
+  const int pack_ok = key->pqdsa->method->pqdsa_pack_pk_from_sk(
+      expanded_public_key, CBS_data(expanded_key));
+  FIPS_service_indicator_unlock_state();
+  if (!pack_ok) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
     goto err;
   }

@@ -47,7 +47,7 @@ out:
   OPENSSL_cleanse(prk, EVP_MAX_MD_SIZE);
   FIPS_service_indicator_unlock_state();
   if (ret == 1) {
-    HKDF_verify_service_indicator(digest, salt, salt_len, info_len);
+    HKDF_verify_service_indicator(digest, secret_len, salt, salt_len, info_len);
   }
   return ret;
 }

@@ -33,6 +33,11 @@ static OPENSSL_NOINLINE void put_set_thread_local_error(void) {
 #define TLS_MD_EXTENDED_MASTER_SECRET_CONST "extended master secret"
 #define TLS_MD_EXTENDED_MASTER_SECRET_CONST_SIZE 22
 
+// MIN_KDF_SECRET_LEN is the shortest input secret, in bytes, for which key
+// derivation reports approval. A shorter secret cannot provide the 112 bits of
+// security that SP 800-131A Rev. 2 requires.
+#define MIN_KDF_SECRET_LEN 14
+
 // fips_service_indicator_state is a thread-local structure that stores the
 // state of the FIPS service indicator.
 struct fips_service_indicator_state {
@@ -491,8 +496,9 @@ void HMAC_verify_service_indicator(const EVP_MD *evp_md,
   }
 }
 
-void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
-                                   size_t salt_len, size_t info_len) {
+void HKDF_verify_service_indicator(const EVP_MD *evp_md, size_t secret_len,
+                                   const uint8_t *salt, size_t salt_len,
+                                   size_t info_len) {
   // HKDF with SHA1, SHA224, SHA256, SHA384, and SHA512 are approved.
   //
   // FIPS 140 parameter requirements, per NIST SP 800-108 Rev. 1:
@@ -502,14 +508,15 @@ void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
   // will be supported by the use of the derived keying material.
   //
   // We can't test for that, as we don't know what the HKDF output will be
-  // used for.
+  // used for. We only require |MIN_KDF_SECRET_LEN|.
   //
   // Per SP800-56Crev2, the salt cannot be empty in FIPS mode; a NULL salt
   // is replaced in the HMAC with a buffer filled with NUL bytes (0x00),
   // when |evp_md| is not NULL, so that's OK. Note that we reach this check
   // if |HMAC| succeeds which cannot be the case if |evp_md| == NULL; it would
   // have failed in |HMAC_Init_ex|.
-  if ((salt != NULL && salt_len == 0) || (info_len == 0)) {
+  if (secret_len < MIN_KDF_SECRET_LEN || (salt != NULL && salt_len == 0) ||
+      info_len == 0) {
     return;
   }
 
@@ -531,7 +538,7 @@ void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
 void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md, size_t prk_len) {
   // For the KBKDF feedback-mode profile (SP 800-108 Rev. 1), require a
   // key-derivation key of at least 112 bits (SP 800-131A Rev. 2, Section 8).
-  if (prk_len < 14) {
+  if (prk_len < MIN_KDF_SECRET_LEN) {
     return;
   }
   switch (evp_md->type) {
@@ -565,7 +572,9 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
   //   thousands), but as a general-purpose cryptographic library, AWS-LC
   //   can't make this decision.
   //
-  // Require at least 128 bits of output, the lower end of the tested range.
+  // Require at least 128 bits of output. SP 800-132, Section 5, permits 112,
+  // but the PBKDF certificates list key data lengths of 128-4096 bits (see
+  // policydocs/140sp5595.pdf).
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:
@@ -653,7 +662,11 @@ void TLS13_KDF_verify_service_indicator(const EVP_MD *dgst) {
 //
 // Sourced from NIST.SP.800-56Cr2 Section 7: Selecting Hash Functions and MAC Algorithms
 // https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Cr2.pdf
-void SSKDF_digest_verify_service_indicator(const EVP_MD *dgst) {
+void SSKDF_digest_verify_service_indicator(const EVP_MD *dgst,
+                                           size_t secret_len) {
+  if (secret_len < MIN_KDF_SECRET_LEN) {
+    return;
+  }
   switch (dgst->type) {
     case NID_sha1:
     case NID_sha224:
@@ -682,7 +695,11 @@ void SSKDF_digest_verify_service_indicator(const EVP_MD *dgst) {
 //
 // Sourced from NIST.SP.800-56Cr2 Section 7: Selecting Hash Functions and MAC Algorithms
 // https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Cr2.pdf
-void SSKDF_hmac_verify_service_indicator(const EVP_MD *dgst) {
+void SSKDF_hmac_verify_service_indicator(const EVP_MD *dgst,
+                                         size_t secret_len) {
+  if (secret_len < MIN_KDF_SECRET_LEN) {
+    return;
+  }
   switch (dgst->type) {
     case NID_sha1:
     case NID_sha224:

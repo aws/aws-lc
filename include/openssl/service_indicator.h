@@ -4,8 +4,6 @@
 #ifndef AWSLC_HEADER_SERVICE_INDICATOR_H
 #define AWSLC_HEADER_SERVICE_INDICATOR_H
 
-#include <assert.h>
-
 #include <openssl/base.h>
 
 #if defined(__cplusplus)
@@ -58,7 +56,6 @@ enum FIPSStatus {
     func;                                                                   \
     awslc_indicator_after = FIPS_service_indicator_after_call();            \
     if (awslc_indicator_before != awslc_indicator_after) {                  \
-      assert(awslc_indicator_before + 1 == awslc_indicator_after);          \
       (approved) = AWSLC_APPROVED;                                          \
     }                                                                       \
   } while (0)

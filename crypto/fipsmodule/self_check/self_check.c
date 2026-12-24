@@ -2448,8 +2448,9 @@ err:
 
 #if defined(BORINGSSL_FIPS)
 
-// The RSA and ECC KATs call digest services. Suppress their indicator updates
-// inside the once callbacks so the already-initialized path needs no lock.
+// The KATs call other services, such as digests. Suppress their indicator
+// updates inside the once callbacks so the already-initialized path needs no
+// lock.
 static void run_self_test_rsa(void) {
   FIPS_service_indicator_lock_state();
   const int ok = boringssl_self_test_rsa();
@@ -2481,7 +2482,10 @@ void boringssl_ensure_ecc_self_test(void) {
 }
 
 static void run_self_test_ffdh(void) {
-  if (!boringssl_self_test_ffdh()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_ffdh();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("FFDH self tests failed");
   }
 }
@@ -2493,7 +2497,10 @@ void boringssl_ensure_ffdh_self_test(void) {
 }
 
 static void run_self_test_ml_kem(void) {
-  if (!boringssl_self_test_ml_kem()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_ml_kem();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("ML-KEM self tests failed");
   }
 }
@@ -2505,7 +2512,10 @@ void boringssl_ensure_ml_kem_self_test(void) {
 }
 
 static void run_self_test_ml_dsa(void) {
-  if (!boringssl_self_test_ml_dsa()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_ml_dsa();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("ML-DSA self tests failed");
   }
 }
@@ -2517,7 +2527,10 @@ void boringssl_ensure_ml_dsa_self_test(void) {
 }
 
 static void run_self_test_eddsa(void) {
-  if (!boringssl_self_test_eddsa()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_eddsa();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("EdDSA self tests failed");
   }
 }
@@ -2529,7 +2542,10 @@ void boringssl_ensure_eddsa_self_test(void) {
 }
 
 static void run_self_test_hasheddsa(void) {
-  if (!boringssl_self_test_hasheddsa()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_hasheddsa();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("EdDSA-ph self tests failed");
   }
 }

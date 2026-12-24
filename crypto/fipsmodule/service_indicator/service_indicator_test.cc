@@ -9,6 +9,7 @@
 #include <openssl/aead.h>
 #include <openssl/aes.h>
 #include <openssl/bn.h>
+#include <openssl/bytestring.h>
 #include <openssl/cipher.h>
 #include <openssl/cmac.h>
 #include <openssl/crypto.h>
@@ -26,6 +27,7 @@
 #include <openssl/kdf.h>
 #include <openssl/md4.h>
 #include <openssl/md5.h>
+#include <openssl/obj.h>
 #include <openssl/rand.h>
 #include <openssl/rsa.h>
 #include <openssl/service_indicator.h>
@@ -52,6 +54,27 @@ static const uint8_t kPlaintext[64] = {
     'P','l','a','i','n','t','e','x','t','!'};
 
 #if defined(AWSLC_FIPS)
+
+// The public macro accepts any change in the counter. In these tests, also
+// require that each approved service counts exactly once.
+#undef CALL_SERVICE_AND_CHECK_APPROVED
+#define CALL_SERVICE_AND_CHECK_APPROVED(approved, func)                      \
+  do {                                                                       \
+    (approved) = AWSLC_NOT_APPROVED;                                         \
+    const uint64_t indicator_before = FIPS_service_indicator_before_call();  \
+    func;                                                                    \
+    const uint64_t indicator_after = FIPS_service_indicator_after_call();    \
+    if (indicator_before != indicator_after) {                               \
+      EXPECT_EQ(indicator_before + 1, indicator_after);                      \
+      (approved) = AWSLC_APPROVED;                                           \
+    }                                                                        \
+  } while (0)
+
+std::string GetTestData(const char *path);
+
+static bssl::UniquePtr<RSA> LoadRSAFixture() {
+  return RSAFromPEM(GetTestData("crypto/ocsp/test/aws/rsa_key.pem").c_str());
+}
 
 // kEVPKeyGenShouldCallFIPSFunctions determines whether |EVP_PKEY_keygen_*|
 // functions should call the FIPS versions of the key-generation functions.
@@ -2040,13 +2063,15 @@ static const struct HKDFTestVector {
     },
 
     // RFC 5869 Test Case 4
+    //
+    // The 88-bit secret is too short to be approved.
     {
         EVP_sha1,
         kHKDF_ikm_tc4, sizeof(kHKDF_ikm_tc4),
         kHKDF_salt_tc4, sizeof(kHKDF_salt_tc4),
         kHKDF_info_tc4, sizeof(kHKDF_info_tc4),
         kHKDF_okm_tc4_sha1, sizeof(kHKDF_okm_tc4_sha1),
-        AWSLC_APPROVED,
+        AWSLC_NOT_APPROVED,
     },
     {
         EVP_sha224,
@@ -2054,7 +2079,7 @@ static const struct HKDFTestVector {
         kHKDF_salt_tc4, sizeof(kHKDF_salt_tc4),
         kHKDF_info_tc4, sizeof(kHKDF_info_tc4),
         kHKDF_okm_tc4_sha224, sizeof(kHKDF_okm_tc4_sha224),
-        AWSLC_APPROVED,
+        AWSLC_NOT_APPROVED,
     },
     {
         EVP_sha256,
@@ -2062,7 +2087,7 @@ static const struct HKDFTestVector {
         kHKDF_salt_tc4, sizeof(kHKDF_salt_tc4),
         kHKDF_info_tc4, sizeof(kHKDF_info_tc4),
         kHKDF_okm_tc4_sha256, sizeof(kHKDF_okm_tc4_sha256),
-        AWSLC_APPROVED,
+        AWSLC_NOT_APPROVED,
     },
     {
         EVP_sha384,
@@ -2070,7 +2095,7 @@ static const struct HKDFTestVector {
         kHKDF_salt_tc4, sizeof(kHKDF_salt_tc4),
         kHKDF_info_tc4, sizeof(kHKDF_info_tc4),
         kHKDF_okm_tc4_sha384, sizeof(kHKDF_okm_tc4_sha384),
-        AWSLC_APPROVED,
+        AWSLC_NOT_APPROVED,
     },
     {
         EVP_sha512,
@@ -2078,7 +2103,7 @@ static const struct HKDFTestVector {
         kHKDF_salt_tc4, sizeof(kHKDF_salt_tc4),
         kHKDF_info_tc4, sizeof(kHKDF_info_tc4),
         kHKDF_okm_tc4_sha512, sizeof(kHKDF_okm_tc4_sha512),
-        AWSLC_APPROVED,
+        AWSLC_NOT_APPROVED,
     },
     {
         EVP_sha512_224,
@@ -2086,7 +2111,7 @@ static const struct HKDFTestVector {
         kHKDF_salt_tc4, sizeof(kHKDF_salt_tc4),
         kHKDF_info_tc4, sizeof(kHKDF_info_tc4),
         kHKDF_okm_tc4_sha512_224, sizeof(kHKDF_okm_tc4_sha512_224),
-        AWSLC_APPROVED,
+        AWSLC_NOT_APPROVED,
     },
     {
         EVP_sha512_256,
@@ -2094,7 +2119,7 @@ static const struct HKDFTestVector {
         kHKDF_salt_tc4, sizeof(kHKDF_salt_tc4),
         kHKDF_info_tc4, sizeof(kHKDF_info_tc4),
         kHKDF_okm_tc4_sha512_256, sizeof(kHKDF_okm_tc4_sha512_256),
-        AWSLC_APPROVED,
+        AWSLC_NOT_APPROVED,
     },
 
     // RFC Test Case 5 repeats the inputs from RFC 5869 Test Case 2; RFC Test
@@ -2322,6 +2347,35 @@ TEST(EVP_HKDF_ServiceIndicatorTest, EVP_HKDF_Expand) {
     if (pctx != NULL) {
         EVP_PKEY_CTX_free(pctx);
     }
+}
+
+TEST(ServiceIndicatorTest, KDFSecretLength) {
+  const EVP_MD *digest = EVP_sha256();
+  for (size_t secret_len : {size_t{13}, size_t{14}}) {
+    SCOPED_TRACE(secret_len);
+    const FIPSStatus expected =
+        secret_len >= 14 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED;
+    uint8_t output[32];
+    FIPSStatus approved = AWSLC_NOT_APPROVED;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(HKDF(output, sizeof(output), digest, kPlaintext, secret_len,
+                         kHKDF_salt_tc1, sizeof(kHKDF_salt_tc1), kHKDF_info_tc1,
+                         sizeof(kHKDF_info_tc1))));
+    EXPECT_EQ(expected, approved);
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved, ASSERT_TRUE(SSKDF_digest(output, sizeof(output), digest,
+                                           kPlaintext, secret_len, kHKDF_info_tc1,
+                                           sizeof(kHKDF_info_tc1))));
+    EXPECT_EQ(expected, approved);
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(SSKDF_hmac(output, sizeof(output), digest, kPlaintext,
+                               secret_len, kHKDF_info_tc1,
+                               sizeof(kHKDF_info_tc1), kHKDF_salt_tc1,
+                               sizeof(kHKDF_salt_tc1))));
+    EXPECT_EQ(expected, approved);
+  }
 }
 
 TEST(HKDF_ServiceIndicatorTest, ExpandOnlyPRKLength) {
@@ -2871,6 +2925,34 @@ TEST(ServiceIndicatorTest, RSASignVerifyExponent) {
                                             sig_len, kPlaintext,
                                             sizeof(kPlaintext))));
     EXPECT_EQ(expected, status);
+  }
+}
+
+TEST(ServiceIndicatorTest, RSASignWithoutPublicExponentNotApproved) {
+  // Without the public exponent, its FIPS 186-5 bounds cannot be checked.
+  const auto rsa = LoadRSAFixture();
+  ASSERT_TRUE(rsa);
+  bssl::UniquePtr<RSA> no_e(
+      RSA_new_private_key_no_e(RSA_get0_n(rsa.get()), RSA_get0_d(rsa.get())));
+  ASSERT_TRUE(no_e);
+
+  for (RSA *key : {rsa.get(), no_e.get()}) {
+    const bool has_e = key == rsa.get();
+    SCOPED_TRACE(has_e);
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+    ASSERT_TRUE(pkey);
+    ASSERT_TRUE(EVP_PKEY_set1_RSA(pkey.get(), key));
+    bssl::ScopedEVP_MD_CTX ctx;
+    ASSERT_TRUE(EVP_DigestSignInit(ctx.get(), nullptr, EVP_sha256(), nullptr,
+                                   pkey.get()));
+    std::vector<uint8_t> signature(RSA_size(key));
+    size_t sig_len = signature.size();
+    FIPSStatus status = AWSLC_NOT_APPROVED;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        status, ASSERT_TRUE(EVP_DigestSign(ctx.get(), signature.data(),
+                                          &sig_len, kPlaintext,
+                                          sizeof(kPlaintext))));
+    EXPECT_EQ(has_e ? AWSLC_APPROVED : AWSLC_NOT_APPROVED, status);
   }
 }
 
@@ -5623,9 +5705,8 @@ TEST(ServiceIndicatorTest, ML_KEM) {
     ASSERT_EQ(encap_shared_secret, decap_shared_secret);
 
     // Key validation runs a hash and a full encaps/decaps internally. Those
-    // must not each bump the indicator: CALL_SERVICE_AND_CHECK_APPROVED aborts
-    // if the counter moves by more than one, so this only passes while
-    // KEM_check_key keeps the indicator locked for its duration.
+    // must not bump the indicator, so this only passes while KEM_check_key keeps
+    // the indicator locked for its duration.
     ctx.reset(EVP_PKEY_CTX_new(pkey.get(), nullptr));
     ASSERT_TRUE(ctx);
     approved = AWSLC_NOT_APPROVED;
@@ -5896,12 +5977,6 @@ TEST(ServiceIndicatorTest, MLDSASigGenVerify) {
   }
 }
 
-std::string GetTestData(const char *path);
-
-static bssl::UniquePtr<RSA> LoadRSAFixture() {
-  return RSAFromPEM(GetTestData("crypto/ocsp/test/aws/rsa_key.pem").c_str());
-}
-
 static void ExpectSHA256Approved() {
   uint8_t digest[SHA256_DIGEST_LENGTH];
   const uint64_t before = FIPS_service_indicator_before_call();
@@ -6024,6 +6099,155 @@ TEST(ServiceIndicatorTest, MLKEMDeterministicEncapsNotApproved) {
   }
 }
 
+// PrivateKeyInfoFromChoice wraps |choice|, one of the seed, expandedKey, or both
+// encodings shared by ML-KEM and ML-DSA, in a PrivateKeyInfo for |nid|.
+static std::vector<uint8_t> PrivateKeyInfoFromChoice(
+    int nid, const std::vector<uint8_t> &choice) {
+  bssl::ScopedCBB cbb;
+  CBB pkcs8, algorithm, key;
+  uint8_t *der = nullptr;
+  size_t der_len = 0;
+  if (!CBB_init(cbb.get(), choice.size() + 64) ||
+      !CBB_add_asn1(cbb.get(), &pkcs8, CBS_ASN1_SEQUENCE) ||
+      !CBB_add_asn1_uint64(&pkcs8, 0) ||
+      !CBB_add_asn1(&pkcs8, &algorithm, CBS_ASN1_SEQUENCE) ||
+      !OBJ_nid2cbb(&algorithm, nid) ||
+      !CBB_add_asn1(&pkcs8, &key, CBS_ASN1_OCTETSTRING) ||
+      !CBB_add_bytes(&key, choice.data(), choice.size()) ||
+      !CBB_finish(cbb.get(), &der, &der_len)) {
+    ADD_FAILURE() << "Could not encode PrivateKeyInfo";
+    return {};
+  }
+  bssl::UniquePtr<uint8_t> free_der(der);
+  return std::vector<uint8_t>(der, der + der_len);
+}
+
+// EncodeElement returns the DER encoding of |contents| with |tag|.
+static std::vector<uint8_t> EncodeElement(CBS_ASN1_TAG tag,
+                                          const std::vector<uint8_t> &contents) {
+  bssl::ScopedCBB cbb;
+  CBB child;
+  uint8_t *der = nullptr;
+  size_t der_len = 0;
+  if (!CBB_init(cbb.get(), contents.size() + 8) ||
+      !CBB_add_asn1(cbb.get(), &child, tag) ||
+      !CBB_add_bytes(&child, contents.data(), contents.size()) ||
+      !CBB_finish(cbb.get(), &der, &der_len)) {
+    ADD_FAILURE() << "Could not encode element";
+    return {};
+  }
+  bssl::UniquePtr<uint8_t> free_der(der);
+  return std::vector<uint8_t>(der, der + der_len);
+}
+
+// CheckPrivateKeyImportsNotApproved imports |key|, which was derived from
+// |seed|, in each of the three private key encodings.
+static void CheckPrivateKeyImportsNotApproved(
+    int nid, const EVP_PKEY *key, const std::vector<uint8_t> &seed) {
+  size_t expanded_len = 0;
+  ASSERT_TRUE(EVP_PKEY_get_raw_private_key(key, nullptr, &expanded_len));
+  std::vector<uint8_t> expanded(expanded_len);
+  ASSERT_TRUE(EVP_PKEY_get_raw_private_key(key, expanded.data(), &expanded_len));
+
+  std::vector<uint8_t> both = EncodeElement(CBS_ASN1_OCTETSTRING, seed);
+  const std::vector<uint8_t> expanded_element =
+      EncodeElement(CBS_ASN1_OCTETSTRING, expanded);
+  both.insert(both.end(), expanded_element.begin(), expanded_element.end());
+
+  const struct {
+    const char *name;
+    std::vector<uint8_t> choice;
+  } kEncodings[] = {
+      {"seed", EncodeElement(CBS_ASN1_CONTEXT_SPECIFIC | 0, seed)},
+      {"expanded", expanded_element},
+      {"both", EncodeElement(CBS_ASN1_SEQUENCE, both)},
+  };
+  for (const auto &encoding : kEncodings) {
+    SCOPED_TRACE(encoding.name);
+    const std::vector<uint8_t> der =
+        PrivateKeyInfoFromChoice(nid, encoding.choice);
+    CBS cbs;
+    CBS_init(&cbs, der.data(), der.size());
+    const uint64_t before = FIPS_service_indicator_before_call();
+    bssl::UniquePtr<EVP_PKEY> imported(EVP_parse_private_key(&cbs));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    ASSERT_TRUE(imported);
+    EXPECT_EQ(1, EVP_PKEY_cmp(key, imported.get()));
+  }
+}
+
+static void CheckEd25519SeedIndicator() {
+  const uint8_t seed[ED25519_SEED_LEN] = {1};
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(i);
+    uint8_t pub[ED25519_PUBLIC_KEY_LEN], priv[ED25519_PRIVATE_KEY_LEN];
+    uint64_t before = FIPS_service_indicator_before_call();
+    ED25519_keypair_from_seed(pub, priv, seed);
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+
+    before = FIPS_service_indicator_before_call();
+    bssl::UniquePtr<EVP_PKEY> key(EVP_PKEY_new_raw_private_key(
+        EVP_PKEY_ED25519, nullptr, seed, sizeof(seed)));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    ASSERT_TRUE(key);
+  }
+  ExpectSHA256Approved();
+}
+
+static void CheckMLKEMSeedIndicator(int nid) {
+  bssl::UniquePtr<EVP_PKEY_CTX> ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_KEM, nullptr));
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(EVP_PKEY_CTX_kem_set_params(ctx.get(), nid));
+  ASSERT_TRUE(EVP_PKEY_keygen_init(ctx.get()));
+  const std::vector<uint8_t> seed(64, 1);
+  bssl::UniquePtr<EVP_PKEY> key;
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(i);
+    EVP_PKEY *raw = nullptr;
+    size_t seed_len = seed.size();
+    const uint64_t before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(EVP_PKEY_keygen_deterministic(ctx.get(), &raw, seed.data(),
+                                              &seed_len));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    key.reset(raw);
+  }
+  CheckPrivateKeyImportsNotApproved(nid, key.get(), seed);
+
+  // The lock must also be released when key generation fails.
+  EVP_PKEY *raw = nullptr;
+  size_t wrong_seed_len = seed.size() - 1;
+  EXPECT_FALSE(EVP_PKEY_keygen_deterministic(ctx.get(), &raw, seed.data(),
+                                             &wrong_seed_len));
+  ERR_clear_error();
+  ExpectSHA256Approved();
+}
+
+static void CheckMLDSASeedIndicator(int nid) {
+  const std::vector<uint8_t> seed(32, 1);
+  bssl::UniquePtr<EVP_PKEY> key;
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(i);
+    const uint64_t before = FIPS_service_indicator_before_call();
+    key.reset(EVP_PKEY_pqdsa_new_raw_private_key(nid, seed.data(), seed.size()));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    ASSERT_TRUE(key);
+  }
+  CheckPrivateKeyImportsNotApproved(nid, key.get(), seed);
+  ExpectSHA256Approved();
+}
+
+TEST(ServiceIndicatorTest, SeedKeyDerivationNotApproved) {
+  CheckEd25519SeedIndicator();
+  for (int nid : {NID_MLKEM512, NID_MLKEM768, NID_MLKEM1024}) {
+    SCOPED_TRACE(nid);
+    CheckMLKEMSeedIndicator(nid);
+  }
+  for (int nid : {NID_MLDSA44, NID_MLDSA65, NID_MLDSA87}) {
+    SCOPED_TRACE(nid);
+    CheckMLDSASeedIndicator(nid);
+  }
+}
+
 #if GTEST_HAS_DEATH_TEST
 static void CheckLazyRSASelfTestIndicator() {
   // Importing the fixture, unlike generating a key, leaves the RSA KAT cold.
@@ -6062,9 +6286,17 @@ static void CheckLazyECCSelfTestIndicator() {
   ExpectSHA256Approved();
 }
 
-// Re-exec the test binary so the child cannot inherit warmed once state.
-TEST(ServiceIndicatorDeathTest, LazyRSASelfTest) {
+// UseFreshProcessForDeathTest re-executes the test binary for the death test so
+// the child cannot inherit warmed once state. Windows always does so, and its
+// shared builds cannot link against the gtest flag.
+static void UseFreshProcessForDeathTest() {
+#if !defined(OPENSSL_WINDOWS)
   ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+#endif
+}
+
+TEST(ServiceIndicatorDeathTest, LazyRSASelfTest) {
+  UseFreshProcessForDeathTest();
   EXPECT_EXIT({
     CheckLazyRSASelfTestIndicator();
     std::exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
@@ -6072,9 +6304,33 @@ TEST(ServiceIndicatorDeathTest, LazyRSASelfTest) {
 }
 
 TEST(ServiceIndicatorDeathTest, LazyECCSelfTest) {
-  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  UseFreshProcessForDeathTest();
   EXPECT_EXIT({
     CheckLazyECCSelfTestIndicator();
+    std::exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+  }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST(ServiceIndicatorDeathTest, LazyEdDSASelfTest) {
+  UseFreshProcessForDeathTest();
+  EXPECT_EXIT({
+    CheckEd25519SeedIndicator();
+    std::exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+  }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST(ServiceIndicatorDeathTest, LazyMLKEMSelfTest) {
+  UseFreshProcessForDeathTest();
+  EXPECT_EXIT({
+    CheckMLKEMSeedIndicator(NID_MLKEM768);
+    std::exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+  }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST(ServiceIndicatorDeathTest, LazyMLDSASelfTest) {
+  UseFreshProcessForDeathTest();
+  EXPECT_EXIT({
+    CheckMLDSASeedIndicator(NID_MLDSA44);
     std::exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
   }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }

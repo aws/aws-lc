@@ -334,10 +334,13 @@ int KEM_KEY_set_raw_keypair_from_seed(KEM_KEY *key, const CBS *seed) {
   size_t public_len = key->kem->public_key_len;
   size_t secret_len = key->kem->secret_key_len;
 
-  // Generate keypair from seed using the KEM method
-  if (!key->kem->method->keygen_deterministic(public_key, &public_len,
-                                              secret_key, &secret_len,
-                                              CBS_data(seed))) {
+  // Generate keypair from seed using the KEM method. Importing a key is not an
+  // approved service, so suppress the underlying indicator updates.
+  FIPS_service_indicator_lock_state();
+  const int keygen_ok = key->kem->method->keygen_deterministic(
+      public_key, &public_len, secret_key, &secret_len, CBS_data(seed));
+  FIPS_service_indicator_unlock_state();
+  if (!keygen_ok) {
     OPENSSL_PUT_ERROR(EVP, ERR_R_INTERNAL_ERROR);
     OPENSSL_free(public_key);
     OPENSSL_free(secret_key);
@@ -560,10 +563,13 @@ int KEM_KEY_set_raw_keypair_from_both(KEM_KEY *key, const CBS *seed,
 
   // Regenerate the expanded form from the seed via
   // ML-KEM.KeyGen_internal(d, z), using the first 32 octets of the seed as
-  // |d| and the remaining 32 as |z|.
-  if (!key->kem->method->keygen_deterministic(public_key, &public_len,
-                                              secret_key, &secret_len,
-                                              CBS_data(seed))) {
+  // |d| and the remaining 32 as |z|. Importing a key is not an approved service,
+  // so suppress the underlying indicator updates.
+  FIPS_service_indicator_lock_state();
+  const int keygen_ok = key->kem->method->keygen_deterministic(
+      public_key, &public_len, secret_key, &secret_len, CBS_data(seed));
+  FIPS_service_indicator_unlock_state();
+  if (!keygen_ok) {
     OPENSSL_PUT_ERROR(EVP, ERR_R_INTERNAL_ERROR);
     goto err;
   }

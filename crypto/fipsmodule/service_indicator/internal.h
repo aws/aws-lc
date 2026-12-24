@@ -46,8 +46,9 @@ void EVP_DigestVerify_verify_service_indicator(const EVP_MD_CTX *ctx);
 void EVP_PKEY_keygen_verify_service_indicator(const EVP_PKEY *pkey);
 void HMAC_verify_service_indicator(const EVP_MD *evp_md,
                                    int key_length_approved);
-void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
-    size_t salt_len, size_t info_len);
+void HKDF_verify_service_indicator(const EVP_MD *evp_md, size_t secret_len,
+                                   const uint8_t *salt, size_t salt_len,
+                                   size_t info_len);
 void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md, size_t prk_len);
 void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
                                      size_t salt_len, unsigned iterations,
@@ -56,8 +57,9 @@ void SSHKDF_verify_service_indicator(const EVP_MD *evp_md);
 void TLSKDF_verify_service_indicator(const EVP_MD *dgst, const char *label,
                                      size_t label_len);
 void TLS13_KDF_verify_service_indicator(const EVP_MD *dgst);
-void SSKDF_digest_verify_service_indicator(const EVP_MD *dgst);
-void SSKDF_hmac_verify_service_indicator(const EVP_MD *dgst);
+void SSKDF_digest_verify_service_indicator(const EVP_MD *dgst,
+                                           size_t secret_len);
+void SSKDF_hmac_verify_service_indicator(const EVP_MD *dgst, size_t secret_len);
 void KBKDF_ctr_hmac_verify_service_indicator(const EVP_MD *dgst, size_t secret_len);
 void EVP_PKEY_encapsulate_verify_service_indicator(const EVP_PKEY_CTX* ctx);
 void EVP_PKEY_decapsulate_verify_service_indicator(const EVP_PKEY_CTX* ctx);
@@ -106,6 +108,7 @@ OPENSSL_INLINE void HMAC_verify_service_indicator(
 
 OPENSSL_INLINE void HKDF_verify_service_indicator(
     OPENSSL_UNUSED const EVP_MD *evp_md,
+    OPENSSL_UNUSED size_t secret_len,
     OPENSSL_UNUSED const uint8_t *salt,
     OPENSSL_UNUSED size_t salt_len,
     OPENSSL_UNUSED size_t info_len) {}
@@ -130,10 +133,10 @@ OPENSSL_INLINE void TLS13_KDF_verify_service_indicator(
     OPENSSL_UNUSED const EVP_MD *dgst) {}
 
 OPENSSL_INLINE void SSKDF_digest_verify_service_indicator(
-    OPENSSL_UNUSED const EVP_MD *dgst) {}
+    OPENSSL_UNUSED const EVP_MD *dgst, OPENSSL_UNUSED size_t secret_len) {}
 
 OPENSSL_INLINE void SSKDF_hmac_verify_service_indicator(
-    OPENSSL_UNUSED const EVP_MD *dgst) {}
+    OPENSSL_UNUSED const EVP_MD *dgst, OPENSSL_UNUSED size_t secret_len) {}
 
 OPENSSL_INLINE void KBKDF_ctr_hmac_verify_service_indicator(OPENSSL_UNUSED const EVP_MD *dgst, size_t secret_len) {}
 
