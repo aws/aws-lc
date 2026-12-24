@@ -179,4 +179,38 @@ void ExpectParse(T *(*d2i)(T **, const uint8_t **, long),
   }
 }
 
+// ExpectTotalOrder checks that |cmp| gives a valid sort order. Each value
+// equals only itself. Swapping the arguments flips the sign. If x < y and
+// y < z, then x < z. |a| and |b| must hold the same distinct values in the same
+// order. Parse |a| and |b| separately. This forces |cmp| to compare contents
+// instead of pointers.
+template <typename T, typename Cmp>
+void ExpectTotalOrder(const std::vector<T> &a, const std::vector<T> &b,
+                      Cmp cmp) {
+  ASSERT_EQ(a.size(), b.size());
+  auto sign = [](int v) { return (v > 0) - (v < 0); };
+  for (size_t i = 0; i < a.size(); i++) {
+    SCOPED_TRACE(i);
+    for (size_t j = 0; j < a.size(); j++) {
+      SCOPED_TRACE(j);
+      int ij = cmp(a[i], b[j]);
+      if (i == j) {
+        EXPECT_EQ(ij, 0);
+      } else {
+        EXPECT_NE(ij, 0);
+      }
+      EXPECT_EQ(sign(ij), -sign(cmp(b[j], a[i])));
+      if (ij >= 0) {
+        continue;
+      }
+      for (size_t k = 0; k < a.size(); k++) {
+        if (cmp(b[j], a[k]) < 0) {
+          SCOPED_TRACE(k);
+          EXPECT_LT(cmp(a[i], b[k]), 0);
+        }
+      }
+    }
+  }
+}
+
 #endif  // OPENSSL_HEADER_CRYPTO_TEST_TEST_UTIL_H

@@ -18,6 +18,7 @@
 
 #include "../conf/internal.h"
 #include "../internal.h"
+#include "../stack/internal.h"
 #include "internal.h"
 
 
@@ -612,12 +613,12 @@ static int append_ia5(STACK_OF(OPENSSL_STRING) **sk,
   }
 
   // Don't add duplicates
-  sk_OPENSSL_STRING_sort(*sk);
   if (sk_OPENSSL_STRING_find_awslc(*sk, NULL, emtmp)) {
     OPENSSL_free(emtmp);
     return 1;
   }
-  if (!sk_OPENSSL_STRING_push(*sk, emtmp)) {
+  if (!OPENSSL_sk_insert_sorted((OPENSSL_STACK *)*sk, emtmp,
+                                sk_OPENSSL_STRING_call_cmp_func)) {
     goto err;
   }
   return 1;
