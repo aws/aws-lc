@@ -7,6 +7,7 @@
 
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
+#include <openssl/mem.h>
 #include <openssl/pem.h>
 
 #include "internal.h"
@@ -27,6 +28,10 @@ static const argument_t kArguments[] = {
     {"-sha512", kBooleanArgument, "Supported digest function"},
     {"-hmac", kOptionalArgument,
      "Create a hashed MAC with the corresponding key"},
+    {"-mac", kOptionalArgument,
+     "Create a MAC with the key from -macopt (only HMAC is supported)"},
+    {"-macopt", kDuplicateArgument,
+     "MAC key as key:<string> or hexkey:<hex>; the last one is used"},
     {"-sigopt", kDuplicateArgument, "Signature parameter in n:v form"},
     {"-passin", kOptionalArgument, "Input file pass phrase source"},
     {"-sign", kOptionalArgument, "Sign digest using private key"},
@@ -137,6 +142,67 @@ static bool GenerateHash(FILE *in_file, const std::string &in_path,
   }
 
   hash.resize(hash_len);
+
+  return true;
+}
+
+// Decode directly into the key buffer: OPENSSL_hexstr2buf only scans the
+// first INT16_MAX characters.
+static bool DecodeHexKey(const char *hex, size_t len, std::string &out) {
+  if (len == 0 || len % 2 != 0) {
+    return false;
+  }
+  out.resize(len / 2);
+  for (size_t i = 0; i < out.size(); i++) {
+    uint8_t hi = 0, lo = 0;
+    if (!OPENSSL_fromxdigit(&hi, hex[2 * i]) ||
+        !OPENSSL_fromxdigit(&lo, hex[2 * i + 1])) {
+      return false;
+    }
+    out[i] = static_cast<char>((hi << 4) | lo);
+  }
+  return true;
+}
+
+// ParseMacOpts sets |key| to the HMAC key specified by the -macopt options in
+// |args|. As in OpenSSL, every option must be valid and the last one determines
+// the key. The values are read in place, without copying them, and errors do
+// not include a value, because it may contain key material.
+static bool ParseMacOpts(const ordered_args::ordered_args_map_t &args,
+                         Password &key) {
+  for (const auto &arg : args) {
+    if (arg.first != "-macopt") {
+      continue;
+    }
+    const std::string &macopt = arg.second;
+    const size_t colon = macopt.find(':');
+    if (colon == std::string::npos) {
+      fprintf(stderr,
+              "Error: Invalid -macopt: missing ':' (expected key:<string> or "
+              "hexkey:<hex>)\n");
+      return false;
+    }
+
+    const std::string name = macopt.substr(0, colon);
+    const char *value = macopt.data() + colon + 1;
+    const size_t len = macopt.size() - colon - 1;
+    key.clear();
+    if (name == "key") {
+      key.get().assign(value, len);
+    } else if (name == "hexkey") {
+      if (!DecodeHexKey(value, len, key.get())) {
+        fprintf(stderr,
+                "Error: Invalid -macopt hexkey: expected one or more pairs of "
+                "hex digits\n");
+        return false;
+      }
+    } else {
+      fprintf(stderr,
+              "Error: Unsupported -macopt parameter (expected key:<string> or "
+              "hexkey:<hex>)\n");
+      return false;
+    }
+  }
 
   return true;
 }
@@ -386,21 +452,20 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
     return false;
   }
 
-  std::string hmac, sign_key_file, out_path, verify_key_file, signature_file,
-      keyform;
+  std::string mac_name, sign_key_file, out_path, verify_key_file,
+      signature_file, keyform;
   std::vector<std::string> sigopts;
-  Password passin;
-  bool out_bin = false, binary = false, hex = false, reverse = false;
+  Password passin, hmac_key;
+  bool reverse = false;
 
   if (HasArgument(parsed_args, "-help")) {
     PrintUsage(kArguments);
     return true;
   }
 
-  GetBoolArgument(&binary, "-binary", parsed_args);
-  GetBoolArgument(&hex, "-hex", parsed_args);
   GetBoolArgument(&reverse, "-r", parsed_args);
-  GetString(&hmac, "-hmac", "", parsed_args);
+  GetLastString(&hmac_key.get(), "-hmac", "", parsed_args);
+  GetLastString(&mac_name, "-mac", "", parsed_args);
   GetString(&passin.get(), "-passin", "", parsed_args);
   GetString(&sign_key_file, "-sign", "", parsed_args);
   GetString(&out_path, "-out", "", parsed_args);
@@ -410,18 +475,61 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
   FindAll(sigopts, "-sigopt", parsed_args);
 
   // Validate arguments
-  if (HasArgument(parsed_args, "-hex") && HasArgument(parsed_args, "-binary")) {
-    fprintf(stderr, "Error: -hex and -binary cannot both be specified");
-    return false;
-  }
+  const bool has_mac = HasArgument(parsed_args, "-mac");
+  const bool has_macopt = HasArgument(parsed_args, "-macopt");
+  // An empty key is valid, so do not infer this from |hmac_key|.
+  const bool use_hmac = has_mac || HasArgument(parsed_args, "-hmac");
+  // Likewise, an empty key path must fail to load, as in OpenSSL, rather than
+  // select an unkeyed digest.
+  const bool do_sign = HasArgument(parsed_args, "-sign");
+  const bool do_verify = HasArgument(parsed_args, "-verify");
 
-  if ((!verify_key_file.empty() + !sign_key_file.empty() + !hmac.empty()) > 1) {
+  if (do_verify + do_sign + HasArgument(parsed_args, "-hmac") + has_mac > 1) {
     fprintf(stderr,
-            "Error: -verify, -sign, and -hmac cannot be used together\n");
+            "Error: -verify, -sign, -hmac, and -mac cannot be used together\n");
     return false;
   }
 
-  if (!verify_key_file.empty() && signature_file.empty()) {
+  // OpenSSL applies -sigopt to the HMAC key: an unknown option fails, and in
+  // OpenSSL 3.x a key: or hexkey: replaces the key. Reject it rather than
+  // ignore it.
+  if (use_hmac && !sigopts.empty()) {
+    fprintf(stderr, "Error: -sigopt cannot be used with %s\n",
+            has_mac ? "-mac; use -macopt" : "-hmac");
+    return false;
+  }
+
+  // Only -verify reads -signature. OpenSSL fails here too, so reject it rather
+  // than print a new MAC or signature and exit successfully.
+  if ((use_hmac || do_sign) && HasArgument(parsed_args, "-signature")) {
+    const char *const mode = do_sign ? "-sign" : (has_mac ? "-mac" : "-hmac");
+    fprintf(stderr, "Error: -signature cannot be used with %s\n", mode);
+    return false;
+  }
+
+  if (has_mac) {
+    if (OPENSSL_strcasecmp(mac_name.c_str(), "HMAC") != 0) {
+      fprintf(stderr,
+              "Error: Unsupported -mac algorithm '%s' (only HMAC is "
+              "supported)\n",
+              mac_name.c_str());
+      return false;
+    }
+    if (!has_macopt) {
+      fprintf(stderr,
+              "Error: -mac HMAC requires a key: use -macopt key:<string> or "
+              "-macopt hexkey:<hex>\n");
+      return false;
+    }
+    if (!ParseMacOpts(parsed_args, hmac_key)) {
+      return false;
+    }
+  } else if (has_macopt) {
+    fprintf(stderr, "Error: -macopt requires -mac\n");
+    return false;
+  }
+
+  if (do_verify && signature_file.empty()) {
     fprintf(stderr,
             "Error: No signature to verify: use the -signature option\n");
     return false;
@@ -444,11 +552,12 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
     digest = EVP_sha256();
   }
 
-  if (hex) {
-    out_bin = false;
-  } else if (binary || !sign_key_file.empty() || !verify_key_file.empty()) {
-    out_bin = true;
-  }
+  // As in OpenSSL, the last of -hex and -binary wins. With neither, only
+  // -sign and -verify default to binary.
+  const bool default_bin = do_sign || do_verify;
+  const bool out_bin =
+      GetLastOption({"-hex", "-binary"}, default_bin ? "-binary" : "-hex",
+                    parsed_args) == "-binary";
 
   bssl::UniquePtr<BIO> out_bio;
   if (out_path.empty()) {
@@ -483,20 +592,17 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
       }
     }
 
-    if (!hmac.empty()) {
-      const char *hmac_key = hmac.c_str();
-      size_t hmac_key_len = hmac.length();
-
+    if (use_hmac) {
       std::vector<uint8_t> mac(EVP_MD_size(digest));
 
-      if (!GenerateHMAC(in_file.get(), in_path, hmac_key, hmac_key_len, digest,
-                        mac)) {
+      if (!GenerateHMAC(in_file.get(), in_path, hmac_key.get().data(),
+                        hmac_key.size(), digest, mac)) {
         return false;
       }
 
       WriteOutput(out_bio.get(), mac, "HMAC", EVP_MD_get0_name(digest), in_path,
                   from_stdin, out_bin, reverse);
-    } else if (!verify_key_file.empty()) {
+    } else if (do_verify) {
       if (!LoadPublicKey(verify_key_file, pkey)) {
         return false;
       }
@@ -505,7 +611,7 @@ static bool dgstToolInternal(const args_list_t &args, const EVP_MD *digest) {
                            signature_file, out_bio.get())) {
         return false;
       }
-    } else if (!sign_key_file.empty()) {
+    } else if (do_sign) {
       if (!LoadPrivateKey(sign_key_file, passin, pkey)) {
         return false;
       }
