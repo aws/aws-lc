@@ -135,6 +135,17 @@ void AES_cfb128_encrypt(const uint8_t *in, uint8_t *out, size_t length,
 }
 
 #if defined(HWAES_XTS)
+#if defined(OPENSSL_AARCH64)
+// s2n-bignum's |aes_xts_encrypt| and |aes_xts_decrypt| read an |AES_KEY| as an
+// |s2n_bignum_AES_KEY|: the round keys, then the |rounds| field at byte 240.
+OPENSSL_STATIC_ASSERT(sizeof(((AES_KEY *)NULL)->rd_key) ==
+                          sizeof(((s2n_bignum_AES_KEY *)NULL)->rd_key),
+                      aes_key_round_key_sizes_differ);
+OPENSSL_STATIC_ASSERT(offsetof(AES_KEY, rounds) ==
+                          offsetof(s2n_bignum_AES_KEY, rounds),
+                      aes_key_rounds_offsets_differ);
+#endif
+
 int aes_hw_xts_cipher(const uint8_t *in, uint8_t *out, size_t length,
                        const AES_KEY *key1, const AES_KEY *key2,
                        const uint8_t iv[16], int enc) {
@@ -150,7 +161,12 @@ int aes_hw_xts_cipher(const uint8_t *in, uint8_t *out, size_t length,
       return 1;
     }
 #endif
+#if defined(OPENSSL_AARCH64)
+    aes_xts_encrypt(in, out, length, (const s2n_bignum_AES_KEY *)key1,
+                    (const s2n_bignum_AES_KEY *)key2, iv);
+#else
     aes_hw_xts_encrypt(in, out, length, key1, key2, iv);
+#endif
   } else {
 #if defined(AES_XTS_X86_64_AVX512)
     if (avx512_xts_available()) {
@@ -158,7 +174,12 @@ int aes_hw_xts_cipher(const uint8_t *in, uint8_t *out, size_t length,
       return 1;
     }
 #endif
+#if defined(OPENSSL_AARCH64)
+    aes_xts_decrypt(in, out, length, (const s2n_bignum_AES_KEY *)key1,
+                    (const s2n_bignum_AES_KEY *)key2, iv);
+#else
     aes_hw_xts_decrypt(in, out, length, key1, key2, iv);
+#endif
   }
   return 1;
 }

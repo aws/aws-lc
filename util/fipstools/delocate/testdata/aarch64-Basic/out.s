@@ -224,6 +224,12 @@ foo:
 	fmov d0, #2.0e+0
 	fmov d1, x0
 
+	// s2n-bignum's AES-XTS stack adjustment after preprocessing: a
+	// parenthesized sum inside the immediate, and the same sum as a CFI
+	// directive argument, on one line.
+	sub sp, sp, #((32 + 64)+0) ; .cfi_adjust_cfa_offset (32 + 64)
+	add sp, sp, #((32 + 64)+0) ; .cfi_adjust_cfa_offset -(32 + 64)
+
 .Llocal_function_local_target:
 local_function:
 

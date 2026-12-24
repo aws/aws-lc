@@ -638,8 +638,18 @@ TEST(AESTest, ABI) {
 #if defined(HWAES_XTS)
         // XTS requires at least one block. See |aes_hw_xts_cipher|.
         if (blocks > 0 && hwaes_xts_available()) {
+#if defined(OPENSSL_AARCH64)
+          if (bits == 256) {
+            // |aes_xts_encrypt| requires |key1| and |key2| not to overlap.
+            AES_KEY key2 = key;
+            CHECK_ABI(aes_xts_encrypt, buf, buf, AES_BLOCK_SIZE * blocks,
+                      (const s2n_bignum_AES_KEY *)&key,
+                      (const s2n_bignum_AES_KEY *)&key2, block);
+          }
+#else
           CHECK_ABI(aes_hw_xts_encrypt, buf, buf, AES_BLOCK_SIZE * blocks, &key,
                     &key, block);
+#endif
         }
 #endif
       }
@@ -669,8 +679,18 @@ TEST(AESTest, ABI) {
 #endif
 #if defined(HWAES_XTS)
         if (blocks > 0 && hwaes_xts_available()) {
+#if defined(OPENSSL_AARCH64)
+          if (bits == 256) {
+            // |aes_xts_decrypt| requires |key1| and |key2| not to overlap.
+            AES_KEY key2 = key;
+            CHECK_ABI(aes_xts_decrypt, buf, buf, AES_BLOCK_SIZE * blocks,
+                      (const s2n_bignum_AES_KEY *)&key,
+                      (const s2n_bignum_AES_KEY *)&key2, block);
+          }
+#else
           CHECK_ABI(aes_hw_xts_decrypt, buf, buf, AES_BLOCK_SIZE * blocks, &key,
                     &key, block);
+#endif
         }
 #endif
       }
