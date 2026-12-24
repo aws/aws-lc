@@ -5574,12 +5574,9 @@ TEST(ServiceIndicatorTest, AWSLCVersionString) {
 }
 
 #else
-// Service indicator calls should not be used in non-FIPS builds. However, if
-// used, the macro |CALL_SERVICE_AND_CHECK_APPROVED| will return
-// |AWSLC_APPROVED|, but the direct calls to |FIPS_service_indicator_xxx|
-// will not indicate an approved state.
+// Non-FIPS builds return different before and after values so the macro
+// always reports approved for compatibility.
 TEST(ServiceIndicatorTest, BasicTest) {
-   // Reset and check the initial state and counter.
   FIPSStatus approved = AWSLC_NOT_APPROVED;
   uint64_t before = FIPS_service_indicator_before_call();
   ASSERT_EQ(before, (uint64_t)0);

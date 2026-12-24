@@ -4,6 +4,8 @@
 #ifndef AWSLC_HEADER_SERVICE_INDICATOR_H
 #define AWSLC_HEADER_SERVICE_INDICATOR_H
 
+#include <assert.h>
+
 #include <openssl/base.h>
 
 #if defined(__cplusplus)
@@ -13,9 +15,10 @@ extern "C" {
 // FIPS 140-3 Approved Security Service Indicator
 
 
-// |FIPS_service_indicator_before_call| and |FIPS_service_indicator_after_call|
-// both currently return the same local thread counter which is slowly
-// incremented whenever approved services are called.
+// In a FIPS build, |FIPS_service_indicator_before_call| and
+// |FIPS_service_indicator_after_call| both read the same per-thread counter,
+// which is incremented whenever an approved service is called. In a non-FIPS
+// build they return zero and one, respectively, for compatibility.
 //
 // |FIPS_service_indicator_before_call| is intended to be called right before
 // an approved service, while |FIPS_service_indicator_after_call| should be
@@ -35,50 +38,30 @@ enum FIPSStatus {
   AWSLC_APPROVED = 1
 };
 
-#if defined(AWSLC_FIPS)
-
 // AWSLC_MODULE_NAME_STRING is the name of the cryptographic module, "AWS-LC
 // FIPS" in FIPS builds and "AWS-LC" otherwise.
+#if defined(AWSLC_FIPS)
 #define AWSLC_MODULE_NAME_STRING AWSLC_VERSION_NAME " FIPS"
-
-// CALL_SERVICE_AND_CHECK_APPROVED performs an approval check and runs the service.
-// The |approved| value passed in will change to |AWSLC_APPROVED| and
-// |AWSLC_NOT_APPROVED| accordingly to the approved state of the service ran.
-// It is highly recommended that users of the service indicator use this macro
-// when interacting with the service indicator.
-//
-// This macro tests before != after to handle potential uint64_t rollover in
-// long-running applications that use the release build of AWS-LC. Debug builds
-// use an assert before + 1 == after to ensure in testing the service indicator
-// is operating as expected.
-#define CALL_SERVICE_AND_CHECK_APPROVED(approved, func)             \
-  do {                                                              \
-    (approved) = AWSLC_NOT_APPROVED;                                \
-    int before = FIPS_service_indicator_before_call();              \
-    func;                                                           \
-    int after = FIPS_service_indicator_after_call();                \
-    if (before != after) {                                          \
-        assert(before + 1 == after);                                \
-        (approved) = AWSLC_APPROVED;                                \
-    }                                                               \
- }                                                                  \
- while(0)
-
 #else
-
 #define AWSLC_MODULE_NAME_STRING AWSLC_VERSION_NAME
+#endif
 
-// CALL_SERVICE_AND_CHECK_APPROVED always returns |AWSLC_APPROVED| when AWS-LC
-// is not built in FIPS mode for easier consumer compatibility that have both
-// FIPS and non-FIPS libraries.
-#define CALL_SERVICE_AND_CHECK_APPROVED(approved, func)             \
-  do {                                                              \
-    (approved) = AWSLC_APPROVED;                                    \
-    func;                                                           \
- }                                                                  \
- while(0)                                                           \
-
-#endif // AWSLC_FIPS
+// CALL_SERVICE_AND_CHECK_APPROVED executes |func| once and sets |approved| to
+// |AWSLC_APPROVED| or |AWSLC_NOT_APPROVED| according to the linked library's
+// service indicator. With a non-FIPS library it reports |AWSLC_APPROVED| for
+// compatibility. Callers must check the service's return value separately.
+#define CALL_SERVICE_AND_CHECK_APPROVED(approved, func)                     \
+  do {                                                                      \
+    uint64_t awslc_indicator_before, awslc_indicator_after;                 \
+    (approved) = AWSLC_NOT_APPROVED;                                        \
+    awslc_indicator_before = FIPS_service_indicator_before_call();          \
+    func;                                                                   \
+    awslc_indicator_after = FIPS_service_indicator_after_call();            \
+    if (awslc_indicator_before != awslc_indicator_after) {                  \
+      assert(awslc_indicator_before + 1 == awslc_indicator_after);          \
+      (approved) = AWSLC_APPROVED;                                          \
+    }                                                                       \
+  } while (0)
 
 #define AWSLC_MODE_STRING AWSLC_MODULE_NAME_STRING " "
 
