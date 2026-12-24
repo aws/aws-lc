@@ -5257,6 +5257,29 @@ TEST_P(KBKDFCtrHmacIndicatorTest, KBKDF) {
   ASSERT_EQ(AWSLC_NOT_APPROVED, approved);
 }
 
+TEST(ServiceIndicatorTest, SRTPKDF) {
+  const uint8_t key[32] = {0};
+  const uint8_t salt[SRTPKDF_SALT_LEN] = {0};
+  uint8_t output[32];
+
+  for (size_t key_len : {16, 24, 32}) {
+    SCOPED_TRACE(key_len);
+    FIPSStatus approved = AWSLC_NOT_APPROVED;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved, ASSERT_TRUE(SRTPKDF(output, sizeof(output), key, key_len, salt,
+                                      sizeof(salt),
+                                      SRTPKDF_LABEL_SRTP_ENCRYPTION, 0, 0)));
+    EXPECT_EQ(AWSLC_APPROVED, approved);
+  }
+
+  FIPSStatus approved = AWSLC_APPROVED;
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved,
+      ASSERT_FALSE(SRTPKDF(output, sizeof(output), key, 15, salt, sizeof(salt),
+                           SRTPKDF_LABEL_SRTP_ENCRYPTION, 0, 0)));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+}
+
 TEST(ServiceIndicatorTest, ML_KEM) {
   for (int nid : {NID_MLKEM512, NID_MLKEM768, NID_MLKEM1024}) {
     bssl::UniquePtr<EVP_PKEY_CTX> ctx(

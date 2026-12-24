@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 )
 
 type kdfCompVectorSet struct {
@@ -25,6 +26,9 @@ type kdfCompTestGroup struct {
 	//Below values are unique to SSH Test Groups
 	TestType string `json:"testType"`
 	Cipher   string `json:"cipher"`
+	// Below values are unique to SRTP Test Groups
+	AESKeyBits uint32 `json:"aesKeyLength"`
+	KDRHex     string `json:"kdr"`
 }
 
 type kdfCompTest struct {
@@ -45,6 +49,11 @@ type kdfCompTest struct {
 	SecretValHex string `json:"k"`
 	HashValHex   string `json:"h"`
 	SessionIdHex string `json:"sessionId"`
+	// Below values are unique to SRTP Test Groups
+	MasterKeyHex  string `json:"masterKey"`
+	MasterSaltHex string `json:"masterSalt"`
+	IndexHex      string `json:"index"`
+	SRTCPIndexHex string `json:"srtcpIndex"`
 }
 
 type kdfCompTestGroupResponse struct {
@@ -64,6 +73,13 @@ type kdfCompTestResponse struct {
 	EncryptionKeyServerHex string `json:"encryptionKeyServer,omitempty"`
 	IntegrityKeyClientHex  string `json:"integrityKeyClient,omitempty"`
 	IntegritykeyServerHex  string `json:"integrityKeyServer,omitempty"`
+	// Below values are unique to SRTP Test Groups
+	SRTPKeHex  string `json:"srtpKe,omitempty"`
+	SRTPKaHex  string `json:"srtpKa,omitempty"`
+	SRTPKsHex  string `json:"srtpKs,omitempty"`
+	SRTCPKeHex string `json:"srtcpKe,omitempty"`
+	SRTCPKaHex string `json:"srtcpKa,omitempty"`
+	SRTCPKsHex string `json:"srtcpKs,omitempty"`
 }
 
 type kdfComp struct {
@@ -99,6 +115,8 @@ func ProcessHeader(mode string, k *kdfComp, group kdfCompTestGroup) (string, err
 	if mode == "ssh" {
 		method = "SSHKDF/" + group.Hash
 		err = nil
+	} else if mode == "srtp" {
+		method = "SRTPKDF"
 	} else if mode == "tls" || mode == "KDF" {
 		method, err = ProcessTLSHeader(k, group)
 	}
@@ -294,6 +312,69 @@ func HandleSSH(test kdfCompTest, k *kdfComp, m Transactable, method string, grou
 	return nil
 }
 
+func HandleSRTP(test kdfCompTest, m Transactable, method string, group kdfCompTestGroup, response *kdfCompTestGroupResponse) error {
+	// See https://pages.nist.gov/ACVP/draft-celi-acvp-kdf-srtp.html
+	masterKey, err := hex.DecodeString(test.MasterKeyHex)
+	if err != nil {
+		return err
+	}
+
+	masterSalt, err := hex.DecodeString(test.MasterSaltHex)
+	if err != nil {
+		return err
+	}
+
+	srtpIndex, err := strconv.ParseUint(test.IndexHex, 16, 48)
+	if err != nil {
+		return err
+	}
+
+	srtcpIndex, err := strconv.ParseUint(test.SRTCPIndexHex, 16, 48)
+	if err != nil {
+		return err
+	}
+
+	var kdr uint64
+	if len(group.KDRHex) != 0 {
+		kdr, err = strconv.ParseUint(group.KDRHex, 16, 32)
+		if err != nil {
+			return err
+		}
+	}
+
+	const (
+		authKeyLen = 20
+		saltLen    = 14
+	)
+	encryptionKeyLen := group.AESKeyBits / 8
+
+	resp := kdfCompTestResponse{ID: test.ID}
+	for _, key := range []struct {
+		label  byte
+		index  uint64
+		outLen uint32
+		out    *string
+	}{
+		{0, srtpIndex, encryptionKeyLen, &resp.SRTPKeHex},
+		{1, srtpIndex, authKeyLen, &resp.SRTPKaHex},
+		{2, srtpIndex, saltLen, &resp.SRTPKsHex},
+		{3, srtcpIndex, encryptionKeyLen, &resp.SRTCPKeHex},
+		{4, srtcpIndex, authKeyLen, &resp.SRTCPKaHex},
+		{5, srtcpIndex, saltLen, &resp.SRTCPKsHex},
+	} {
+		var index [8]byte
+		NativeEndian.PutUint64(index[:], key.index)
+		result, err := m.Transact(method, 1, masterKey, masterSalt, []byte{key.label}, index[:], uint32le(uint32(kdr)), uint32le(key.outLen))
+		if err != nil {
+			return err
+		}
+		*key.out = hex.EncodeToString(result[0])
+	}
+
+	response.Tests = append(response.Tests, resp)
+	return nil
+}
+
 func (k *kdfComp) Process(vectorSet []byte, m Transactable) (interface{}, error) {
 	var parsed kdfCompVectorSet
 	if err := json.Unmarshal(vectorSet, &parsed); err != nil {
@@ -315,6 +396,8 @@ func (k *kdfComp) Process(vectorSet []byte, m Transactable) (interface{}, error)
 		for _, test := range group.Tests {
 			if parsed.Mode == "ssh" {
 				err = HandleSSH(test, k, m, method, group, &response)
+			} else if parsed.Mode == "srtp" {
+				err = HandleSRTP(test, m, method, group, &response)
 			} else if parsed.Mode == "tls" || parsed.Mode == "KDF" {
 				err = HandleTLS(test, k, m, method, group, &response)
 			} else {

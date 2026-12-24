@@ -1301,6 +1301,18 @@ static bool GetConfig(const Span<const uint8_t> args[],
         ]
       },
       {
+        "algorithm": "kdf-components",
+        "mode": "srtp",
+        "revision": "1.0",
+        "aesKeyLength": [128, 192, 256],
+        "supportsZeroKdr": true,
+        "kdrExponent": [
+          0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+          13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24
+        ],
+        "supports48BitSrtcpIndex": true
+      },
+      {
         "algorithm": "TLS-v1.2",
         "revision": "RFC7627",
         "mode": "KDF",
@@ -3703,6 +3715,36 @@ static bool SSHKDF(const Span<const uint8_t> args[],
   return write_reply({Span<const uint8_t>(out)});
 }
 
+static bool SRTPKDF(const Span<const uint8_t> args[],
+                    ReplyCallback write_reply) {
+  const Span<const uint8_t> key = args[0];
+  const Span<const uint8_t> salt = args[1];
+  const Span<const uint8_t> label = args[2];
+  const Span<const uint8_t> index_bytes = args[3];
+  const Span<const uint8_t> kdr_bytes = args[4];
+  const Span<const uint8_t> out_len_bytes = args[5];
+
+  uint64_t index = 0;
+  uint32_t kdr = 0;
+  uint32_t out_len = 0;
+  if (label.size() != 1 || index_bytes.size() != sizeof(index) ||
+      kdr_bytes.size() != sizeof(kdr) ||
+      out_len_bytes.size() != sizeof(out_len)) {
+    return false;
+  }
+  memcpy(&index, index_bytes.data(), sizeof(index));
+  memcpy(&kdr, kdr_bytes.data(), sizeof(kdr));
+  memcpy(&out_len, out_len_bytes.data(), sizeof(out_len));
+
+  std::vector<uint8_t> out(out_len);
+  if (!::SRTPKDF(out.data(), out.size(), key.data(), key.size(), salt.data(),
+                 salt.size(), label[0], index, kdr)) {
+    return false;
+  }
+
+  return write_reply({Span<const uint8_t>(out)});
+}
+
 template <const EVP_MD *(MDFunc)()>
 static bool HKDFExpand(const Span<const uint8_t> args[],
                        ReplyCallback write_reply) {
@@ -4482,6 +4524,7 @@ static struct {
      SSHKDF<EVP_sha384, EVP_KDF_SSHKDF_TYPE_INTEGRITY_KEY_SRV_TO_CLI>},
     {"SSHKDF/SHA2-512/integServ", 4,
      SSHKDF<EVP_sha512, EVP_KDF_SSHKDF_TYPE_INTEGRITY_KEY_SRV_TO_CLI>},
+    {"SRTPKDF", 6, SRTPKDF},
     {"KDF/Feedback/HMAC-SHA-1", 3, HKDFExpand<EVP_sha1>},
     {"KDF/Feedback/HMAC-SHA2-224", 3, HKDFExpand<EVP_sha224>},
     {"KDF/Feedback/HMAC-SHA2-256", 3, HKDFExpand<EVP_sha256>},
