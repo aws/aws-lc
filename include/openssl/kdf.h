@@ -18,6 +18,11 @@ extern "C" {
 // and writes them to |out|. It returns one on success and zero on error.
 // TLS 1.2: https://datatracker.ietf.org/doc/html/rfc5246#section-5
 // TLS 1.{0,1}: https://datatracker.ietf.org/doc/html/rfc4346#section-5
+//
+// A successful call increments the service indicator only if |out_len| is
+// nonzero, |secret_len| is at least 14 bytes, and |digest| is either
+// |EVP_md5_sha1| or, when |label| begins with "extended master secret",
+// SHA-256, SHA-384, or SHA-512. These conditions affect reporting only.
 OPENSSL_EXPORT int CRYPTO_tls1_prf(const EVP_MD *digest,
                                    uint8_t *out, size_t out_len,
                                    const uint8_t *secret, size_t secret_len,

@@ -100,6 +100,7 @@ int CRYPTO_tls1_prf(const EVP_MD *digest,
   SET_DIT_AUTO_RESET;
   int ret = 0;
   const EVP_MD *original_digest = digest;
+  const size_t original_secret_len = secret_len;
   if (out_len == 0) {
     ret = 1;
     goto end;
@@ -126,7 +127,8 @@ int CRYPTO_tls1_prf(const EVP_MD *digest,
 end:
   FIPS_service_indicator_unlock_state();
   if(ret) {
-    TLSKDF_verify_service_indicator(original_digest, label, label_len);
+    TLSKDF_verify_service_indicator(original_digest, original_secret_len, label,
+                                    label_len, out_len);
   }
   return ret;
 }

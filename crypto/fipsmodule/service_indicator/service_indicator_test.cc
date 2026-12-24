@@ -3823,6 +3823,23 @@ TEST_P(KDF_ServiceIndicatorTest, TLSKDF) {
   EXPECT_EQ(Bytes(test.expected_output, sizeof(output)),
             Bytes(output, sizeof(output)));
   EXPECT_EQ(approved, test.expect_approved);
+
+  // Approval also requires a secret of at least 14 bytes and nonempty output.
+  for (size_t secret_len : {size_t{13}, size_t{14}}) {
+    SCOPED_TRACE(secret_len);
+    for (size_t out_len : {size_t{0}, sizeof(output)}) {
+      SCOPED_TRACE(out_len);
+      CALL_SERVICE_AND_CHECK_APPROVED(
+          approved,
+          ASSERT_TRUE(CRYPTO_tls1_prf(
+              test.func(), output, out_len, kTLSSecret, secret_len, test.label,
+              test.label_len, kTLSSeed1, sizeof(kTLSSeed1), kTLSSeed2,
+              sizeof(kTLSSeed2))));
+      EXPECT_EQ(secret_len >= 14 && out_len != 0 ? test.expect_approved
+                                                 : AWSLC_NOT_APPROVED,
+                approved);
+    }
+  }
 }
 
 // TLS 1.3 KDF (HKDF-Expand-Label) requires SHA-256 or SHA-384, a key of at
@@ -4568,9 +4585,7 @@ TEST(ServiceIndicatorTest, PBKDF2OutputLength) {
             reinterpret_cast<const char *>(kPBKDF2Password2),
             sizeof(kPBKDF2Password2), kPBKDF2Salt2, sizeof(kPBKDF2Salt2), 4096,
             EVP_sha1(), out_len, output)));
-    EXPECT_EQ(
-        out_len >= 16 && out_len <= 512 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED,
-        approved);
+    EXPECT_EQ(out_len >= 14 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED, approved);
     const size_t prefix_len = std::min(out_len, sizeof(kPBKDF2DerivedKey5SHA1));
     EXPECT_EQ(Bytes(kPBKDF2DerivedKey5SHA1, prefix_len),
               Bytes(output, prefix_len));
@@ -4830,6 +4845,24 @@ TEST_P(SSHKDF_ServiceIndicatorTest, SSHKDF) {
                   Bytes(output, test.output_len));
     }
     EXPECT_EQ(approved, test.expect_approved);
+
+    // Approval also requires a 14-byte secret, not counting the four-byte
+    // length prefix, and nonempty output.
+    for (size_t key_len : {size_t{17}, size_t{18}}) {
+        SCOPED_TRACE(key_len);
+        for (size_t out_len : {size_t{0}, test.output_len}) {
+            SCOPED_TRACE(out_len);
+            CALL_SERVICE_AND_CHECK_APPROVED(
+                approved, ASSERT_TRUE(SSHKDF(test.func(), test.key, key_len,
+                    test.xcghash, test.xcghash_len,
+                    test.session_id, test.session_id_len,
+                    test.type,
+                    output, out_len)));
+            EXPECT_EQ(key_len >= 18 && out_len != 0 ? test.expect_approved
+                                                    : AWSLC_NOT_APPROVED,
+                      approved);
+        }
+    }
 }
 
 TEST(ServiceIndicatorTest, CMAC) {
@@ -6208,6 +6241,75 @@ TEST(ServiceIndicatorTest, RSAEncryptionNotApproved) {
   ExpectSHA256Approved();
 }
 
+TEST(ServiceIndicatorTest, CompositeAEADNotApproved) {
+  const struct {
+    const char *name;
+    const EVP_AEAD *aead;
+    size_t ad_len;
+  } kTests[] = {
+      {"AES-128-CTR-HMAC-SHA256", EVP_aead_aes_128_ctr_hmac_sha256(), 0},
+      {"AES-256-CTR-HMAC-SHA256", EVP_aead_aes_256_ctr_hmac_sha256(), 0},
+      {"AES-128-CBC-SHA1", EVP_aead_aes_128_cbc_sha1_tls(), 11},
+      {"AES-128-CBC-SHA1 implicit IV",
+       EVP_aead_aes_128_cbc_sha1_tls_implicit_iv(), 11},
+      {"AES-256-CBC-SHA1", EVP_aead_aes_256_cbc_sha1_tls(), 11},
+      {"AES-128-CBC-SHA256", EVP_aead_aes_128_cbc_sha256_tls(), 11},
+      {"AES-256-CBC-SHA384", EVP_aead_aes_256_cbc_sha384_tls(), 11},
+      {"3DES-CBC-SHA1", EVP_aead_des_ede3_cbc_sha1_tls(), 11},
+      {"NULL-SHA1", EVP_aead_null_sha1_tls(), 11},
+  };
+  uint8_t key[EVP_AEAD_MAX_KEY_LENGTH];
+  for (size_t i = 0; i < sizeof(key); i++) {
+    key[i] = static_cast<uint8_t>(i);
+  }
+  const uint8_t nonce[EVP_AEAD_MAX_NONCE_LENGTH] = {1};
+  const uint8_t ad[11] = {2};
+  for (const auto &test : kTests) {
+    SCOPED_TRACE(test.name);
+    const size_t key_len = EVP_AEAD_key_length(test.aead);
+    const size_t nonce_len = EVP_AEAD_nonce_length(test.aead);
+    bssl::ScopedEVP_AEAD_CTX seal, open;
+    ASSERT_TRUE(EVP_AEAD_CTX_init_with_direction(
+        seal.get(), test.aead, key, key_len, EVP_AEAD_DEFAULT_TAG_LENGTH,
+        evp_aead_seal));
+    ASSERT_TRUE(EVP_AEAD_CTX_init_with_direction(
+        open.get(), test.aead, key, key_len, EVP_AEAD_DEFAULT_TAG_LENGTH,
+        evp_aead_open));
+
+    uint8_t ciphertext[sizeof(kPlaintext) + EVP_AEAD_MAX_OVERHEAD];
+    uint8_t plaintext[sizeof(ciphertext)];
+    size_t ciphertext_len = 0, plaintext_len = 0;
+    uint64_t before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(EVP_AEAD_CTX_seal(seal.get(), ciphertext, &ciphertext_len,
+                                  sizeof(ciphertext), nonce, nonce_len,
+                                  kPlaintext, sizeof(kPlaintext), ad,
+                                  test.ad_len));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    ExpectSHA256Approved();
+
+    before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(EVP_AEAD_CTX_open(open.get(), plaintext, &plaintext_len,
+                                  sizeof(plaintext), nonce, nonce_len,
+                                  ciphertext, ciphertext_len, ad, test.ad_len));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    EXPECT_EQ(Bytes(kPlaintext), Bytes(plaintext, plaintext_len));
+    ExpectSHA256Approved();
+
+    // Fail authentication after the cipher and MAC have run.
+    ciphertext[0] ^= 1;
+    before = FIPS_service_indicator_before_call();
+    EXPECT_FALSE(EVP_AEAD_CTX_open(open.get(), plaintext, &plaintext_len,
+                                   sizeof(plaintext), nonce, nonce_len,
+                                   ciphertext, ciphertext_len, ad,
+                                   test.ad_len));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    EXPECT_TRUE(
+        ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER, CIPHER_R_BAD_DECRYPT));
+    EXPECT_EQ(0u, ERR_get_error());
+    ExpectSHA256Approved();
+  }
+}
+
 TEST(ServiceIndicatorTest, MD5SHA1NotApproved) {
   uint8_t one_shot[EVP_MAX_MD_SIZE], streamed[EVP_MAX_MD_SIZE];
   unsigned one_shot_len = 0, streamed_len = 0;
@@ -6479,7 +6581,9 @@ TEST(ServiceIndicatorTest, RSAKeyValidationNotApproved) {
   ExpectSHA256Approved();
 }
 
-#if GTEST_HAS_DEATH_TEST
+// AWSLCAndroidTestRunner does not support death tests. See
+// https://github.com/google/googletest/issues/1496.
+#if GTEST_HAS_DEATH_TEST && !defined(OPENSSL_ANDROID)
 static void CheckLazyRSASelfTestIndicator() {
   // Importing the fixture, unlike generating a key, leaves the RSA KAT cold.
   const auto rsa = LoadRSAFixture();
@@ -6565,7 +6669,7 @@ TEST(ServiceIndicatorDeathTest, LazyMLDSASelfTest) {
     std::exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
   }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
 }
-#endif  // GTEST_HAS_DEATH_TEST
+#endif  // GTEST_HAS_DEATH_TEST && !OPENSSL_ANDROID
 
 // Verifies that the awslc_version_string is as expected.
 // Since this is running in FIPS mode it should end in FIPS

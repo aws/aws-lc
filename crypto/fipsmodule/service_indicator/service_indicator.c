@@ -607,8 +607,8 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
   //   can't make this decision.
   //
   // SP 800-132, Section 5, requires at least 112 bits of derived key material.
-  // For approval, use the narrower range of key data lengths in Table 5 of
-  // policydocs/140sp5595.pdf: 128-4096 bits. Other output lengths may succeed.
+  // Table 5 of policydocs/140sp5595.pdf lists the lengths and iteration counts
+  // that were CAVP tested. We do not treat those ranges as approval limits.
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:
@@ -618,7 +618,7 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
     case NID_sha512_224:
     case NID_sha512_256:
       if (password_len >= 14 && salt_len >= 16 && iterations >= 1000 &&
-          out_len >= 16 && out_len <= 512) {
+          out_len >= 14) {
         FIPS_service_indicator_update_state();
       }
       break;
@@ -627,7 +627,14 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
   }
 }
 
-void SSHKDF_verify_service_indicator(const EVP_MD *evp_md) {
+void SSHKDF_verify_service_indicator(const EVP_MD *evp_md, size_t key_len,
+                                     size_t out_len) {
+  // SSH encodes the shared secret with a four-byte length prefix (RFC 4251,
+  // Section 5), which |key_len| includes but which adds no strength.
+  if (key_len < 4 + MIN_KDF_SECRET_LEN || out_len == 0) {
+    return;
+  }
+
   // FIPS 180-4 allows SHA1, and SHA2.
   //
   // This KDF should only be called from SSH client/server code; it's not a
@@ -646,8 +653,13 @@ void SSHKDF_verify_service_indicator(const EVP_MD *evp_md) {
   }
 }
 
-void TLSKDF_verify_service_indicator(const EVP_MD *dgst, const char *label,
-                                     size_t label_len) {
+void TLSKDF_verify_service_indicator(const EVP_MD *dgst, size_t secret_len,
+                                     const char *label, size_t label_len,
+                                     size_t out_len) {
+  if (secret_len < MIN_KDF_SECRET_LEN || out_len == 0) {
+    return;
+  }
+
   // HMAC-MD5/HMAC-SHA1 (both used concurrently) is approved for use in the KDF
   // in TLS 1.0/1.1.
   if (dgst->type == NID_md5_sha1) {
