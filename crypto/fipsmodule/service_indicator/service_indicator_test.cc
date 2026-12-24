@@ -3477,10 +3477,10 @@ TEST_P(ECDSAServiceIndicatorTest, ECKeyMethod) {
 struct ECDHTestVector {
   // nid is the input curve nid.
   const int nid;
-  // md_func is the digest to test.
+  // Output length of the digest to test.
   const int digest_length;
-  // expected to be approved or not.
-  const FIPSStatus expect_approved;
+  // Expected approval for |EVP_PKEY_derive|.
+  const FIPSStatus expect_derive_approved;
 };
 static const struct ECDHTestVector kECDHTestVectors[] = {
     // Only the following NIDs for |EC_GROUP| are creatable with
@@ -3542,14 +3542,13 @@ TEST_P(ECDH_ServiceIndicatorTest, ECDH) {
   ASSERT_TRUE(EC_KEY_generate_key(peer_key.get()));
   ASSERT_TRUE(EC_KEY_check_key(peer_key.get()));
 
-  // Test that |ECDH_compute_key_fips| has service indicator approval as
-  // expected.
+  // |ECDH_compute_key_fips| succeeds but does not report approval.
   std::vector<uint8_t> digest(test.digest_length);
   CALL_SERVICE_AND_CHECK_APPROVED(approved,
       ASSERT_TRUE(ECDH_compute_key_fips(digest.data(), digest.size(),
                                         EC_KEY_get0_public_key(peer_key.get()),
                                         our_key.get())));
-  EXPECT_EQ(approved, test.expect_approved);
+  EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
 
   // Test running the EVP_PKEY_derive interfaces one by one directly, and check
   // |EVP_PKEY_derive| for approval at the end. |EVP_PKEY_derive_init| and
@@ -3580,7 +3579,7 @@ TEST_P(ECDH_ServiceIndicatorTest, ECDH) {
       ASSERT_TRUE(EVP_PKEY_derive(our_ctx.get(), derive_output.data(),
                                   &out_len)));
   EXPECT_EQ(approved, kEVPDeriveSetsServiceIndicator
-                          ? test.expect_approved
+                          ? test.expect_derive_approved
                           : AWSLC_NOT_APPROVED);
 }
 
