@@ -585,7 +585,10 @@ void X25519_keypair(uint8_t out_public_value[X25519_PUBLIC_VALUE_LEN],
   uint8_t out_private_key[X25519_PRIVATE_KEY_LEN]) {
   SET_DIT_AUTO_RESET;
 
+  // X25519 key generation is not approved, so suppress the RNG's update.
+  FIPS_service_indicator_lock_state();
   AWSLC_ABORT_IF_NOT_ONE(RAND_bytes(out_private_key, X25519_PRIVATE_KEY_LEN));
+  FIPS_service_indicator_unlock_state();
 
   // All X25519 implementations should decode scalars correctly (see
   // https://tools.ietf.org/html/rfc7748#section-5). However, if an

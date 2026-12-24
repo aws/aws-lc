@@ -32,6 +32,7 @@
 #include "../ml_kem/ml_kem.h"
 #include "../rand/internal.h"
 #include "../rsa/internal.h"
+#include "../service_indicator/internal.h"
 
 // This should track the biggest input/output used in self_check.c
 #define MAX_HEXDUMP_SIZE (MLDSA44_PRIVATE_KEY_BYTES * 2)
@@ -2447,8 +2448,13 @@ err:
 
 #if defined(BORINGSSL_FIPS)
 
+// The RSA and ECC KATs call digest services. Suppress their indicator updates
+// inside the once callbacks so the already-initialized path needs no lock.
 static void run_self_test_rsa(void) {
-  if (!boringssl_self_test_rsa()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_rsa();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("RSA self tests failed");
   }
 }
@@ -2460,7 +2466,10 @@ void boringssl_ensure_rsa_self_test(void) {
 }
 
 static void run_self_test_ecc(void) {
-  if (!boringssl_self_test_ecc()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_ecc();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("ECC self tests failed");
   }
 }

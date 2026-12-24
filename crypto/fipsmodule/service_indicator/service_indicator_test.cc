@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 
+#include <cstdlib>
+
 #include <gtest/gtest.h>
 
 #include <openssl/aead.h>
@@ -18,6 +20,7 @@
 #include <openssl/ecdsa.h>
 #include <openssl/ecdh.h>
 #include <openssl/evp.h>
+#include <openssl/experimental/kem_deterministic_api.h>
 #include <openssl/hmac.h>
 #include <openssl/hkdf.h>
 #include <openssl/kdf.h>
@@ -5565,6 +5568,190 @@ TEST(ServiceIndicatorTest, MLDSASigGenVerify) {
     }
   }
 }
+
+std::string GetTestData(const char *path);
+
+static bssl::UniquePtr<RSA> LoadRSAFixture() {
+  return RSAFromPEM(GetTestData("crypto/ocsp/test/aws/rsa_key.pem").c_str());
+}
+
+static void ExpectSHA256Approved() {
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  const uint64_t before = FIPS_service_indicator_before_call();
+  ASSERT_TRUE(SHA256(kPlaintext, sizeof(kPlaintext), digest));
+  EXPECT_EQ(before + 1, FIPS_service_indicator_after_call());
+}
+
+TEST(ServiceIndicatorTest, RSAEncryptionNotApproved) {
+  const auto rsa = LoadRSAFixture();
+  ASSERT_TRUE(rsa);
+  std::vector<uint8_t> ciphertext(RSA_size(rsa.get()));
+  std::vector<uint8_t> plaintext(ciphertext.size());
+  for (const int padding : {RSA_PKCS1_PADDING, RSA_PKCS1_OAEP_PADDING}) {
+    SCOPED_TRACE(padding);
+    size_t ciphertext_len = 0, plaintext_len = 0;
+    uint64_t before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(RSA_encrypt(rsa.get(), &ciphertext_len, ciphertext.data(),
+                            ciphertext.size(), kPlaintext, sizeof(kPlaintext),
+                            padding));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+
+    before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(RSA_decrypt(rsa.get(), &plaintext_len, plaintext.data(),
+                            plaintext.size(), ciphertext.data(), ciphertext_len,
+                            padding));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    EXPECT_EQ(Bytes(kPlaintext), Bytes(plaintext.data(), plaintext_len));
+  }
+
+  // An unsupported MGF digest fails after OAEP hashes the label and draws
+  // randomness. Neither operation should count, even on this error path.
+  const uint64_t before = FIPS_service_indicator_before_call();
+  EXPECT_FALSE(RSA_padding_add_PKCS1_OAEP_mgf1(
+      ciphertext.data(), ciphertext.size(), kPlaintext, sizeof(kPlaintext),
+      nullptr, 0, EVP_sha256(), EVP_md_null()));
+  EXPECT_EQ(before, FIPS_service_indicator_after_call());
+  ERR_clear_error();
+  ExpectSHA256Approved();
+}
+
+TEST(ServiceIndicatorTest, MD5SHA1NotApproved) {
+  uint8_t one_shot[EVP_MAX_MD_SIZE], streamed[EVP_MAX_MD_SIZE];
+  unsigned one_shot_len = 0, streamed_len = 0;
+  uint64_t before = FIPS_service_indicator_before_call();
+  ASSERT_TRUE(EVP_Digest(kPlaintext, sizeof(kPlaintext), one_shot, &one_shot_len,
+                         EVP_md5_sha1(), nullptr));
+  EXPECT_EQ(before, FIPS_service_indicator_after_call());
+
+  bssl::ScopedEVP_MD_CTX ctx;
+  ASSERT_TRUE(EVP_DigestInit_ex(ctx.get(), EVP_md5_sha1(), nullptr));
+  ASSERT_TRUE(EVP_DigestUpdate(ctx.get(), kPlaintext, sizeof(kPlaintext)));
+  before = FIPS_service_indicator_before_call();
+  ASSERT_TRUE(EVP_DigestFinal_ex(ctx.get(), streamed, &streamed_len));
+  EXPECT_EQ(before, FIPS_service_indicator_after_call());
+  EXPECT_EQ(Bytes(one_shot, one_shot_len), Bytes(streamed, streamed_len));
+
+  before = FIPS_service_indicator_before_call();
+  ASSERT_TRUE(SHA1(kPlaintext, sizeof(kPlaintext), one_shot));
+  EXPECT_EQ(before + 1, FIPS_service_indicator_after_call());
+}
+
+TEST(ServiceIndicatorTest, X25519KeypairNotApproved) {
+  uint8_t pub[X25519_PUBLIC_VALUE_LEN], priv[X25519_PRIVATE_KEY_LEN];
+  uint64_t before = FIPS_service_indicator_before_call();
+  X25519_keypair(pub, priv);
+  EXPECT_EQ(before, FIPS_service_indicator_after_call());
+
+  uint8_t derived_pub[X25519_PUBLIC_VALUE_LEN];
+  X25519_public_from_private(derived_pub, priv);
+  EXPECT_EQ(Bytes(pub), Bytes(derived_pub));
+
+  uint8_t random_byte;
+  before = FIPS_service_indicator_before_call();
+  ASSERT_TRUE(RAND_bytes(&random_byte, sizeof(random_byte)));
+  EXPECT_EQ(before + 1, FIPS_service_indicator_after_call());
+}
+
+TEST(ServiceIndicatorTest, MLKEMDeterministicEncapsNotApproved) {
+  for (const int nid : {NID_MLKEM512, NID_MLKEM768, NID_MLKEM1024}) {
+    SCOPED_TRACE(nid);
+    bssl::UniquePtr<EVP_PKEY_CTX> ctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_KEM, nullptr));
+    ASSERT_TRUE(ctx);
+    ASSERT_TRUE(EVP_PKEY_CTX_kem_set_params(ctx.get(), nid));
+    ASSERT_TRUE(EVP_PKEY_keygen_init(ctx.get()));
+    EVP_PKEY *raw = nullptr;
+    ASSERT_TRUE(EVP_PKEY_keygen(ctx.get(), &raw));
+    bssl::UniquePtr<EVP_PKEY> key(raw);
+    ctx.reset(EVP_PKEY_CTX_new(key.get(), nullptr));
+    ASSERT_TRUE(ctx);
+
+    size_t ciphertext_len = 0, secret_len = 0, seed_len = 0;
+    uint64_t before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(EVP_PKEY_encapsulate_deterministic(
+        ctx.get(), nullptr, &ciphertext_len, nullptr, &secret_len, nullptr,
+        &seed_len));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    ASSERT_GT(seed_len, 0u);
+
+    std::vector<uint8_t> ciphertext(ciphertext_len), secret(secret_len);
+    const std::vector<uint8_t> seed(seed_len, 0);
+    before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(EVP_PKEY_encapsulate_deterministic(
+        ctx.get(), ciphertext.data(), &ciphertext_len, secret.data(),
+        &secret_len, seed.data(), &seed_len));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+
+    size_t wrong_seed_len = seed_len - 1;
+    before = FIPS_service_indicator_before_call();
+    EXPECT_FALSE(EVP_PKEY_encapsulate_deterministic(
+        ctx.get(), ciphertext.data(), &ciphertext_len, secret.data(),
+        &secret_len, seed.data(), &wrong_seed_len));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    ERR_clear_error();
+
+    before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(EVP_PKEY_encapsulate(ctx.get(), ciphertext.data(),
+                                     &ciphertext_len, secret.data(), &secret_len));
+    EXPECT_EQ(before + 1, FIPS_service_indicator_after_call());
+  }
+}
+
+#if GTEST_HAS_DEATH_TEST
+static void CheckLazyRSASelfTestIndicator() {
+  // Importing the fixture, unlike generating a key, leaves the RSA KAT cold.
+  const auto rsa = LoadRSAFixture();
+  ASSERT_TRUE(rsa);
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  ASSERT_TRUE(SHA256(kPlaintext, sizeof(kPlaintext), digest));
+  std::vector<uint8_t> signature(RSA_size(rsa.get()));
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(i);
+    unsigned signature_len = 0;
+    const uint64_t before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(RSA_sign(NID_sha256, digest, sizeof(digest), signature.data(),
+                         &signature_len, rsa.get()));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    ASSERT_TRUE(RSA_verify(NID_sha256, digest, sizeof(digest), signature.data(),
+                           signature_len, rsa.get()));
+  }
+  ExpectSHA256Approved();
+}
+
+static void CheckLazyECCSelfTestIndicator() {
+  bssl::UniquePtr<EC_GROUP> group(EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1));
+  ASSERT_TRUE(group);
+  bssl::UniquePtr<EC_POINT> point(EC_POINT_new(group.get()));
+  ASSERT_TRUE(point);
+  for (int i = 0; i < 2; i++) {
+    SCOPED_TRACE(i);
+    const uint64_t before = FIPS_service_indicator_before_call();
+    ASSERT_TRUE(EC_POINT_mul(group.get(), point.get(), BN_value_one(), nullptr,
+                             nullptr, nullptr));
+    EXPECT_EQ(before, FIPS_service_indicator_after_call());
+    EXPECT_EQ(0, EC_POINT_cmp(group.get(), point.get(),
+                              EC_GROUP_get0_generator(group.get()), nullptr));
+  }
+  ExpectSHA256Approved();
+}
+
+// Re-exec the test binary so the child cannot inherit warmed once state.
+TEST(ServiceIndicatorDeathTest, LazyRSASelfTest) {
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  EXPECT_EXIT({
+    CheckLazyRSASelfTestIndicator();
+    std::exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+  }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+
+TEST(ServiceIndicatorDeathTest, LazyECCSelfTest) {
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  EXPECT_EXIT({
+    CheckLazyECCSelfTestIndicator();
+    std::exit(HasFailure() ? EXIT_FAILURE : EXIT_SUCCESS);
+  }, ::testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+#endif  // GTEST_HAS_DEATH_TEST
 
 // Verifies that the awslc_version_string is as expected.
 // Since this is running in FIPS mode it should end in FIPS
