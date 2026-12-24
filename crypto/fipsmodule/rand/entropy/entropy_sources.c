@@ -82,8 +82,11 @@ static int opt_out_cpu_jitter_get_seed_wrap(
 }
 
 // Define conditions for not using CPU Jitter
+// Only SysGenID opts out. A vmclock counter can change before the guest
+// kernel's RNG is reseeded, so with the OS as the only seed source, clones can
+// reseed to the same DRBG state.
 static int is_vm_ube_environment(void) {
-  return CRYPTO_get_vm_ube_supported();
+  return CRYPTO_get_vm_ube_sysgenid_active();
 }
 
 static int has_explicitly_opted_out_of_cpu_jitter(void) {

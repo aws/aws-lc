@@ -64,7 +64,7 @@ TEST(CryptoTest, Strndup) {
 }
 
 TEST(CryptoTest, aws_lc_assert_entropy_cpu_jitter) {
-  if (FIPS_mode() == 1 && CRYPTO_get_vm_ube_supported() != 1) {
+  if (FIPS_mode() == 1 && CRYPTO_get_vm_ube_sysgenid_active() != 1) {
     ASSERT_EQ(1, FIPS_is_entropy_cpu_jitter());
   }
 }
