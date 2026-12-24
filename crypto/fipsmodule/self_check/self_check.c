@@ -3127,19 +3127,14 @@ err:
 
 // BORINGSSL_self_test does not abort if any tests fail
 int BORINGSSL_self_test(void) {
-  if (!boringssl_self_test_fast() ||
-      // When requested to run self tests, also run the lazy tests.
-      !boringssl_self_test_rsa() ||
-      !boringssl_self_test_ecc() ||
-      !boringssl_self_test_ffdh() ||
-      !boringssl_self_test_ml_kem() ||
-      !boringssl_self_test_ml_dsa() ||
-      !boringssl_self_test_eddsa() ||
-      !boringssl_self_test_hasheddsa()) {
-    return 0;
-  }
-
-  return 1;
+  // Do not report approval for services exercised by the on-demand KATs.
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_fast() && boringssl_self_test_rsa() &&
+                 boringssl_self_test_ecc() && boringssl_self_test_ffdh() &&
+                 boringssl_self_test_ml_kem() && boringssl_self_test_ml_dsa() &&
+                 boringssl_self_test_eddsa() && boringssl_self_test_hasheddsa();
+  FIPS_service_indicator_unlock_state();
+  return ok;
 }
 
 #if defined(BORINGSSL_FIPS)

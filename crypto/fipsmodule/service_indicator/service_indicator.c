@@ -6,6 +6,7 @@
 #include <openssl/crypto.h>
 #include <openssl/service_indicator.h>
 #include "internal.h"
+#include "../cipher/internal.h"
 #include "../pqdsa/internal.h"
 #include "../rsa/internal.h"
 
@@ -141,14 +142,33 @@ void FIPS_service_indicator_unlock_state(void) {
 }
 
 void AEAD_GCM_verify_service_indicator(const EVP_AEAD_CTX *ctx,
-                                       size_t tag_len) {
-  // SP 800-38D, Section 5.2.1.2, specifies the tag lengths. Use of 32- and
-  // 64-bit tags is subject to the application limits in Appendix C.
-  const int tag_len_ok =
-      tag_len == 4 || tag_len == 8 || (tag_len >= 12 && tag_len <= 16);
-  const size_t key_len = EVP_AEAD_key_length(ctx->aead);
-  if ((key_len == 16 || key_len == 32) && tag_len_ok) {
-    FIPS_service_indicator_update_state();
+                                       size_t nonce_len, size_t tag_len) {
+  if (nonce_len != 12) {
+    return;
+  }
+
+  switch (ctx->aead->aead_id) {
+    case AEAD_AES_128_GCM_TLS12_ID:
+    case AEAD_AES_256_GCM_TLS12_ID:
+    case AEAD_AES_128_GCM_TLS13_ID:
+    case AEAD_AES_256_GCM_TLS13_ID:
+      // TLS 1.2 and 1.3 use a full-length tag.
+      if (tag_len == 16) {
+        FIPS_service_indicator_update_state();
+      }
+      break;
+    case AEAD_AES_128_GCM_ID:
+    case AEAD_AES_256_GCM_ID:
+    case AEAD_AES_128_GCM_RANDNONCE_ID:
+    case AEAD_AES_256_GCM_RANDNONCE_ID:
+      // SP 800-38D, Section 5.2.1.2, specifies the tag lengths. Use of 32- and
+      // 64-bit tags is subject to the application limits in Appendix C.
+      if (tag_len == 4 || tag_len == 8 || (tag_len >= 12 && tag_len <= 16)) {
+        FIPS_service_indicator_update_state();
+      }
+      break;
+    default:
+      break;
   }
 }
 
@@ -385,6 +405,19 @@ static void evp_md_ctx_verify_service_indicator(const EVP_MD_CTX *ctx,
         !custom_meth_invoked(pctx)) {
       FIPS_service_indicator_update_state();
     }
+  } else if (pkey_type == EVP_PKEY_ED25519PH && md_type == NID_sha512) {
+    // The EVP path suppresses the inner indicator update. Only signing
+    // requires an empty context for approval.
+    if (pctx->operation == EVP_PKEY_OP_VERIFY) {
+      FIPS_service_indicator_update_state();
+    } else if (pctx->operation == EVP_PKEY_OP_SIGN) {
+      const uint8_t *context;
+      size_t context_len;
+      if (EVP_PKEY_CTX_get0_signature_context(pctx, &context, &context_len) &&
+          context_len == 0) {
+        FIPS_service_indicator_update_state();
+      }
+    }
   }
 
 err:
@@ -498,7 +531,7 @@ void HMAC_verify_service_indicator(const EVP_MD *evp_md,
 
 void HKDF_verify_service_indicator(const EVP_MD *evp_md, size_t secret_len,
                                    const uint8_t *salt, size_t salt_len,
-                                   size_t info_len) {
+                                   size_t info_len, size_t out_len) {
   // HKDF with SHA1, SHA224, SHA256, SHA384, and SHA512 are approved.
   //
   // FIPS 140 parameter requirements, per NIST SP 800-108 Rev. 1:
@@ -516,7 +549,7 @@ void HKDF_verify_service_indicator(const EVP_MD *evp_md, size_t secret_len,
   // if |HMAC| succeeds which cannot be the case if |evp_md| == NULL; it would
   // have failed in |HMAC_Init_ex|.
   if (secret_len < MIN_KDF_SECRET_LEN || (salt != NULL && salt_len == 0) ||
-      info_len == 0) {
+      info_len == 0 || out_len == 0) {
     return;
   }
 
@@ -535,10 +568,11 @@ void HKDF_verify_service_indicator(const EVP_MD *evp_md, size_t secret_len,
   }
 }
 
-void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md, size_t prk_len) {
+void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md, size_t prk_len,
+                                         size_t out_len) {
   // For the KBKDF feedback-mode profile (SP 800-108 Rev. 1), require a
   // key-derivation key of at least 112 bits (SP 800-131A Rev. 2, Section 8).
-  if (prk_len < MIN_KDF_SECRET_LEN) {
+  if (prk_len < MIN_KDF_SECRET_LEN || out_len == 0) {
     return;
   }
   switch (evp_md->type) {
@@ -572,9 +606,9 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
   //   thousands), but as a general-purpose cryptographic library, AWS-LC
   //   can't make this decision.
   //
-  // Require at least 128 bits of output. SP 800-132, Section 5, permits 112,
-  // but the PBKDF certificates list key data lengths of 128-4096 bits (see
-  // policydocs/140sp5595.pdf).
+  // SP 800-132, Section 5, requires at least 112 bits of derived key material.
+  // For approval, use the narrower range of key data lengths in Table 5 of
+  // policydocs/140sp5595.pdf: 128-4096 bits. Other output lengths may succeed.
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:
@@ -584,7 +618,7 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
     case NID_sha512_224:
     case NID_sha512_256:
       if (password_len >= 14 && salt_len >= 16 && iterations >= 1000 &&
-          out_len >= 16) {
+          out_len >= 16 && out_len <= 512) {
         FIPS_service_indicator_update_state();
       }
       break;
@@ -639,7 +673,12 @@ void TLSKDF_verify_service_indicator(const EVP_MD *dgst, const char *label,
   }
 }
 
-void TLS13_KDF_verify_service_indicator(const EVP_MD *dgst) {
+void TLS13_KDF_verify_service_indicator(const EVP_MD *dgst, size_t secret_len,
+                                        size_t out_len) {
+  if (secret_len < MIN_KDF_SECRET_LEN || out_len == 0) {
+    return;
+  }
+
   // Per RFC 8446 and the corresponding FIPS validation, the TLS 1.3 KDF
   // (HKDF-Expand-Label) is approved with SHA2-256 and SHA2-384 as the
   // underlying HMAC hash.

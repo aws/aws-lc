@@ -142,9 +142,8 @@ int CRYPTO_tls13_hkdf_expand_label(uint8_t *out, size_t out_len,
                                    const uint8_t *secret, size_t secret_len,
                                    const uint8_t *label, size_t label_len,
                                    const uint8_t *hash, size_t hash_len) {
-  // Lock the FIPS service indicator so the underlying HKDF-Expand (which
-  // itself locks via HMAC) does not bump the indicator counter. We release and
-  // update based on the digest at the end.
+  // Lock the indicator so the underlying HKDF-Expand does not report approval.
+  // Check the TLS 1.3 parameters after unlocking.
   FIPS_service_indicator_lock_state();
   SET_DIT_AUTO_RESET;
 
@@ -200,7 +199,7 @@ end:
   OPENSSL_free(hkdf_label);
   FIPS_service_indicator_unlock_state();
   if (ret) {
-    TLS13_KDF_verify_service_indicator(digest);
+    TLS13_KDF_verify_service_indicator(digest, secret_len, out_len);
   }
   return ret;
 }

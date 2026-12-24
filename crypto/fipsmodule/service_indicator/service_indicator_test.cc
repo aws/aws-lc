@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 
+#include <algorithm>
 #include <cstdlib>
 
 #include <gtest/gtest.h>
@@ -74,6 +75,13 @@ std::string GetTestData(const char *path);
 
 static bssl::UniquePtr<RSA> LoadRSAFixture() {
   return RSAFromPEM(GetTestData("crypto/ocsp/test/aws/rsa_key.pem").c_str());
+}
+
+static void ExpectSHA256Approved() {
+  uint8_t digest[SHA256_DIGEST_LENGTH];
+  const uint64_t before = FIPS_service_indicator_before_call();
+  ASSERT_TRUE(SHA256(kPlaintext, sizeof(kPlaintext), digest));
+  EXPECT_EQ(before + 1, FIPS_service_indicator_after_call());
 }
 
 // kEVPKeyGenShouldCallFIPSFunctions determines whether |EVP_PKEY_keygen_*|
@@ -819,13 +827,13 @@ TEST(ServiceIndicatorTest, AESGCMTagLength) {
   const struct {
     const char *name;
     const EVP_AEAD *aead;
-    bool approved_seal_iv;
+    bool is_tls;
   } kVariants[] = {
       {"plain AES-128", EVP_aead_aes_128_gcm(), false},
       {"plain AES-192", EVP_aead_aes_192_gcm(), false},
       {"plain AES-256", EVP_aead_aes_256_gcm(), false},
-      {"randnonce AES-128", EVP_aead_aes_128_gcm_randnonce(), true},
-      {"randnonce AES-256", EVP_aead_aes_256_gcm_randnonce(), true},
+      {"randnonce AES-128", EVP_aead_aes_128_gcm_randnonce(), false},
+      {"randnonce AES-256", EVP_aead_aes_256_gcm_randnonce(), false},
       {"TLS 1.2 AES-128", EVP_aead_aes_128_gcm_tls12(), true},
       {"TLS 1.2 AES-256", EVP_aead_aes_256_gcm_tls12(), true},
       {"TLS 1.3 AES-128", EVP_aead_aes_128_gcm_tls13(), true},
@@ -840,11 +848,12 @@ TEST(ServiceIndicatorTest, AESGCMTagLength) {
     for (size_t tag_len = 1; tag_len <= 16; tag_len++) {
       SCOPED_TRACE(tag_len);
       const bool approved_tag =
-          tag_len == 4 || tag_len == 8 || tag_len >= 12;
+          variant.is_tls ? tag_len == 16
+                         : tag_len == 4 || tag_len == 8 || tag_len >= 12;
       const FIPSStatus open_status =
           approved_tag && key_len != 24 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED;
       const FIPSStatus seal_status =
-          variant.approved_seal_iv ? open_status : AWSLC_NOT_APPROVED;
+          variant.is_tls || nonce_len == 0 ? open_status : AWSLC_NOT_APPROVED;
 
       bssl::ScopedEVP_AEAD_CTX ctx;
       const size_t overhead = tag_len + appended_nonce_len;
@@ -870,6 +879,37 @@ TEST(ServiceIndicatorTest, AESGCMTagLength) {
       ASSERT_EQ(sizeof(kPlaintext), plaintext_len);
       EXPECT_EQ(Bytes(kPlaintext), Bytes(plaintext));
     }
+  }
+}
+
+TEST(ServiceIndicatorTest, AESGCMOpenIVLength) {
+  bssl::ScopedEVP_AEAD_CTX ctx;
+  ASSERT_TRUE(EVP_AEAD_CTX_init(ctx.get(), EVP_aead_aes_128_gcm(), kAESKey,
+                                sizeof(kAESKey), 16, nullptr));
+  for (size_t iv_len : {size_t{FIPS_AES_GCM_NONCE_LENGTH}, sizeof(kAESIV)}) {
+    SCOPED_TRACE(iv_len);
+    uint8_t ciphertext[sizeof(kAESGCMCiphertext_128)];
+    size_t ciphertext_len = 0;
+    FIPSStatus approved;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(EVP_AEAD_CTX_seal(
+            ctx.get(), ciphertext, &ciphertext_len, sizeof(ciphertext), kAESIV,
+            iv_len, kPlaintext, sizeof(kPlaintext), nullptr, 0)));
+    EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+    ASSERT_EQ(sizeof(ciphertext), ciphertext_len);
+
+    uint8_t plaintext[sizeof(kPlaintext)];
+    size_t plaintext_len = 0;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved, ASSERT_TRUE(EVP_AEAD_CTX_open(
+                      ctx.get(), plaintext, &plaintext_len, sizeof(plaintext),
+                      kAESIV, iv_len, ciphertext, ciphertext_len, nullptr, 0)));
+    EXPECT_EQ(iv_len == FIPS_AES_GCM_NONCE_LENGTH ? AWSLC_APPROVED
+                                                  : AWSLC_NOT_APPROVED,
+              approved);
+    ASSERT_EQ(sizeof(kPlaintext), plaintext_len);
+    EXPECT_EQ(Bytes(kPlaintext), Bytes(plaintext));
   }
 }
 
@@ -2213,28 +2253,50 @@ TEST_P(HKDF_ServiceIndicatorTest, HKDFTest) {
 }
 
 TEST(HKDF_ServiceIndicatorTest, NegativeTests) {
-  FIPSStatus status = AWSLC_APPROVED;
-
-  // Setting |out_len| to (256 * 254 + 1) implies n = 255 in |HKDF_expand|.
-  // This should cause a failure and no service indicator set to approved.
-  uint8_t output[sizeof(kHKDF_okm_tc1_sha256)];
+  // HKDF-Expand cannot produce more than 255 digest blocks.
+  std::vector<uint8_t> output(255 * SHA256_DIGEST_LENGTH + 1);
+  FIPSStatus approved;
   CALL_SERVICE_AND_CHECK_APPROVED(
-    status, ASSERT_FALSE(HKDF(output, (256 * 254 + 1), EVP_sha256(),
-                               kHKDF_ikm_tc1, sizeof(kHKDF_ikm_tc1),
-                               kHKDF_salt_tc1, sizeof(kHKDF_salt_tc1),
-                               kHKDF_info_tc1, sizeof(kHKDF_info_tc1))));
-  EXPECT_EQ(status, AWSLC_NOT_APPROVED);
+      approved, ASSERT_FALSE(HKDF(output.data(), output.size(), EVP_sha256(),
+                                  kHKDF_ikm_tc1, sizeof(kHKDF_ikm_tc1),
+                                  kHKDF_salt_tc1, sizeof(kHKDF_salt_tc1),
+                                  kHKDF_info_tc1, sizeof(kHKDF_info_tc1))));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_HKDF, HKDF_R_OUTPUT_TOO_LARGE));
+  EXPECT_EQ(0u, ERR_get_error());
+  ExpectSHA256Approved();
 
-  status = AWSLC_APPROVED;
   CALL_SERVICE_AND_CHECK_APPROVED(
-    status, ASSERT_FALSE(HKDF_expand(output, (256 * 254 + 1), EVP_sha256(),
-                               kHKDF_ikm_tc1, sizeof(kHKDF_ikm_tc1),
-                               kHKDF_info_tc1, sizeof(kHKDF_info_tc1))));
-  EXPECT_EQ(status, AWSLC_NOT_APPROVED);
+      approved,
+      ASSERT_FALSE(HKDF_expand(output.data(), output.size(), EVP_sha256(),
+                               kTLSSecret, sizeof(kTLSSecret), kHKDF_info_tc1,
+                               sizeof(kHKDF_info_tc1))));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_HKDF, HKDF_R_OUTPUT_TOO_LARGE));
+  EXPECT_EQ(0u, ERR_get_error());
+  ExpectSHA256Approved();
+}
 
-  // The above short-circuits fast in |HKDF_expand|. But currently, there is no
-  // way to force an error in the rest of the function logic when going through
-  // the public API.
+TEST(HKDF_ServiceIndicatorTest, ZeroOutputNotApproved) {
+  uint8_t output = 0xa5;
+  FIPSStatus approved;
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved, ASSERT_TRUE(HKDF(&output, 0, EVP_sha256(), kHKDF_ikm_tc1,
+                                 sizeof(kHKDF_ikm_tc1), kHKDF_salt_tc1,
+                                 sizeof(kHKDF_salt_tc1), kHKDF_info_tc1,
+                                 sizeof(kHKDF_info_tc1))));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  EXPECT_EQ(0xa5, output);
+
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved, ASSERT_TRUE(HKDF_expand(&output, 0, EVP_sha256(), kTLSSecret,
+                                        sizeof(kTLSSecret), kHKDF_info_tc1,
+                                        sizeof(kHKDF_info_tc1))));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  EXPECT_EQ(0xa5, output);
+  EXPECT_EQ(0u, ERR_peek_error());
 }
 
 class EVP_HKDF_ServiceIndicatorTest : public TestWithNoErrors<HKDFTestVector> {};
@@ -3665,6 +3727,52 @@ TEST_P(ECDH_ServiceIndicatorTest, ECDH) {
                           : AWSLC_NOT_APPROVED);
 }
 
+TEST(ServiceIndicatorTest, ECDHWithDigestCallbackNotApproved) {
+  bssl::UniquePtr<EC_KEY> key(EC_KEY_new_by_curve_name(NID_X9_62_prime256v1));
+  ASSERT_TRUE(key);
+  ASSERT_TRUE(EC_KEY_generate_key(key.get()));
+  const EC_POINT *peer = EC_GROUP_get0_generator(EC_KEY_get0_group(key.get()));
+  ASSERT_TRUE(peer);
+
+  uint8_t expected[SHA256_DIGEST_LENGTH], output[SHA256_DIGEST_LENGTH];
+  FIPSStatus approved;
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved, ASSERT_TRUE(ECDH_compute_key_fips(expected, sizeof(expected),
+                                                  peer, key.get())));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+
+  const auto kdf = [](const void *in, size_t in_len, void *out,
+                      size_t *out_len) -> void * {
+    if (*out_len < SHA256_DIGEST_LENGTH) {
+      return nullptr;
+    }
+    *out_len = SHA256_DIGEST_LENGTH;
+    return SHA256(static_cast<const uint8_t *>(in), in_len,
+                  static_cast<uint8_t *>(out));
+  };
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved,
+      ASSERT_EQ(SHA256_DIGEST_LENGTH, ECDH_compute_key(output, sizeof(output),
+                                                       peer, key.get(), kdf)));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  EXPECT_EQ(Bytes(expected), Bytes(output));
+
+  // Fail after hashing to check that the digest cannot count on the error path.
+  const auto failing_kdf = [](const void *in, size_t in_len, void *,
+                              size_t *) -> void * {
+    uint8_t digest[SHA256_DIGEST_LENGTH];
+    SHA256(static_cast<const uint8_t *>(in), in_len, digest);
+    return nullptr;
+  };
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved, EXPECT_EQ(-1, ECDH_compute_key(output, sizeof(output), peer,
+                                               key.get(), failing_kdf)));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_ECDH, ECDH_R_KDF_FAILED));
+  EXPECT_EQ(0u, ERR_get_error());
+  ExpectSHA256Approved();
+}
+
 static const struct KDFTestVector {
   // func is the hash function for KDF to test.
   const EVP_MD *(*func)();
@@ -3717,9 +3825,8 @@ TEST_P(KDF_ServiceIndicatorTest, TLSKDF) {
   EXPECT_EQ(approved, test.expect_approved);
 }
 
-// TLS 1.3 KDF (HKDF-Expand-Label) is approved under SHA2-256 and SHA2-384, and
-// not approved for any other digest. Label / context contents do not affect
-// approval state for TLS 1.3.
+// TLS 1.3 KDF (HKDF-Expand-Label) requires SHA-256 or SHA-384, a key of at
+// least 14 bytes, and nonempty output for approval.
 static const struct TLS13KDFTestVector {
   const EVP_MD *(*func)();
   const FIPSStatus expect_approved;
@@ -3742,21 +3849,22 @@ TEST_P(TLS13KDF_ServiceIndicatorTest, HKDFExpandLabel) {
   const EVP_MD *digest = test.func();
 
   static const uint8_t kLabel[] = "c e traffic";
-  // The HKDF-Expand-Label context is a transcript hash, so its length tracks
-  // the digest in use (e.g. 48 bytes for SHA-384, 32 for SHA-256). Size it from
-  // the digest rather than pinning it to 32 bytes so each parameterization
-  // mirrors a real caller.
-  uint8_t hash[EVP_MAX_MD_SIZE] = {0};
-  const size_t hash_len = EVP_MD_size(digest);
-  FIPSStatus approved = AWSLC_NOT_APPROVED;
-
+  const uint8_t hash[EVP_MAX_MD_SIZE] = {0};
   uint8_t output[32];
-  CALL_SERVICE_AND_CHECK_APPROVED(
-      approved,
-      ASSERT_TRUE(CRYPTO_tls13_hkdf_expand_label(
-          output, sizeof(output), digest, kTLSSecret, sizeof(kTLSSecret),
-          kLabel, sizeof(kLabel) - 1, hash, hash_len)));
-  EXPECT_EQ(approved, test.expect_approved);
+  for (size_t key_len : {size_t{13}, size_t{14}, sizeof(kTLSSecret)}) {
+    SCOPED_TRACE(key_len);
+    for (size_t out_len : {size_t{0}, sizeof(output)}) {
+      SCOPED_TRACE(out_len);
+      FIPSStatus approved;
+      CALL_SERVICE_AND_CHECK_APPROVED(
+          approved, ASSERT_TRUE(CRYPTO_tls13_hkdf_expand_label(
+                        output, out_len, digest, kTLSSecret, key_len, kLabel,
+                        sizeof(kLabel) - 1, hash, EVP_MD_size(digest))));
+      EXPECT_EQ(key_len >= 14 && out_len != 0 ? test.expect_approved
+                                              : AWSLC_NOT_APPROVED,
+                approved);
+    }
+  }
 }
 
 static void CheckTLS13KDFRejectedNotApproved(
@@ -4441,13 +4549,15 @@ TEST_P(PBKDF2_ServiceIndicatorTest, PBKDF2) {
 }
 
 TEST(ServiceIndicatorTest, PBKDF2OutputLength) {
-  // With SHA-1 the 25-byte reference spans two blocks. The shorter outputs
-  // must remain valid prefixes even when not approved.
-  const size_t kOutputLengths[] = {0, 13, 14, 15, 16,
-                                   sizeof(kPBKDF2DerivedKey5SHA1)};
+  // Check the RFC 6070 prefix and bytes from block 26 for the long outputs.
+  constexpr size_t kTailOffset = 25 * SHA_DIGEST_LENGTH;
+  const uint8_t kExpectedTail[] = {0xde, 0xc6, 0x22, 0xa9, 0x49, 0xfb, 0x88,
+                                   0x19, 0x1d, 0x36, 0xe3, 0xc5, 0x51};
+  const size_t kOutputLengths[] = {
+      0, 13, 14, 15, 16, sizeof(kPBKDF2DerivedKey5SHA1), 512, 513};
   for (size_t out_len : kOutputLengths) {
     SCOPED_TRACE(out_len);
-    uint8_t output[sizeof(kPBKDF2DerivedKey5SHA1)];
+    uint8_t output[514];
     for (auto &byte : output) {
       byte = 0xa5;
     }
@@ -4456,10 +4566,18 @@ TEST(ServiceIndicatorTest, PBKDF2OutputLength) {
         approved,
         ASSERT_TRUE(PKCS5_PBKDF2_HMAC(
             reinterpret_cast<const char *>(kPBKDF2Password2),
-            sizeof(kPBKDF2Password2), kPBKDF2Salt2, sizeof(kPBKDF2Salt2),
-            4096, EVP_sha1(), out_len, output)));
-    EXPECT_EQ(out_len >= 16 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED, approved);
-    EXPECT_EQ(Bytes(kPBKDF2DerivedKey5SHA1, out_len), Bytes(output, out_len));
+            sizeof(kPBKDF2Password2), kPBKDF2Salt2, sizeof(kPBKDF2Salt2), 4096,
+            EVP_sha1(), out_len, output)));
+    EXPECT_EQ(
+        out_len >= 16 && out_len <= 512 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED,
+        approved);
+    const size_t prefix_len = std::min(out_len, sizeof(kPBKDF2DerivedKey5SHA1));
+    EXPECT_EQ(Bytes(kPBKDF2DerivedKey5SHA1, prefix_len),
+              Bytes(output, prefix_len));
+    if (out_len > kTailOffset) {
+      EXPECT_EQ(Bytes(kExpectedTail, out_len - kTailOffset),
+                Bytes(output + kTailOffset, out_len - kTailOffset));
+    }
     for (size_t i = out_len; i < sizeof(output); i++) {
       EXPECT_EQ(0xa5, output[i]);
     }
@@ -5788,6 +5906,15 @@ TEST(ServiceIndicatorTest, ED25519SigGenVerify) {
   bssl::UniquePtr<EVP_PKEY> ph_key(EVP_PKEY_new_raw_private_key(
       EVP_PKEY_ED25519PH, nullptr, private_key, ED25519_SEED_LEN));
   ASSERT_TRUE(ph_key);
+  uint8_t evp_public_key[ED25519_PUBLIC_KEY_LEN];
+  size_t evp_public_key_len = sizeof(evp_public_key);
+  ASSERT_TRUE(EVP_PKEY_get_raw_public_key(ph_key.get(), evp_public_key,
+                                          &evp_public_key_len));
+  ASSERT_EQ(sizeof(evp_public_key), evp_public_key_len);
+  EXPECT_EQ(Bytes(public_key), Bytes(evp_public_key));
+  bssl::UniquePtr<EVP_PKEY> ph_public_key(EVP_PKEY_new_raw_public_key(
+      EVP_PKEY_ED25519PH, nullptr, public_key, sizeof(public_key)));
+  ASSERT_TRUE(ph_public_key);
   bssl::UniquePtr<EVP_PKEY_CTX> ph_ctx(EVP_PKEY_CTX_new(ph_key.get(), nullptr));
   ASSERT_TRUE(EVP_PKEY_sign_init(ph_ctx.get()));
 
@@ -5806,6 +5933,37 @@ TEST(ServiceIndicatorTest, ED25519SigGenVerify) {
                                      public_key, CONTEXT, context_len)));
     EXPECT_EQ(AWSLC_APPROVED, approved);
 
+    bssl::ScopedEVP_MD_CTX sign, verify;
+    EVP_PKEY_CTX *pctx = nullptr;
+    ASSERT_TRUE(EVP_DigestSignInit(sign.get(), &pctx, EVP_sha512(), nullptr,
+                                   ph_key.get()));
+    ASSERT_TRUE(
+        EVP_PKEY_CTX_set1_signature_context_string(pctx, CONTEXT, context_len));
+    uint8_t evp_signature[ED25519_SIGNATURE_LEN];
+    size_t evp_sig_len = 0;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved, ASSERT_TRUE(EVP_DigestSign(sign.get(), nullptr, &evp_sig_len,
+                                             MESSAGE, sizeof(MESSAGE))));
+    EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+    ASSERT_EQ(sizeof(evp_signature), evp_sig_len);
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(EVP_DigestSign(sign.get(), evp_signature, &evp_sig_len,
+                                   MESSAGE, sizeof(MESSAGE))));
+    EXPECT_EQ(expected, approved);
+    ASSERT_EQ(sizeof(evp_signature), evp_sig_len);
+    EXPECT_EQ(Bytes(signature), Bytes(evp_signature));
+
+    ASSERT_TRUE(EVP_DigestVerifyInit(verify.get(), &pctx, EVP_sha512(), nullptr,
+                                     ph_public_key.get()));
+    ASSERT_TRUE(
+        EVP_PKEY_CTX_set1_signature_context_string(pctx, CONTEXT, context_len));
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(EVP_DigestVerify(verify.get(), evp_signature, evp_sig_len,
+                                     MESSAGE, sizeof(MESSAGE))));
+    EXPECT_EQ(AWSLC_APPROVED, approved);
+
     CALL_SERVICE_AND_CHECK_APPROVED(
         approved,
         ASSERT_TRUE(ED25519ph_sign_digest(signature, digest, private_key,
@@ -5819,8 +5977,7 @@ TEST(ServiceIndicatorTest, ED25519SigGenVerify) {
 
     ASSERT_TRUE(EVP_PKEY_CTX_set1_signature_context_string(
         ph_ctx.get(), CONTEXT, context_len));
-    uint8_t evp_signature[ED25519_SIGNATURE_LEN];
-    size_t evp_sig_len = sizeof(evp_signature);
+    evp_sig_len = sizeof(evp_signature);
     CALL_SERVICE_AND_CHECK_APPROVED(
         approved,
         ASSERT_TRUE(EVP_PKEY_sign(ph_ctx.get(), evp_signature, &evp_sig_len,
@@ -5977,11 +6134,45 @@ TEST(ServiceIndicatorTest, MLDSASigGenVerify) {
   }
 }
 
-static void ExpectSHA256Approved() {
-  uint8_t digest[SHA256_DIGEST_LENGTH];
-  const uint64_t before = FIPS_service_indicator_before_call();
-  ASSERT_TRUE(SHA256(kPlaintext, sizeof(kPlaintext), digest));
-  EXPECT_EQ(before + 1, FIPS_service_indicator_after_call());
+TEST(ServiceIndicatorTest, LegacyEVPSignVerifyDoesNotCountDigest) {
+  const auto rsa = LoadRSAFixture();
+  ASSERT_TRUE(rsa);
+  bssl::UniquePtr<RSA> public_rsa(
+      RSA_new_public_key(RSA_get0_n(rsa.get()), RSA_get0_e(rsa.get())));
+  bssl::UniquePtr<EVP_PKEY> key(EVP_PKEY_new()), public_key(EVP_PKEY_new());
+  ASSERT_TRUE(public_rsa && key && public_key);
+  ASSERT_TRUE(EVP_PKEY_set1_RSA(key.get(), rsa.get()));
+  ASSERT_TRUE(EVP_PKEY_set1_RSA(public_key.get(), public_rsa.get()));
+
+  bssl::ScopedEVP_MD_CTX sign, verify;
+  ASSERT_TRUE(EVP_SignInit_ex(sign.get(), EVP_sha1(), nullptr));
+  ASSERT_TRUE(EVP_SignUpdate(sign.get(), kPlaintext, sizeof(kPlaintext)));
+  std::vector<uint8_t> signature(RSA_size(rsa.get()));
+  unsigned signature_len = 0;
+  FIPSStatus approved;
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved, ASSERT_TRUE(EVP_SignFinal(sign.get(), signature.data(),
+                                          &signature_len, key.get())));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  ASSERT_EQ(signature.size(), signature_len);
+
+  ASSERT_TRUE(EVP_VerifyInit_ex(verify.get(), EVP_sha1(), nullptr));
+  ASSERT_TRUE(EVP_VerifyUpdate(verify.get(), kPlaintext, sizeof(kPlaintext)));
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved, ASSERT_EQ(1, EVP_VerifyFinal(verify.get(), signature.data(),
+                                             signature_len, public_key.get())));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+
+  // Append a byte so verification fails after hashing, not during setup.
+  ASSERT_TRUE(EVP_VerifyUpdate(verify.get(), kPlaintext, 1));
+  CALL_SERVICE_AND_CHECK_APPROVED(
+      approved, EXPECT_EQ(0, EVP_VerifyFinal(verify.get(), signature.data(),
+                                             signature_len, public_key.get())));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_RSA, RSA_R_MISMATCHED_SIGNATURE));
+  EXPECT_EQ(0u, ERR_get_error());
+  ExpectSHA256Approved();
 }
 
 TEST(ServiceIndicatorTest, RSAEncryptionNotApproved) {
@@ -6246,6 +6437,46 @@ TEST(ServiceIndicatorTest, SeedKeyDerivationNotApproved) {
     SCOPED_TRACE(nid);
     CheckMLDSASeedIndicator(nid);
   }
+}
+
+TEST(ServiceIndicatorTest, ECKeyDeriveFromSecretNotApproved) {
+  bssl::UniquePtr<EC_GROUP> group(
+      EC_GROUP_new_by_curve_name(NID_X9_62_prime256v1));
+  ASSERT_TRUE(group);
+  bssl::UniquePtr<EC_KEY> key, repeated;
+  for (auto *out : {&key, &repeated}) {
+    FIPSStatus approved;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved, out->reset(EC_KEY_derive_from_secret(group.get(), kTLSSecret,
+                                                       sizeof(kTLSSecret))));
+    EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+    ASSERT_TRUE(*out);
+    ASSERT_TRUE(EC_KEY_get0_private_key(out->get()));
+    ASSERT_TRUE(EC_KEY_check_key(out->get()));
+  }
+  EXPECT_EQ(0, BN_cmp(EC_KEY_get0_private_key(key.get()),
+                      EC_KEY_get0_private_key(repeated.get())));
+  EXPECT_EQ(0, EC_POINT_cmp(group.get(), EC_KEY_get0_public_key(key.get()),
+                            EC_KEY_get0_public_key(repeated.get()), nullptr));
+  ExpectSHA256Approved();
+}
+
+TEST(ServiceIndicatorTest, OnDemandSelfTestNotApproved) {
+  FIPSStatus approved;
+  CALL_SERVICE_AND_CHECK_APPROVED(approved, ASSERT_TRUE(BORINGSSL_self_test()));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  ExpectSHA256Approved();
+}
+
+TEST(ServiceIndicatorTest, RSAKeyValidationNotApproved) {
+  const auto rsa = LoadRSAFixture();
+  ASSERT_TRUE(rsa);
+  ASSERT_TRUE(RSA_get0_d(rsa.get()));
+  FIPSStatus approved;
+  CALL_SERVICE_AND_CHECK_APPROVED(approved,
+                                  ASSERT_TRUE(RSA_check_fips(rsa.get())));
+  EXPECT_EQ(AWSLC_NOT_APPROVED, approved);
+  ExpectSHA256Approved();
 }
 
 #if GTEST_HAS_DEATH_TEST

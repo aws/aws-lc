@@ -22,6 +22,7 @@
 //#include "../../rsa_extra/internal.h"
 #include "../bn/internal.h"
 #include "../delocate.h"
+#include "../service_indicator/internal.h"
 #include "internal.h"
 
 
@@ -1529,20 +1530,20 @@ int RSA_check_fips(RSA *key) {
     return 0;
   }
 
-  // Validate basic properties of the key.
-  if (!RSA_check_key(key)) {
-    return 0;
-  }
-
-  BN_CTX *ctx = BN_CTX_new();
-  if (ctx == NULL) {
-    return 0;
-  }
-
+  int ret = 0;
+  BN_CTX *ctx = NULL;
   BIGNUM small_gcd;
   BN_init(&small_gcd);
 
-  int ret = 0;
+  // Suppress indicator updates from key validation and the pairwise test.
+  FIPS_service_indicator_lock_state();
+  if (!RSA_check_key(key)) {
+    goto end;
+  }
+  ctx = BN_CTX_new();
+  if (ctx == NULL) {
+    goto end;
+  }
 
   // Perform partial public key validation of RSA keys (SP 800-89 5.3.3).
   // Although this is not for primality testing, SP 800-89 cites an RSA
@@ -1593,6 +1594,6 @@ int RSA_check_fips(RSA *key) {
 end:
   BN_free(&small_gcd);
   BN_CTX_free(ctx);
-
+  FIPS_service_indicator_unlock_state();
   return ret;
 }

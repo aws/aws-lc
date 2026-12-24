@@ -12,6 +12,7 @@
 #include <openssl/mem.h>
 
 #include "../fipsmodule/ec/internal.h"
+#include "../fipsmodule/service_indicator/internal.h"
 
 
 EC_KEY *EC_KEY_derive_from_secret(const EC_GROUP *group, const uint8_t *secret,
@@ -47,9 +48,14 @@ EC_KEY *EC_KEY_derive_from_secret(const EC_GROUP *group, const uint8_t *secret,
   size_t derived_len =
       BN_num_bytes(EC_GROUP_get0_order(group)) + EC_KEY_DERIVE_EXTRA_BYTES;
   assert(derived_len <= sizeof(derived));
+
+  // This nonstandard derivation does not report approval. Suppress indicator
+  // updates from |HKDF| and the rest of the derivation.
+  FIPS_service_indicator_lock_state();
   if (!HKDF(derived, derived_len, EVP_sha256(), secret, secret_len,
             /*salt=*/NULL, /*salt_len=*/0, (const uint8_t *)info,
             strlen(info))) {
+    FIPS_service_indicator_unlock_state();
     return NULL;
   }
 
@@ -81,5 +87,6 @@ err:
   BN_CTX_free(ctx);
   BN_free(priv);
   EC_POINT_free(pub);
+  FIPS_service_indicator_unlock_state();
   return key;
 }
