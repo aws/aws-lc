@@ -9,6 +9,7 @@
 #include <openssl/core_dispatch.h>
 #include <openssl/core_names.h>
 #include <openssl/params.h>
+#include <openssl/rand.h>
 
 #include "boundary.h"
 #include "frontend/provider.h"
@@ -110,6 +111,30 @@ static int awslc_prov_self_test(void *provctx) {
   return AWSLC_PROV_CALL_END(&call, ok, NULL);
 }
 
+// Serves RAND_bytes_ex and RAND_priv_bytes_ex only once the library context's
+// random_provider names this provider. OpenSSL's own DRBG serves them if this
+// provider fails to load, or once it is passed to OSSL_PROVIDER_unload, even if
+// other references keep it active. Any |which| but OSSL_PROV_RANDOM_PUBLIC
+// draws from AWS-LC's private DRBG state. AWS-LC's DRBG always provides
+// 256 bits of strength: a lower |strength| is upgraded, a higher one refused.
+static int awslc_prov_random_bytes(void *provctx, int which, void *buf,
+                                   size_t n, unsigned int strength) {
+  AWSLC_PROV_CALL call;
+
+  if (provctx == NULL) {
+    return 0;
+  }
+  if (strength > 256) {
+    AWSLC_PROV_ERROR_RAISE(provctx, AWSLC_PROV_R_INVALID_PARAMETER, "strength");
+    return 0;
+  }
+  awslc_prov_call_begin(&call, provctx);
+  int ok = which == OSSL_PROV_RANDOM_PUBLIC
+               ? awslc_prov_rand_public_bytes(buf, n)
+               : awslc_prov_rand_bytes(buf, n);
+  return AWSLC_PROV_CALL_END(&call, ok, NULL);
+}
+
 // Functions we provide to the core.
 static const OSSL_DISPATCH awslc_prov_dispatch_table[] = {
     {OSSL_FUNC_PROVIDER_TEARDOWN, (void (*)(void))awslc_prov_teardown},
@@ -121,6 +146,7 @@ static const OSSL_DISPATCH awslc_prov_dispatch_table[] = {
     {OSSL_FUNC_PROVIDER_GET_REASON_STRINGS,
      (void (*)(void))awslc_prov_get_reason_strings},
     {OSSL_FUNC_PROVIDER_SELF_TEST, (void (*)(void))awslc_prov_self_test},
+    {OSSL_FUNC_PROVIDER_RANDOM_BYTES, (void (*)(void))awslc_prov_random_bytes},
     OSSL_DISPATCH_END};
 
 // Entry point for the entire provider.

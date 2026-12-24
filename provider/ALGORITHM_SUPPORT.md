@@ -51,6 +51,8 @@ None yet.
 
 None yet.
 
+The provider's `random_bytes` hook serves `RAND_bytes` and `RAND_priv_bytes` when configured.
+
 ## Signatures (`OSSL_OP_SIGNATURE`)
 
 | Family | Variants |

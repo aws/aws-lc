@@ -113,6 +113,13 @@ int awslc_prov_service_indicator_after_call(uint64_t before);
 // Re-run AWS-LC's known-answer self-tests. Aborts on failure in FIPS mode.
 int awslc_prov_backend_self_test(void);
 
+// Fill |buf| with |len| bytes from AWS-LC's DRBG, which AWS-LC seeds from its
+// own entropy source. AWS-LC aborts the process rather than return failure.
+// Each function draws from its own AWS-LC DRBG state, private and public
+// respectively.
+int awslc_prov_rand_bytes(unsigned char *buf, size_t len);
+int awslc_prov_rand_public_bytes(unsigned char *buf, size_t len);
+
 // ===========================================================================
 // Error translation.
 // ===========================================================================

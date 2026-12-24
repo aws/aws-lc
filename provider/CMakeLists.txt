@@ -63,6 +63,7 @@ add_library(awslc_provider_back OBJECT
   backend/mem.c
   backend/info.c
   backend/errors.c
+  backend/rand.c
   backend/utils.c
   backend/operations/rsa.c
   backend/operations/ciphers/aes.c
@@ -103,6 +104,10 @@ if(APPLE)
 endif()
 
 if(UNIX AND NOT APPLE)
+  # AWS-LC registers thread-exit destructors, so it must stay mapped after
+  # OpenSSL unloads the module.
+  target_link_options(awslc_provider PRIVATE "-Wl,-z,nodelete")
+
   # The front side must not import names AWS-LC exports. Backend objects define
   # the complete set of AWS-LC imports expected in the final ELF.
   add_custom_target(awslc_provider_linkage_test
@@ -136,6 +141,7 @@ if(BUILD_TESTING AND NOT ANDROID)
   add_executable(awslc_provider_test
     test/test_main.cc
     test/frontend/provider_test.cc
+    test/frontend/rand_test.cc
     test/frontend/reachability_test.cc
     test/frontend/operations/ciphers/aes_test.cc
     test/frontend/operations/ciphers/ciphers_test.cc
@@ -156,7 +162,9 @@ if(BUILD_TESTING AND NOT ANDROID)
   # It reaches the provider only through dlopen, never by linking it.
   target_link_libraries(awslc_provider_test
     boringssl_gtest
-    OpenSSL::Crypto)
+    OpenSSL::Crypto
+    Threads::Threads
+    ${CMAKE_DL_LIBS})
 
   # The test binary needs the provider built, but must not link it.
   add_dependencies(awslc_provider_test awslc_provider)
@@ -165,6 +173,7 @@ if(BUILD_TESTING AND NOT ANDROID)
   # without depending on an install step.
   target_compile_definitions(awslc_provider_test PRIVATE
     "AWSLC_PROVIDER_MODULE_DIR=\"$<TARGET_FILE_DIR:awslc_provider>\""
+    "AWSLC_CRYPTO_LIBRARY_FILE=\"$<TARGET_FILE:crypto>\""
     "AWSLC_PROVIDER_CONFIG_FILE=\"${CMAKE_CURRENT_SOURCE_DIR}/test/provider.cnf\"")
   if(FIPS)
     target_compile_definitions(awslc_provider_test PRIVATE AWSLC_FIPS)
