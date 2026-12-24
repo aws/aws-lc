@@ -106,7 +106,8 @@ OPENSSL_EXPORT int ED25519ctx_verify(const uint8_t *message, size_t message_len,
 // ED25519ph_sign sets |out_sig| to be a Ed25519ph (RFC 8032) / HashEdDSA
 // signature of |message_len| bytes from |message| using |private_key|, and the
 // provided |context_len| bytes for |context|. |context_len| may be zero, but no
-// more than 255. It returns one on success or zero on failure.
+// more than 255. It returns one on success or zero on failure. In a FIPS
+// build, signing reports approval only when |context_len| is zero.
 OPENSSL_EXPORT int ED25519ph_sign(
     uint8_t out_sig[ED25519_SIGNATURE_LEN],
     const uint8_t *message, size_t message_len,
@@ -126,7 +127,8 @@ OPENSSL_EXPORT int ED25519ph_verify(const uint8_t *message, size_t message_len,
 // signature of a pre-computed SHA-512 message digest |digest| using
 // |private_key|, and the provided |context_len| bytes for |context|.
 // |context_len| may be zero, but no more than 255.
-// It returns one on success or zero on failure.
+// It returns one on success or zero on failure. In a FIPS build, signing
+// reports approval only when |context_len| is zero.
 OPENSSL_EXPORT int ED25519ph_sign_digest(
     uint8_t out_sig[ED25519_SIGNATURE_LEN],
     const uint8_t digest[64],

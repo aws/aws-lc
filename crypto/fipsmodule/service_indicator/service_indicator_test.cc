@@ -5704,32 +5704,50 @@ TEST(ServiceIndicatorTest, ED25519SigGenVerify) {
                                     public_key, &CONTEXT[0], sizeof(CONTEXT))));
   ASSERT_EQ(AWSLC_NOT_APPROVED, approved);
 
-  approved = AWSLC_NOT_APPROVED;
-  CALL_SERVICE_AND_CHECK_APPROVED(
-      approved,
-      ASSERT_TRUE(ED25519ph_sign(&signature[0], &MESSAGE[0], sizeof(MESSAGE),
-                                 private_key, &CONTEXT[0], sizeof(CONTEXT))));
-  ASSERT_EQ(AWSLC_APPROVED, approved);
+  bssl::UniquePtr<EVP_PKEY> ph_key(EVP_PKEY_new_raw_private_key(
+      EVP_PKEY_ED25519PH, nullptr, private_key, ED25519_SEED_LEN));
+  ASSERT_TRUE(ph_key);
+  bssl::UniquePtr<EVP_PKEY_CTX> ph_ctx(EVP_PKEY_CTX_new(ph_key.get(), nullptr));
+  ASSERT_TRUE(EVP_PKEY_sign_init(ph_ctx.get()));
 
-  approved = AWSLC_NOT_APPROVED;
-  CALL_SERVICE_AND_CHECK_APPROVED(
-      approved,
-      ASSERT_TRUE(ED25519ph_verify(&MESSAGE[0], sizeof(MESSAGE), signature,
-                                   public_key, &CONTEXT[0], sizeof(CONTEXT))));
-  ASSERT_EQ(AWSLC_APPROVED, approved);
+  for (size_t context_len : {size_t{0}, sizeof(CONTEXT)}) {
+    SCOPED_TRACE(context_len);
+    const FIPSStatus expected =
+        context_len == 0 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(ED25519ph_sign(signature, MESSAGE, sizeof(MESSAGE),
+                                   private_key, CONTEXT, context_len)));
+    EXPECT_EQ(expected, approved);
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(ED25519ph_verify(MESSAGE, sizeof(MESSAGE), signature,
+                                     public_key, CONTEXT, context_len)));
+    EXPECT_EQ(AWSLC_APPROVED, approved);
 
-  approved = AWSLC_NOT_APPROVED;
-  CALL_SERVICE_AND_CHECK_APPROVED(
-      approved,
-      ASSERT_TRUE(ED25519ph_sign_digest(&signature[0], digest,
-                                 private_key, &CONTEXT[0], sizeof(CONTEXT))));
-  ASSERT_EQ(AWSLC_APPROVED, approved);
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(ED25519ph_sign_digest(signature, digest, private_key,
+                                          CONTEXT, context_len)));
+    EXPECT_EQ(expected, approved);
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(ED25519ph_verify_digest(digest, signature, public_key,
+                                            CONTEXT, context_len)));
+    EXPECT_EQ(AWSLC_APPROVED, approved);
 
-  approved = AWSLC_NOT_APPROVED;
-  CALL_SERVICE_AND_CHECK_APPROVED(approved, ASSERT_TRUE(ED25519ph_verify_digest(
-                                                digest, signature, public_key,
-                                                &CONTEXT[0], sizeof(CONTEXT))));
-  ASSERT_EQ(AWSLC_APPROVED, approved);
+    ASSERT_TRUE(EVP_PKEY_CTX_set1_signature_context_string(
+        ph_ctx.get(), CONTEXT, context_len));
+    uint8_t evp_signature[ED25519_SIGNATURE_LEN];
+    size_t evp_sig_len = sizeof(evp_signature);
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(EVP_PKEY_sign(ph_ctx.get(), evp_signature, &evp_sig_len,
+                                  digest, sizeof(digest))));
+    EXPECT_EQ(expected, approved);
+    ASSERT_EQ(sizeof(evp_signature), evp_sig_len);
+    EXPECT_EQ(Bytes(signature), Bytes(evp_signature));
+  }
 
   bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new_raw_private_key(
       EVP_PKEY_ED25519, NULL, &private_key[0], ED25519_PRIVATE_KEY_SEED_LEN));
