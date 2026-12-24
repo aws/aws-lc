@@ -11,14 +11,14 @@ extern "C" {
 #endif
 
 
-// FIPS pseudo-random number generator.
+// AES-CTR-based deterministic random bit generator.
 
 
 // CTR-DRBG state objects.
 //
-// CTR_DRBG_STATE contains the state of a FIPS AES-CTR-based pseudo-random
-// number generator. If BoringSSL was built in FIPS mode then this is a FIPS
-// Approved algorithm.
+// CTR_DRBG_STATE contains the state of a CTR-DRBG. This interface uses
+// caller-supplied entropy and does not report approval through the FIPS service
+// indicator. Use |RAND_bytes| for library-managed randomness.
 
 // CTR_DRBG_ENTROPY_LEN is the number of bytes of input entropy. See SP
 // 800-90Ar1, table 3.

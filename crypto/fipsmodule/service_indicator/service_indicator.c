@@ -6,7 +6,9 @@
 #include <openssl/crypto.h>
 #include <openssl/service_indicator.h>
 #include "internal.h"
+#include "../cipher/internal.h"
 #include "../pqdsa/internal.h"
+#include "../rsa/internal.h"
 
 const char *awslc_version_string(void) { return AWSLC_VERSION_STRING; }
 
@@ -31,6 +33,11 @@ static OPENSSL_NOINLINE void put_set_thread_local_error(void) {
 #define STATE_UNLOCKED 0
 #define TLS_MD_EXTENDED_MASTER_SECRET_CONST "extended master secret"
 #define TLS_MD_EXTENDED_MASTER_SECRET_CONST_SIZE 22
+
+// MIN_KDF_SECRET_LEN is the shortest input secret, in bytes, for which key
+// derivation reports approval. A shorter secret cannot provide the 112 bits of
+// security that SP 800-131A Rev. 2 requires.
+#define MIN_KDF_SECRET_LEN 14
 
 // fips_service_indicator_state is a thread-local structure that stores the
 // state of the FIPS service indicator.
@@ -134,13 +141,34 @@ void FIPS_service_indicator_unlock_state(void) {
   indicator->lock_state--;
 }
 
-void AEAD_GCM_verify_service_indicator(const EVP_AEAD_CTX *ctx) {
-  // We only have support for 128 bit and 256 bit keys for AES-GCM. AES-GCM is
-  // approved only with an internal IV, see SP 800-38D Sec 8.2.2.
-  // Note: |EVP_AEAD_key_length| returns the length in bytes.
-  const size_t key_len = EVP_AEAD_key_length(ctx->aead);
-  if (key_len == 16 || key_len == 32) {
-    FIPS_service_indicator_update_state();
+void AEAD_GCM_verify_service_indicator(const EVP_AEAD_CTX *ctx,
+                                       size_t nonce_len, size_t tag_len) {
+  if (nonce_len != 12) {
+    return;
+  }
+
+  switch (ctx->aead->aead_id) {
+    case AEAD_AES_128_GCM_TLS12_ID:
+    case AEAD_AES_256_GCM_TLS12_ID:
+    case AEAD_AES_128_GCM_TLS13_ID:
+    case AEAD_AES_256_GCM_TLS13_ID:
+      // TLS 1.2 and 1.3 use a full-length tag.
+      if (tag_len == 16) {
+        FIPS_service_indicator_update_state();
+      }
+      break;
+    case AEAD_AES_128_GCM_ID:
+    case AEAD_AES_256_GCM_ID:
+    case AEAD_AES_128_GCM_RANDNONCE_ID:
+    case AEAD_AES_256_GCM_RANDNONCE_ID:
+      // SP 800-38D, Section 5.2.1.2, specifies the tag lengths. Use of 32- and
+      // 64-bit tags is subject to the application limits in Appendix C.
+      if (tag_len == 4 || tag_len == 8 || (tag_len >= 12 && tag_len <= 16)) {
+        FIPS_service_indicator_update_state();
+      }
+      break;
+    default:
+      break;
   }
 }
 
@@ -153,10 +181,10 @@ void AEAD_CCM_verify_service_indicator(const EVP_AEAD_CTX *ctx) {
 }
 
 void AES_CMAC_verify_service_indicator(const CMAC_CTX *ctx) {
-  // Only 128 and 256 bit keys are approved for AES-CMAC.
-  // Note: |key_len| is the length in bytes.
-  const size_t key_len = ctx->cipher_ctx.key_len;
-  if (key_len == 16 || key_len == 32) {
+  // Approval requires the built-in AES-CBC implementation, not merely a
+  // matching key length or cipher NID.
+  const EVP_CIPHER *cipher = EVP_CIPHER_CTX_cipher(&ctx->cipher_ctx);
+  if (cipher == EVP_aes_128_cbc() || cipher == EVP_aes_256_cbc()) {
     FIPS_service_indicator_update_state();
   }
 }
@@ -221,6 +249,23 @@ static int is_md_fips_approved_for_verifying(int md_type, int pkey_type) {
       // if (pkey_type == EVP_PKEY_RSA_PSS) // This will be needed when SHAKE is added
       //  return 1;
       //}
+    default:
+      return 0;
+  }
+}
+
+// Only SHA-1 and SHA-2 qualify for 1024-bit RSA legacy verification under
+// FIPS 186-4. Keep this separate from the general verification digest policy.
+static int is_md_approved_for_legacy_rsa_verification(int md_type) {
+  switch (md_type) {
+    case NID_sha1:
+    case NID_sha224:
+    case NID_sha256:
+    case NID_sha384:
+    case NID_sha512:
+    case NID_sha512_224:
+    case NID_sha512_256:
+      return 1;
     default:
       return 0;
   }
@@ -342,14 +387,14 @@ static void evp_md_ctx_verify_service_indicator(const EVP_MD_CTX *ctx,
       }
     }
 
-    // The approved RSA key sizes for signing are key sizes >= 2048 bits and bits % 2 == 0.
-    size_t n_bits = RSA_bits(ctx->pctx->pkey->pkey.rsa);
-
-    // Check if the MD type and the RSA key size are approved. Also checking if
-    // custom operations from |pkey.rsa->meth| were invoked.
+    const RSA *rsa = pkey->pkey.rsa;
+    const size_t n_bits = RSA_bits(rsa);
+    const int legacy_ok = rsa_1024_ok && n_bits == 1024 &&
+                          is_md_approved_for_legacy_rsa_verification(md_type);
     if (md_ok(md_type, pkey_type) &&
-        ((rsa_1024_ok && n_bits == 1024) || (n_bits >= 2048 && n_bits % 2 == 0))
-        && !custom_meth_invoked(pctx)) {
+        (legacy_ok || (n_bits >= 2048 && n_bits % 2 == 0)) &&
+        !custom_meth_invoked(pctx) &&
+        rsa_public_exponent_is_fips_approved(RSA_get0_e(rsa))) {
       FIPS_service_indicator_update_state();
     }
   } else if (pkey_type == EVP_PKEY_EC) {
@@ -359,6 +404,19 @@ static void evp_md_ctx_verify_service_indicator(const EVP_MD_CTX *ctx,
     if (md_ok(md_type, pkey_type) && is_ec_fips_approved(curve_nid) &&
         !custom_meth_invoked(pctx)) {
       FIPS_service_indicator_update_state();
+    }
+  } else if (pkey_type == EVP_PKEY_ED25519PH && md_type == NID_sha512) {
+    // The EVP path suppresses the inner indicator update. Only signing
+    // requires an empty context for approval.
+    if (pctx->operation == EVP_PKEY_OP_VERIFY) {
+      FIPS_service_indicator_update_state();
+    } else if (pctx->operation == EVP_PKEY_OP_SIGN) {
+      const uint8_t *context;
+      size_t context_len;
+      if (EVP_PKEY_CTX_get0_signature_context(pctx, &context, &context_len) &&
+          context_len == 0) {
+        FIPS_service_indicator_update_state();
+      }
     }
   }
 
@@ -445,7 +503,13 @@ void EVP_DigestSign_verify_service_indicator(const EVP_MD_CTX *ctx) {
                                       is_md_fips_approved_for_signing);
 }
 
-void HMAC_verify_service_indicator(const EVP_MD *evp_md) {
+void HMAC_verify_service_indicator(const EVP_MD *evp_md,
+                                   int key_length_approved) {
+  // Report HMAC generation as approved only with a known raw key length of at
+  // least 112 bits (SP 800-131A Rev. 2, Section 10).
+  if (!key_length_approved) {
+    return;
+  }
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:
@@ -465,8 +529,9 @@ void HMAC_verify_service_indicator(const EVP_MD *evp_md) {
   }
 }
 
-void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
-                                   size_t salt_len, size_t info_len) {
+void HKDF_verify_service_indicator(const EVP_MD *evp_md, size_t secret_len,
+                                   const uint8_t *salt, size_t salt_len,
+                                   size_t info_len, size_t out_len) {
   // HKDF with SHA1, SHA224, SHA256, SHA384, and SHA512 are approved.
   //
   // FIPS 140 parameter requirements, per NIST SP 800-108 Rev. 1:
@@ -476,14 +541,15 @@ void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
   // will be supported by the use of the derived keying material.
   //
   // We can't test for that, as we don't know what the HKDF output will be
-  // used for.
+  // used for. We only require |MIN_KDF_SECRET_LEN|.
   //
   // Per SP800-56Crev2, the salt cannot be empty in FIPS mode; a NULL salt
   // is replaced in the HMAC with a buffer filled with NUL bytes (0x00),
   // when |evp_md| is not NULL, so that's OK. Note that we reach this check
   // if |HMAC| succeeds which cannot be the case if |evp_md| == NULL; it would
   // have failed in |HMAC_Init_ex|.
-  if ((salt != NULL && salt_len == 0) || (info_len == 0)) {
+  if (secret_len < MIN_KDF_SECRET_LEN || (salt != NULL && salt_len == 0) ||
+      info_len == 0 || out_len == 0) {
     return;
   }
 
@@ -502,9 +568,13 @@ void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
   }
 }
 
-void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md) {
-  // HKDF_expand is a "KBKDF in Feedback Mode" per NIST SP800-108r1 with SHA 1,
-  // SHA224, SHA256, SHA384, and SHA512 is approved.
+void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md, size_t prk_len,
+                                         size_t out_len) {
+  // For the KBKDF feedback-mode profile (SP 800-108 Rev. 1), require a
+  // key-derivation key of at least 112 bits (SP 800-131A Rev. 2, Section 8).
+  if (prk_len < MIN_KDF_SECRET_LEN || out_len == 0) {
+    return;
+  }
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:
@@ -520,7 +590,8 @@ void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md) {
   }
 }
 void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
-                                     size_t salt_len, unsigned iterations) {
+                                     size_t salt_len, unsigned iterations,
+                                     size_t out_len) {
   // PBKDF with SHA1, SHA224, SHA256, SHA384, and SHA512 are approved.
   //
   // FIPS 140 parameter requirements, per NIST SP800-132:
@@ -534,6 +605,10 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
   //   actual iteration count should be much higher (at least hundreds of
   //   thousands), but as a general-purpose cryptographic library, AWS-LC
   //   can't make this decision.
+  //
+  // SP 800-132, Section 5, requires at least 112 bits of derived key material.
+  // Table 5 of policydocs/140sp5595.pdf lists the lengths and iteration counts
+  // that were CAVP tested. We do not treat those ranges as approval limits.
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:
@@ -542,7 +617,8 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
     case NID_sha512:
     case NID_sha512_224:
     case NID_sha512_256:
-      if (password_len >= 14 && salt_len >= 16 && iterations >= 1000) {
+      if (password_len >= 14 && salt_len >= 16 && iterations >= 1000 &&
+          out_len >= 14) {
         FIPS_service_indicator_update_state();
       }
       break;
@@ -551,7 +627,14 @@ void PBKDF2_verify_service_indicator(const EVP_MD *evp_md, size_t password_len,
   }
 }
 
-void SSHKDF_verify_service_indicator(const EVP_MD *evp_md) {
+void SSHKDF_verify_service_indicator(const EVP_MD *evp_md, size_t key_len,
+                                     size_t out_len) {
+  // SSH encodes the shared secret with a four-byte length prefix (RFC 4251,
+  // Section 5), which |key_len| includes but which adds no strength.
+  if (key_len < 4 + MIN_KDF_SECRET_LEN || out_len == 0) {
+    return;
+  }
+
   // FIPS 180-4 allows SHA1, and SHA2.
   //
   // This KDF should only be called from SSH client/server code; it's not a
@@ -570,8 +653,13 @@ void SSHKDF_verify_service_indicator(const EVP_MD *evp_md) {
   }
 }
 
-void TLSKDF_verify_service_indicator(const EVP_MD *dgst, const char *label,
-                                     size_t label_len) {
+void TLSKDF_verify_service_indicator(const EVP_MD *dgst, size_t secret_len,
+                                     const char *label, size_t label_len,
+                                     size_t out_len) {
+  if (secret_len < MIN_KDF_SECRET_LEN || out_len == 0) {
+    return;
+  }
+
   // HMAC-MD5/HMAC-SHA1 (both used concurrently) is approved for use in the KDF
   // in TLS 1.0/1.1.
   if (dgst->type == NID_md5_sha1) {
@@ -597,7 +685,12 @@ void TLSKDF_verify_service_indicator(const EVP_MD *dgst, const char *label,
   }
 }
 
-void TLS13_KDF_verify_service_indicator(const EVP_MD *dgst) {
+void TLS13_KDF_verify_service_indicator(const EVP_MD *dgst, size_t secret_len,
+                                        size_t out_len) {
+  if (secret_len < MIN_KDF_SECRET_LEN || out_len == 0) {
+    return;
+  }
+
   // Per RFC 8446 and the corresponding FIPS validation, the TLS 1.3 KDF
   // (HKDF-Expand-Label) is approved with SHA2-256 and SHA2-384 as the
   // underlying HMAC hash.
@@ -620,7 +713,11 @@ void TLS13_KDF_verify_service_indicator(const EVP_MD *dgst) {
 //
 // Sourced from NIST.SP.800-56Cr2 Section 7: Selecting Hash Functions and MAC Algorithms
 // https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Cr2.pdf
-void SSKDF_digest_verify_service_indicator(const EVP_MD *dgst) {
+void SSKDF_digest_verify_service_indicator(const EVP_MD *dgst,
+                                           size_t secret_len) {
+  if (secret_len < MIN_KDF_SECRET_LEN) {
+    return;
+  }
   switch (dgst->type) {
     case NID_sha1:
     case NID_sha224:
@@ -649,7 +746,11 @@ void SSKDF_digest_verify_service_indicator(const EVP_MD *dgst) {
 //
 // Sourced from NIST.SP.800-56Cr2 Section 7: Selecting Hash Functions and MAC Algorithms
 // https://nvlpubs.nist.gov/nistpubs/SpecialPublications/NIST.SP.800-56Cr2.pdf
-void SSKDF_hmac_verify_service_indicator(const EVP_MD *dgst) {
+void SSKDF_hmac_verify_service_indicator(const EVP_MD *dgst,
+                                         size_t secret_len) {
+  if (secret_len < MIN_KDF_SECRET_LEN) {
+    return;
+  }
   switch (dgst->type) {
     case NID_sha1:
     case NID_sha224:

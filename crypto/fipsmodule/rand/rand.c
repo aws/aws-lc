@@ -576,8 +576,8 @@ static void rand_bytes_impl(thread_local_data_t tls_key, uint8_t *out,
     return;
   }
 
-  // Lock state here because CTR-DRBG-generate can be invoked multiple times
-  // and every successful invocation increments the service indicator.
+  // Suppress any nested approvals during seeding and generation. Report one
+  // approval for the whole request, even if it spans multiple DRBG calls.
   FIPS_service_indicator_lock_state();
 
   struct rand_thread_local_state *state =

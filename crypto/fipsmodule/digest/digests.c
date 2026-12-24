@@ -12,6 +12,7 @@
 #include <openssl/sha.h>
 
 #include "../../internal.h"
+#include "../service_indicator/internal.h"
 #include "../sha/internal.h"
 #include "internal.h"
 
@@ -475,8 +476,11 @@ static int md5_sha1_update(EVP_MD_CTX *md_ctx, const void *data,
 
 static void md5_sha1_final(EVP_MD_CTX *md_ctx, uint8_t *out) {
   MD5_SHA1_CTX *ctx = md_ctx->md_data;
+  // |SHA1_Final| reports approval, but the combined digest is not approved.
+  FIPS_service_indicator_lock_state();
   AWSLC_ASSERT(MD5_Final(out, &ctx->md5) &&
-        SHA1_Final(out + MD5_DIGEST_LENGTH, &ctx->sha1));
+               SHA1_Final(out + MD5_DIGEST_LENGTH, &ctx->sha1));
+  FIPS_service_indicator_unlock_state();
 }
 
 DEFINE_METHOD_FUNCTION(EVP_MD, EVP_md5_sha1) {

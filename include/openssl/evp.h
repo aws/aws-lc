@@ -417,7 +417,9 @@ OPENSSL_EXPORT int EVP_SignUpdate(EVP_MD_CTX *ctx, const void *data,
 // |sig| must point to at least |EVP_PKEY_size(pkey)| bytes of space. The
 // actual size of the signature is written to |*out_sig_len|.
 //
-// It returns one on success and zero otherwise.
+// It returns one on success and zero otherwise. This legacy function does not
+// increment the service indicator. Use the |EVP_DigestSign| interface to query
+// approval for signing.
 //
 // It does not modify |ctx|, thus it's possible to continue to use |ctx| in
 // order to sign a longer message. It also does not mutate |pkey| for
@@ -452,7 +454,9 @@ OPENSSL_EXPORT int EVP_VerifyUpdate(EVP_MD_CTX *ctx, const void *data,
 // signature, by |pkey|, for the data that has been included by one or more
 // calls to |EVP_VerifyUpdate|.
 //
-// It returns one on success and zero otherwise.
+// It returns one on success and zero otherwise. This legacy function does not
+// increment the service indicator. Use the |EVP_DigestVerify| interface to query
+// approval for verification.
 //
 // It does not modify |ctx|, thus it's possible to continue to use |ctx| in
 // order to verify a longer message. It also does not mutate |pkey| for

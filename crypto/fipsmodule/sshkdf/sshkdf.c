@@ -117,7 +117,7 @@ out:
 
   FIPS_service_indicator_unlock_state();
   if (ret) {
-    SSHKDF_verify_service_indicator(evp_md);
+    SSHKDF_verify_service_indicator(evp_md, key_len, out_len);
   }
 
   return ret;

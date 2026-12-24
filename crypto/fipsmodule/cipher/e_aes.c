@@ -1220,7 +1220,7 @@ static int aead_aes_gcm_open_gather(const EVP_AEAD_CTX *ctx, uint8_t *out,
     return 0;
   }
 
-  AEAD_GCM_verify_service_indicator(ctx);
+  AEAD_GCM_verify_service_indicator(ctx, nonce_len, in_tag_len);
   return 1;
 }
 
@@ -1317,19 +1317,19 @@ static int aead_aes_gcm_seal_scatter_randnonce(
   FIPS_service_indicator_unlock_state();
   const struct aead_aes_gcm_ctx *gcm_ctx =
       (const struct aead_aes_gcm_ctx *)&ctx->state;
+  const size_t tag_len = ctx->tag_len - AES_GCM_NONCE_LENGTH;
   if (!aead_aes_gcm_seal_scatter_impl(gcm_ctx, out, out_tag, out_tag_len,
                                       max_out_tag_len - AES_GCM_NONCE_LENGTH,
                                       nonce, sizeof(nonce), in, in_len,
                                       extra_in, extra_in_len, ad, ad_len,
-                                      ctx->tag_len - AES_GCM_NONCE_LENGTH)) {
+                                      tag_len)) {
     return 0;
   }
 
   assert(*out_tag_len + sizeof(nonce) <= max_out_tag_len);
   memcpy(out_tag + *out_tag_len, nonce, sizeof(nonce));
   *out_tag_len += sizeof(nonce);
-  // Only internal IV for AES-GCM is approved.
-  AEAD_GCM_verify_service_indicator(ctx);
+  AEAD_GCM_verify_service_indicator(ctx, sizeof(nonce), tag_len);
   return 1;
 }
 
@@ -1347,18 +1347,17 @@ static int aead_aes_gcm_open_gather_randnonce(
     OPENSSL_PUT_ERROR(CIPHER, CIPHER_R_BAD_DECRYPT);
     return 0;
   }
-  const uint8_t *nonce = in_tag + in_tag_len - AES_GCM_NONCE_LENGTH;
+  const size_t tag_len = in_tag_len - AES_GCM_NONCE_LENGTH;
+  const uint8_t *nonce = in_tag + tag_len;
 
   const struct aead_aes_gcm_ctx *gcm_ctx =
       (const struct aead_aes_gcm_ctx *)&ctx->state;
 
   int ret = aead_aes_gcm_open_gather_impl(
-      gcm_ctx, out, nonce, AES_GCM_NONCE_LENGTH, in, in_len, in_tag,
-      in_tag_len - AES_GCM_NONCE_LENGTH, ad, ad_len,
-      ctx->tag_len - AES_GCM_NONCE_LENGTH);
-  // Only internal IV for AES-GCM is approved.
+      gcm_ctx, out, nonce, AES_GCM_NONCE_LENGTH, in, in_len, in_tag, tag_len, ad,
+      ad_len, ctx->tag_len - AES_GCM_NONCE_LENGTH);
   if (ret) {
-    AEAD_GCM_verify_service_indicator(ctx);
+    AEAD_GCM_verify_service_indicator(ctx, AES_GCM_NONCE_LENGTH, tag_len);
   }
   return ret;
 }
@@ -1452,7 +1451,7 @@ static int aead_aes_gcm_tls12_seal_scatter(
   if (aead_aes_gcm_seal_scatter(ctx, out, out_tag, out_tag_len, max_out_tag_len,
                                 nonce, nonce_len, in, in_len, extra_in,
                                 extra_in_len, ad, ad_len)) {
-    AEAD_GCM_verify_service_indicator(ctx);
+    AEAD_GCM_verify_service_indicator(ctx, nonce_len, ctx->tag_len);
     return 1;
   }
   return 0;
@@ -1559,7 +1558,7 @@ static int aead_aes_gcm_tls13_seal_scatter(
   if (aead_aes_gcm_seal_scatter(ctx, out, out_tag, out_tag_len, max_out_tag_len,
                                 nonce, nonce_len, in, in_len, extra_in,
                                 extra_in_len, ad, ad_len)) {
-    AEAD_GCM_verify_service_indicator(ctx);
+    AEAD_GCM_verify_service_indicator(ctx, nonce_len, ctx->tag_len);
     return 1;
   }
   return 0;

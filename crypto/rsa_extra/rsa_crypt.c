@@ -14,11 +14,14 @@
 
 #include "../fipsmodule/bn/internal.h"
 #include "../fipsmodule/rsa/internal.h"
+#include "../fipsmodule/service_indicator/internal.h"
 #include "../internal.h"
 #include "internal.h"
 
 
 static void rand_nonzero(uint8_t *out, size_t len) {
+  // Randomness used for RSA encryption padding is not a standalone service.
+  FIPS_service_indicator_lock_state();
   AWSLC_ABORT_IF_NOT_ONE(RAND_bytes(out, len));
 
   for (size_t i = 0; i < len; i++) {
@@ -28,6 +31,7 @@ static void rand_nonzero(uint8_t *out, size_t len) {
       AWSLC_ABORT_IF_NOT_ONE(RAND_bytes(out + i, 1));
     }
   }
+  FIPS_service_indicator_unlock_state();
 }
 
 int RSA_padding_add_PKCS1_OAEP_mgf1(uint8_t *to, size_t to_len,
@@ -65,6 +69,8 @@ int RSA_padding_add_PKCS1_OAEP_mgf1(uint8_t *to, size_t to_len,
 
   uint8_t *dbmask = NULL;
   int ret = 0;
+  // The label digest and randomness must not mark OAEP as approved.
+  FIPS_service_indicator_lock_state();
   if (!EVP_Digest(param, param_len, db, NULL, md, NULL)) {
     goto out;
   }
@@ -99,6 +105,7 @@ int RSA_padding_add_PKCS1_OAEP_mgf1(uint8_t *to, size_t to_len,
 
 out:
   OPENSSL_free(dbmask);
+  FIPS_service_indicator_unlock_state();
   return ret;
 }
 
@@ -156,7 +163,11 @@ int RSA_padding_check_PKCS1_OAEP_mgf1(uint8_t *out, size_t *out_len,
   }
 
   uint8_t phash[EVP_MAX_MD_SIZE];
-  if (!EVP_Digest(param, param_len, phash, NULL, md, NULL)) {
+  // The label digest must not mark OAEP as approved.
+  FIPS_service_indicator_lock_state();
+  const int phash_ok = EVP_Digest(param, param_len, phash, NULL, md, NULL);
+  FIPS_service_indicator_unlock_state();
+  if (!phash_ok) {
     goto err;
   }
 

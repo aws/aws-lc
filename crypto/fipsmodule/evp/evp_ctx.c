@@ -13,6 +13,7 @@
 #include "../../internal.h"
 #include "internal.h"
 #include "../../evp_extra/internal.h"
+#include "../service_indicator/internal.h"
 
 DEFINE_LOCAL_DATA(struct fips_evp_pkey_methods, AWSLC_fips_evp_pkey_methods) {
   out->methods[0] = EVP_PKEY_rsa_pkey_meth();
@@ -412,6 +413,9 @@ int EVP_PKEY_keygen_deterministic(EVP_PKEY_CTX *ctx,
                                   EVP_PKEY **out_pkey,
                                   const uint8_t *seed,
                                   size_t *seed_len) {
+  // Key generation from a caller-supplied seed is not approved. Suppress
+  // indicator updates from the underlying services, including self-tests.
+  FIPS_service_indicator_lock_state();
   int ret = 0;
   if (!ctx || !ctx->pmeth || !ctx->pmeth->keygen_deterministic) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
@@ -452,6 +456,7 @@ int EVP_PKEY_keygen_deterministic(EVP_PKEY_CTX *ctx,
 
   ret = 1;
 end:
+  FIPS_service_indicator_unlock_state();
   return ret;
 }
 
@@ -550,9 +555,14 @@ int EVP_PKEY_encapsulate_deterministic(EVP_PKEY_CTX *ctx,
     return 0;
   }
 
-  return ctx->pmeth->encapsulate_deterministic(ctx, ciphertext, ciphertext_len,
-                                               shared_secret, shared_secret_len,
-                                               seed, seed_len);
+  // Encapsulation with caller-supplied randomness is not approved. Suppress
+  // indicator updates from the underlying services, including self-tests.
+  FIPS_service_indicator_lock_state();
+  const int ret = ctx->pmeth->encapsulate_deterministic(
+      ctx, ciphertext, ciphertext_len, shared_secret, shared_secret_len, seed,
+      seed_len);
+  FIPS_service_indicator_unlock_state();
+  return ret;
 }
 
 int EVP_PKEY_encapsulate(EVP_PKEY_CTX *ctx, uint8_t *ciphertext,

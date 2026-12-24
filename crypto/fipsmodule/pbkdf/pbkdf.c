@@ -27,6 +27,7 @@ int PKCS5_PBKDF2_HMAC(const char *password, size_t password_len,
   }
 
   // See RFC 8018, section 5.2.
+  const size_t out_len = key_len;
   int ret = 0;
   size_t md_len = EVP_MD_size(digest);
   uint32_t i = 1;
@@ -102,7 +103,8 @@ err:
   FIPS_service_indicator_unlock_state();
   HMAC_CTX_cleanup(&hctx);
   if (ret) {
-    PBKDF2_verify_service_indicator(digest, password_len, salt_len, iterations);
+    PBKDF2_verify_service_indicator(digest, password_len, salt_len, iterations,
+                                    out_len);
   }
   return ret;
 }
