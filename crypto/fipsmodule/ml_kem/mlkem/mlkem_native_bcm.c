@@ -72,8 +72,13 @@
 #if defined(MLK_CONFIG_USE_NATIVE_BACKEND_ARITH)
 #if defined(MLK_SYS_AARCH64)
 #include "native/aarch64/src/aarch64_zetas.c"
+#include "native/aarch64/src/compress_d5_table.c"
+#include "native/aarch64/src/decompress_d10_table.c"
+#include "native/aarch64/src/decompress_d11_table.c"
+#include "native/aarch64/src/decompress_d4_table.c"
+#include "native/aarch64/src/decompress_d5_table.c"
 #include "native/aarch64/src/rej_uniform_table.c"
-#endif
+#endif /* MLK_SYS_AARCH64 */
 #if defined(MLK_SYS_X86_64)
 #include "native/x86_64/src/compress_consts.c"
 #include "native/x86_64/src/consts.c"
@@ -164,6 +169,8 @@
 #undef MLK_COMMON_H
 #undef MLK_CONCAT
 #undef MLK_CONCAT_
+#undef MLK_CT_TESTING_DECLASSIFY
+#undef MLK_CT_TESTING_SECRET
 #undef MLK_EMPTY_CU
 #undef MLK_ERR_FAIL
 #undef MLK_ERR_INVALID_PK
@@ -175,6 +182,7 @@
 #undef MLK_FIPS202X4_HEADER_FILE
 #undef MLK_FIPS202_HEADER_FILE
 #undef MLK_FREE
+#undef MLK_HAVE_INLINE_ASM
 #undef MLK_INTERNAL_API
 #undef MLK_INTERNAL_DATA_DECLARATION
 #undef MLK_INTERNAL_DATA_DEFINITION
@@ -257,6 +265,8 @@
 /*
  * Undefine macros from MLK_CONFIG_PARAMETER_SET-generic files
  */
+/* mlkem/src/capability.h */
+#undef MLK_CAPABILITY_H
 /* mlkem/src/compress.h */
 #undef MLK_COMPRESS_H
 #undef mlk_poly_compress_d10
@@ -327,38 +337,6 @@
 #undef mlk_xof_x4_init
 #undef mlk_xof_x4_release
 #undef mlk_xof_x4_squeezeblocks
-/* mlkem/src/sys.h */
-#undef MLK_ALIGN
-#undef MLK_ALIGN_UP
-#undef MLK_ALWAYS_INLINE
-#undef MLK_CET_ENDBR
-#undef MLK_CT_TESTING_DECLASSIFY
-#undef MLK_CT_TESTING_SECRET
-#undef MLK_DEFAULT_ALIGN
-#undef MLK_HAVE_INLINE_ASM
-#undef MLK_INLINE
-#undef MLK_MUST_CHECK_RETURN_VALUE
-#undef MLK_NOINLINE
-#undef MLK_RESTRICT
-#undef MLK_STATIC_TESTABLE
-#undef MLK_SYSV_ABI
-#undef MLK_SYSV_ABI_SUPPORTED
-#undef MLK_SYS_AARCH64
-#undef MLK_SYS_AARCH64_EB
-#undef MLK_SYS_AARCH64_NEON
-#undef MLK_SYS_APPLE
-#undef MLK_SYS_ARMV81M_MVE
-#undef MLK_SYS_BIG_ENDIAN
-#undef MLK_SYS_H
-#undef MLK_SYS_LINUX
-#undef MLK_SYS_LITTLE_ENDIAN
-#undef MLK_SYS_PPC64LE
-#undef MLK_SYS_RISCV32
-#undef MLK_SYS_RISCV64
-#undef MLK_SYS_RISCV64_RVV
-#undef MLK_SYS_WINDOWS
-#undef MLK_SYS_X86_64
-#undef MLK_SYS_X86_64_AVX2
 /* mlkem/src/verify.h */
 #undef MLK_USE_ASM_VALUE_BARRIER
 #undef MLK_VERIFY_H
@@ -388,6 +366,15 @@
 #undef MLK_USE_NATIVE_INTT
 #undef MLK_USE_NATIVE_NTT
 #undef MLK_USE_NATIVE_POLYVEC_BASEMUL_ACC_MONTGOMERY_CACHED
+#undef MLK_USE_NATIVE_POLY_COMPRESS_D10
+#undef MLK_USE_NATIVE_POLY_COMPRESS_D11
+#undef MLK_USE_NATIVE_POLY_COMPRESS_D4
+#undef MLK_USE_NATIVE_POLY_COMPRESS_D5
+#undef MLK_USE_NATIVE_POLY_DECOMPRESS_D10
+#undef MLK_USE_NATIVE_POLY_DECOMPRESS_D11
+#undef MLK_USE_NATIVE_POLY_DECOMPRESS_D4
+#undef MLK_USE_NATIVE_POLY_DECOMPRESS_D5
+#undef MLK_USE_NATIVE_POLY_FROMBYTES
 #undef MLK_USE_NATIVE_POLY_MULCACHE_COMPUTE
 #undef MLK_USE_NATIVE_POLY_REDUCE
 #undef MLK_USE_NATIVE_POLY_TOBYTES
@@ -395,6 +382,11 @@
 #undef MLK_USE_NATIVE_REJ_UNIFORM
 /* mlkem/src/native/aarch64/src/arith_native_aarch64.h */
 #undef MLK_NATIVE_AARCH64_SRC_ARITH_NATIVE_AARCH64_H
+#undef mlk_aarch64_compress_d5_table
+#undef mlk_aarch64_decompress_d10_table
+#undef mlk_aarch64_decompress_d11_table
+#undef mlk_aarch64_decompress_d4_table
+#undef mlk_aarch64_decompress_d5_table
 #undef mlk_aarch64_invntt_zetas_layer12345
 #undef mlk_aarch64_invntt_zetas_layer67
 #undef mlk_aarch64_ntt_zetas_layer12345
@@ -403,6 +395,15 @@
 #undef mlk_aarch64_zetas_mulcache_twisted_native
 #undef mlk_intt_aarch64_asm
 #undef mlk_ntt_aarch64_asm
+#undef mlk_poly_compress_d10_aarch64_asm
+#undef mlk_poly_compress_d11_aarch64_asm
+#undef mlk_poly_compress_d4_aarch64_asm
+#undef mlk_poly_compress_d5_aarch64_asm
+#undef mlk_poly_decompress_d10_aarch64_asm
+#undef mlk_poly_decompress_d11_aarch64_asm
+#undef mlk_poly_decompress_d4_aarch64_asm
+#undef mlk_poly_decompress_d5_aarch64_asm
+#undef mlk_poly_frombytes_aarch64_asm
 #undef mlk_poly_mulcache_compute_aarch64_asm
 #undef mlk_poly_reduce_aarch64_asm
 #undef mlk_poly_tobytes_aarch64_asm
@@ -481,4 +482,35 @@
 #undef mlk_qdata
 #endif /* MLK_SYS_X86_64 */
 #endif /* MLK_CONFIG_USE_NATIVE_BACKEND_ARITH */
+/* mlkem/src/sys.h */
+#undef MLK_ALIGN
+#undef MLK_ALIGN_UP
+#undef MLK_ALWAYS_INLINE
+#undef MLK_CET_ENDBR
+#undef MLK_DEFAULT_ALIGN
+#undef MLK_INLINE
+#undef MLK_MUST_CHECK_RETURN_VALUE
+#undef MLK_NOINLINE
+#undef MLK_RESTRICT
+#undef MLK_STATIC_TESTABLE
+#undef MLK_SYSV_ABI
+#undef MLK_SYSV_ABI_SUPPORTED
+#undef MLK_SYS_AARCH64
+#undef MLK_SYS_AARCH64_EB
+#undef MLK_SYS_AARCH64_NEON
+#undef MLK_SYS_APPLE
+#undef MLK_SYS_ARMV81M_MVE
+#undef MLK_SYS_BIG_ENDIAN
+#undef MLK_SYS_H
+#undef MLK_SYS_LINUX
+#undef MLK_SYS_LITTLE_ENDIAN
+#undef MLK_SYS_PPC64LE
+#undef MLK_SYS_PPC64LE_POWER8_VECTOR
+#undef MLK_SYS_RISCV32
+#undef MLK_SYS_RISCV64
+#undef MLK_SYS_RISCV64_RVV
+#undef MLK_SYS_WINDOWS
+#undef MLK_SYS_X86_64
+#undef MLK_SYS_X86_64_AVX2
+#undef MLK_SYS_X86_64_AVX512
 #endif /* !MLK_CONFIG_MONOBUILD_KEEP_SHARED_HEADERS */

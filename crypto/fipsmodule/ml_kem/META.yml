@@ -1,5 +1,5 @@
 name: mlkem-native
 source: pq-code-package/mlkem-native.git
-branch: v2.0.0
-commit: d1b2fe782888bdb761a50336012923180be7f502
-imported-at: 2026-08-17T10:18:07+0100
+branch: v2.1.0
+commit: 4d69d6b0358e678e3a694ea1bb8404a41770f68e
+imported-at: 2026-12-19T04:43:45+0000
