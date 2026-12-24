@@ -7,7 +7,14 @@
 
 #include "test/test_fixture.h"
 
+#include <dlfcn.h>
+
 #include <openssl/rand.h>
+
+#include <thread>
+#include <vector>
+
+#include "boundary.h"
 
 namespace awslc_provider_test {
 namespace {
@@ -71,6 +78,58 @@ TEST_F(RandTest, BoundHookServesBothEntryPoints) {
 
   EXPECT_TRUE(DrawBothRandFunctions(libctx()));
   EXPECT_FALSE(OpenSslDrbgInstantiated(libctx()));
+}
+
+// AWS-LC keeps a public and a private DRBG state per thread and exports a count
+// of the draws from each. Read from the libcrypto the provider already loaded,
+// on a new thread, where both counts start at zero.
+TEST_F(RandTest, EachEntryPointDrawsFromItsOwnState) {
+  ASSERT_NO_FATAL_FAILURE(LoadProviders());
+  ASSERT_TRUE(RAND_set1_random_provider(libctx(), awslc_.get()));
+
+  void *crypto = dlopen(AWSLC_CRYPTO_LIBRARY_FILE, RTLD_NOW | RTLD_NOLOAD);
+  ASSERT_NE(nullptr, crypto) << dlerror();
+  using DrawCount = uint64_t (*)();
+  const auto public_draws = reinterpret_cast<DrawCount>(
+      dlsym(crypto, "get_public_thread_generate_calls_since_seed"));
+  const auto private_draws = reinterpret_cast<DrawCount>(
+      dlsym(crypto, "get_private_thread_generate_calls_since_seed"));
+  // The provider holds its own reference.
+  dlclose(crypto);
+  ASSERT_NE(nullptr, public_draws);
+  ASSERT_NE(nullptr, private_draws);
+
+  std::thread([&] {
+    unsigned char buf[32];
+    EXPECT_EQ(1, RAND_bytes_ex(libctx(), buf, sizeof(buf), 0));
+    EXPECT_EQ(1u, public_draws());
+    EXPECT_EQ(0u, private_draws());
+
+    EXPECT_EQ(1, RAND_priv_bytes_ex(libctx(), buf, sizeof(buf), 0));
+    EXPECT_EQ(1u, public_draws());
+    EXPECT_EQ(1u, private_draws());
+  }).join();
+}
+
+TEST_F(RandTest, RefusesStrengthAboveAwslcDrbg) {
+  ASSERT_NO_FATAL_FAILURE(LoadProviders());
+  ASSERT_TRUE(RAND_set1_random_provider(libctx(), awslc_.get()));
+
+  for (auto *draw : {RAND_bytes_ex, RAND_priv_bytes_ex}) {
+    SCOPED_TRACE(draw == RAND_bytes_ex ? "RAND_bytes_ex"
+                                       : "RAND_priv_bytes_ex");
+    const Bytes zero(32, 0);
+    Bytes out = zero;
+    EXPECT_NE(1, draw(libctx(), out.data(), out.size(), 257));
+    EXPECT_EQ(zero, out);
+    const std::vector<ErrorRecord> ours = ProviderErrors(DrainErrors());
+    ASSERT_EQ(1u, ours.size());
+    EXPECT_EQ((unsigned long)AWSLC_PROV_R_INVALID_PARAMETER, ours[0].reason());
+    EXPECT_EQ("strength", ours[0].data);
+
+    EXPECT_EQ(1, draw(libctx(), out.data(), out.size(), 256));
+    EXPECT_NE(zero, out);
+  }
 }
 
 TEST_F(RandTest, UnboundHookIsNotCalled) {

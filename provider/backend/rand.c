@@ -8,3 +8,7 @@
 int awslc_prov_rand_bytes(unsigned char *buf, size_t len) {
   return RAND_bytes(buf, len);
 }
+
+int awslc_prov_rand_public_bytes(unsigned char *buf, size_t len) {
+  return RAND_public_bytes(buf, len);
+}

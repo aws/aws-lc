@@ -131,11 +131,12 @@ Providers are only loaded if the top of the file routes into a provider section,
 
 ```ini
 [openssl_init]
+# `random` must come before `providers`. In the other order, OpenSSL deactivates awslc.
 random = random_sect
 providers = provider_sect
 alg_section = evp_properties
 
-# Forces RAND_bytes and RAND_priv_bytes draw from AWS-LC's DRBG.
+# Selects AWS-LC's DRBG for RAND_bytes and RAND_priv_bytes.
 [random_sect]
 random_provider = awslc
 
