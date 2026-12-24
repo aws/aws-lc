@@ -465,7 +465,13 @@ void EVP_DigestSign_verify_service_indicator(const EVP_MD_CTX *ctx) {
                                       is_md_fips_approved_for_signing);
 }
 
-void HMAC_verify_service_indicator(const EVP_MD *evp_md) {
+void HMAC_verify_service_indicator(const EVP_MD *evp_md,
+                                   int key_length_approved) {
+  // Report HMAC generation as approved only with a known raw key length of at
+  // least 112 bits (SP 800-131A Rev. 2, Section 10).
+  if (!key_length_approved) {
+    return;
+  }
   switch (evp_md->type) {
     case NID_sha1:
     case NID_sha224:

@@ -1441,7 +1441,8 @@ TEST_P(HMACServiceIndicatorTest, HMACTest) {
       approved, ASSERT_TRUE(HMAC_get_precomputed_key(
                     ctx.get(), precomputed_key, &precomputed_key_len)));
   EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
-  // Second, use the precomputed key to compute the hash
+  // Second, use the precomputed key to compute the same MAC. The imported
+  // key does not establish the original raw key length.
   ctx.Reset();
   CALL_SERVICE_AND_CHECK_APPROVED(
       approved, ASSERT_TRUE(HMAC_Init_from_precomputed_key(
@@ -1452,9 +1453,93 @@ TEST_P(HMACServiceIndicatorTest, HMACTest) {
   EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
   CALL_SERVICE_AND_CHECK_APPROVED(approved,
                                   ASSERT_TRUE(HMAC_Final(ctx.get(), mac.data(), &mac_len)));
-  EXPECT_EQ(approved, test.expect_approved);
+  EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
   EXPECT_EQ(Bytes(test.expected_digest, expected_mac_len),
             Bytes(mac.data(), mac_len));
+}
+
+TEST(ServiceIndicatorTest, HMACKeyLengthAcrossCopyAndReinit) {
+  const EVP_MD *digest = EVP_sha256();
+  const size_t half = sizeof(kPlaintext) / 2;
+  bssl::ScopedHMAC_CTX ctx, copy;
+  // Use the same context to check rekeying in both directions.
+  for (size_t key_len : {size_t{14}, size_t{13}, size_t{14}}) {
+    SCOPED_TRACE(key_len);
+    const FIPSStatus expected =
+        key_len >= 14 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED;
+    uint8_t reference[EVP_MAX_MD_SIZE];
+    unsigned reference_len;
+    FIPSStatus approved;
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        approved,
+        ASSERT_TRUE(HMAC(digest, kPlaintext, key_len, kPlaintext,
+                         sizeof(kPlaintext), reference, &reference_len)));
+    EXPECT_EQ(expected, approved);
+
+    ASSERT_TRUE(HMAC_Init_ex(ctx.get(), kPlaintext, key_len, digest, nullptr));
+    ASSERT_TRUE(HMAC_Update(ctx.get(), kPlaintext, half));
+    bssl::ScopedHMAC_CTX legacy_copy;
+    ASSERT_TRUE(HMAC_CTX_copy_ex(copy.get(), ctx.get()));
+    ASSERT_TRUE(HMAC_CTX_copy(legacy_copy.get(), ctx.get()));
+
+    // Restart the original with the same key while the copies are in progress.
+    ASSERT_TRUE(HMAC_Init_ex(ctx.get(), nullptr, 0, nullptr, nullptr));
+    ASSERT_TRUE(HMAC_Update(ctx.get(), kPlaintext, half));
+    for (HMAC_CTX *current : {ctx.get(), copy.get(), legacy_copy.get()}) {
+      ASSERT_TRUE(HMAC_Update(current, kPlaintext + half,
+                              sizeof(kPlaintext) - half));
+      uint8_t mac[EVP_MAX_MD_SIZE];
+      unsigned mac_len;
+      CALL_SERVICE_AND_CHECK_APPROVED(
+          approved, ASSERT_TRUE(HMAC_Final(current, mac, &mac_len)));
+      EXPECT_EQ(expected, approved);
+      EXPECT_EQ(Bytes(reference, reference_len), Bytes(mac, mac_len));
+    }
+  }
+}
+
+TEST(ServiceIndicatorTest, HMACKeyLengthAcrossPrecomputedExportAndImport) {
+  const EVP_MD *digest = EVP_sha256();
+  const size_t key_len = 14;
+  uint8_t reference[EVP_MAX_MD_SIZE];
+  unsigned reference_len;
+  ASSERT_TRUE(HMAC(digest, kPlaintext, key_len, kPlaintext, sizeof(kPlaintext),
+                   reference, &reference_len));
+  bssl::ScopedHMAC_CTX ctx;
+  ASSERT_TRUE(HMAC_Init_ex(ctx.get(), kPlaintext, key_len, digest, nullptr));
+
+  uint8_t precomputed_key[HMAC_MAX_PRECOMPUTED_KEY_SIZE];
+  size_t precomputed_key_len = sizeof(precomputed_key);
+  ASSERT_TRUE(HMAC_set_precomputed_key_export(ctx.get()));
+  ASSERT_TRUE(HMAC_get_precomputed_key(ctx.get(), precomputed_key,
+                                       &precomputed_key_len));
+
+  for (bool imported : {false, true}) {
+    SCOPED_TRACE(imported);
+    if (imported) {
+      // Replace a known raw key on the same context; no Reset to clear it.
+      ASSERT_TRUE(HMAC_Init_from_precomputed_key(
+          ctx.get(), precomputed_key, precomputed_key_len, nullptr));
+    }
+    // Finalize once, then check both forms of same-key reinit after Final.
+    for (int round = 0; round < 3; round++) {
+      SCOPED_TRACE(round);
+      if (round == 1) {
+        ASSERT_TRUE(HMAC_Init_ex(ctx.get(), nullptr, 0, nullptr, nullptr));
+      } else if (round == 2) {
+        ASSERT_TRUE(HMAC_Init_from_precomputed_key(ctx.get(), nullptr, 0,
+                                                  nullptr));
+      }
+      ASSERT_TRUE(HMAC_Update(ctx.get(), kPlaintext, sizeof(kPlaintext)));
+      uint8_t mac[EVP_MAX_MD_SIZE];
+      unsigned mac_len;
+      FIPSStatus approved;
+      CALL_SERVICE_AND_CHECK_APPROVED(
+          approved, ASSERT_TRUE(HMAC_Final(ctx.get(), mac, &mac_len)));
+      EXPECT_EQ(imported ? AWSLC_NOT_APPROVED : AWSLC_APPROVED, approved);
+      EXPECT_EQ(Bytes(reference, reference_len), Bytes(mac, mac_len));
+    }
+  }
 }
 
 const uint8_t kHKDF_ikm_tc1[] = {   // RFC 5869 Test Case 1

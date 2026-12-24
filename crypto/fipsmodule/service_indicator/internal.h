@@ -44,7 +44,8 @@ void EVP_Cipher_verify_service_indicator(const EVP_CIPHER_CTX *ctx);
 void EVP_DigestSign_verify_service_indicator(const EVP_MD_CTX *ctx);
 void EVP_DigestVerify_verify_service_indicator(const EVP_MD_CTX *ctx);
 void EVP_PKEY_keygen_verify_service_indicator(const EVP_PKEY *pkey);
-void HMAC_verify_service_indicator(const EVP_MD *evp_md);
+void HMAC_verify_service_indicator(const EVP_MD *evp_md,
+                                   int key_length_approved);
 void HKDF_verify_service_indicator(const EVP_MD *evp_md, const uint8_t *salt,
     size_t salt_len, size_t info_len);
 void HKDFExpand_verify_service_indicator(const EVP_MD *evp_md);
@@ -99,7 +100,8 @@ OPENSSL_INLINE void EVP_PKEY_keygen_verify_service_indicator(
     OPENSSL_UNUSED const EVP_PKEY *pkey) {}
 
 OPENSSL_INLINE void HMAC_verify_service_indicator(
-    OPENSSL_UNUSED const EVP_MD *evp_md) {}
+    OPENSSL_UNUSED const EVP_MD *evp_md,
+    OPENSSL_UNUSED int key_length_approved) {}
 
 OPENSSL_INLINE void HKDF_verify_service_indicator(
     OPENSSL_UNUSED const EVP_MD *evp_md,
