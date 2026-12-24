@@ -163,6 +163,45 @@ TEST(ThreadTest, ClearThreadLocal) {
   EXPECT_EQ(2u, destructor_calls);
 }
 
+TEST(ThreadTest, ThreadStop) {
+  unsigned other_destructor_calls = 0;
+  unsigned destructor_calls = 0;
+  std::thread other_thread([&] {
+    ASSERT_TRUE(CRYPTO_set_thread_local(OPENSSL_THREAD_LOCAL_TEST,
+                                        &other_destructor_calls,
+                                        thread_local_destructor));
+
+    std::thread thread([&] {
+      // This thread has not used the library yet.
+      OPENSSL_thread_stop();
+      OPENSSL_thread_stop();
+      // The second iteration uses the library again after stopping.
+      for (unsigned i = 1; i <= 2; i++) {
+        uint8_t buf[8];
+        ASSERT_EQ(1, RAND_bytes(buf, sizeof(buf)));
+        ASSERT_TRUE(CRYPTO_set_thread_local(OPENSSL_THREAD_LOCAL_TEST,
+                                            &destructor_calls,
+                                            thread_local_destructor));
+        OPENSSL_thread_stop();
+        EXPECT_EQ(i, destructor_calls);
+        EXPECT_EQ(nullptr, CRYPTO_get_thread_local(OPENSSL_THREAD_LOCAL_TEST));
+        OPENSSL_thread_stop();
+        EXPECT_EQ(i, destructor_calls);
+      }
+    });
+    thread.join();
+    // Exiting after |OPENSSL_thread_stop| does not run the destructor again.
+    EXPECT_EQ(2u, destructor_calls);
+
+    // This thread's data is untouched until it exits.
+    EXPECT_EQ(&other_destructor_calls,
+              CRYPTO_get_thread_local(OPENSSL_THREAD_LOCAL_TEST));
+    EXPECT_EQ(0u, other_destructor_calls);
+  });
+  other_thread.join();
+  EXPECT_EQ(1u, other_destructor_calls);
+}
+
 #if defined(OPENSSL_WINDOWS_THREADS) && GTEST_HAS_DEATH_TEST
 TEST(ThreadDeathTest, Shutdown) {
   // Shutdown is irreversible, so it must not affect the other tests.

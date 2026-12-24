@@ -1709,6 +1709,7 @@ AWS_LC_1.0 {
     OPENSSL_strncasecmp;
     OPENSSL_strndup;
     OPENSSL_strnlen;
+    OPENSSL_thread_stop;
     OPENSSL_timegm;
     OPENSSL_tm_to_posix;
     OPENSSL_tolower;
