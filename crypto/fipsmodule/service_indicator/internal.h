@@ -35,7 +35,7 @@ void FIPS_service_indicator_unlock_state(void);
 // The following functions may call |FIPS_service_indicator_update_state| if
 // their parameter specifies an approved operation.
 
-void AEAD_GCM_verify_service_indicator(const EVP_AEAD_CTX *ctx);
+void AEAD_GCM_verify_service_indicator(const EVP_AEAD_CTX *ctx, size_t tag_len);
 void AEAD_CCM_verify_service_indicator(const EVP_AEAD_CTX *ctx);
 void AES_CMAC_verify_service_indicator(const CMAC_CTX *ctx);
 void EC_KEY_keygen_verify_service_indicator(const EC_KEY *eckey);
@@ -72,7 +72,7 @@ OPENSSL_INLINE void FIPS_service_indicator_unlock_state(void) { }
 // checks, when not in FIPS mode. Arguments are cast with |OPENSSL_UNUSED| in an
 // attempt to avoid unused warnings.
 OPENSSL_INLINE void AEAD_GCM_verify_service_indicator(
-    OPENSSL_UNUSED const EVP_AEAD_CTX *ctx) {}
+    OPENSSL_UNUSED const EVP_AEAD_CTX *ctx, OPENSSL_UNUSED size_t tag_len) {}
 
 OPENSSL_INLINE void AEAD_CCM_verify_service_indicator(
     OPENSSL_UNUSED const EVP_AEAD_CTX *ctx) {}

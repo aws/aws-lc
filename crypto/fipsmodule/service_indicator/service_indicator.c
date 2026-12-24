@@ -7,6 +7,7 @@
 #include <openssl/service_indicator.h>
 #include "internal.h"
 #include "../pqdsa/internal.h"
+#include "../rsa/internal.h"
 
 const char *awslc_version_string(void) { return AWSLC_VERSION_STRING; }
 
@@ -134,12 +135,14 @@ void FIPS_service_indicator_unlock_state(void) {
   indicator->lock_state--;
 }
 
-void AEAD_GCM_verify_service_indicator(const EVP_AEAD_CTX *ctx) {
-  // We only have support for 128 bit and 256 bit keys for AES-GCM. AES-GCM is
-  // approved only with an internal IV, see SP 800-38D Sec 8.2.2.
-  // Note: |EVP_AEAD_key_length| returns the length in bytes.
+void AEAD_GCM_verify_service_indicator(const EVP_AEAD_CTX *ctx,
+                                       size_t tag_len) {
+  // SP 800-38D, Section 5.2.1.2, specifies the tag lengths. Use of 32- and
+  // 64-bit tags is subject to the application limits in Appendix C.
+  const int tag_len_ok =
+      tag_len == 4 || tag_len == 8 || (tag_len >= 12 && tag_len <= 16);
   const size_t key_len = EVP_AEAD_key_length(ctx->aead);
-  if (key_len == 16 || key_len == 32) {
+  if ((key_len == 16 || key_len == 32) && tag_len_ok) {
     FIPS_service_indicator_update_state();
   }
 }
@@ -153,10 +156,10 @@ void AEAD_CCM_verify_service_indicator(const EVP_AEAD_CTX *ctx) {
 }
 
 void AES_CMAC_verify_service_indicator(const CMAC_CTX *ctx) {
-  // Only 128 and 256 bit keys are approved for AES-CMAC.
-  // Note: |key_len| is the length in bytes.
-  const size_t key_len = ctx->cipher_ctx.key_len;
-  if (key_len == 16 || key_len == 32) {
+  // Approval requires the built-in AES-CBC implementation, not merely a
+  // matching key length or cipher NID.
+  const EVP_CIPHER *cipher = EVP_CIPHER_CTX_cipher(&ctx->cipher_ctx);
+  if (cipher == EVP_aes_128_cbc() || cipher == EVP_aes_256_cbc()) {
     FIPS_service_indicator_update_state();
   }
 }
@@ -221,6 +224,23 @@ static int is_md_fips_approved_for_verifying(int md_type, int pkey_type) {
       // if (pkey_type == EVP_PKEY_RSA_PSS) // This will be needed when SHAKE is added
       //  return 1;
       //}
+    default:
+      return 0;
+  }
+}
+
+// Only SHA-1 and SHA-2 qualify for 1024-bit RSA legacy verification under
+// FIPS 186-4. Keep this separate from the general verification digest policy.
+static int is_md_approved_for_legacy_rsa_verification(int md_type) {
+  switch (md_type) {
+    case NID_sha1:
+    case NID_sha224:
+    case NID_sha256:
+    case NID_sha384:
+    case NID_sha512:
+    case NID_sha512_224:
+    case NID_sha512_256:
+      return 1;
     default:
       return 0;
   }
@@ -342,14 +362,14 @@ static void evp_md_ctx_verify_service_indicator(const EVP_MD_CTX *ctx,
       }
     }
 
-    // The approved RSA key sizes for signing are key sizes >= 2048 bits and bits % 2 == 0.
-    size_t n_bits = RSA_bits(ctx->pctx->pkey->pkey.rsa);
-
-    // Check if the MD type and the RSA key size are approved. Also checking if
-    // custom operations from |pkey.rsa->meth| were invoked.
+    const RSA *rsa = pkey->pkey.rsa;
+    const size_t n_bits = RSA_bits(rsa);
+    const int legacy_ok = rsa_1024_ok && n_bits == 1024 &&
+                          is_md_approved_for_legacy_rsa_verification(md_type);
     if (md_ok(md_type, pkey_type) &&
-        ((rsa_1024_ok && n_bits == 1024) || (n_bits >= 2048 && n_bits % 2 == 0))
-        && !custom_meth_invoked(pctx)) {
+        (legacy_ok || (n_bits >= 2048 && n_bits % 2 == 0)) &&
+        !custom_meth_invoked(pctx) &&
+        rsa_public_exponent_is_fips_approved(RSA_get0_e(rsa))) {
       FIPS_service_indicator_update_state();
     }
   } else if (pkey_type == EVP_PKEY_EC) {

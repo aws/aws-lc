@@ -1551,10 +1551,7 @@ int RSA_check_fips(RSA *key) {
   // composite, so too few iterations will cause us to reject the key, not use
   // an implausible one.
   enum bn_primality_result_t primality_result;
-  if (BN_num_bits(key->e) <= 16 ||
-      BN_num_bits(key->e) > 256 ||
-      !BN_is_odd(key->n) ||
-      !BN_is_odd(key->e) ||
+  if (!rsa_public_exponent_is_fips_approved(key->e) || !BN_is_odd(key->n) ||
       !BN_gcd(&small_gcd, key->n, g_small_factors(), ctx) ||
       !BN_is_one(&small_gcd) ||
       !BN_enhanced_miller_rabin_primality_test(&primality_result, key->n,

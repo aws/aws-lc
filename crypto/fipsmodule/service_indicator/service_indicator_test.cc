@@ -771,8 +771,8 @@ TEST_P(AEADServiceIndicatorTest, EVP_AEAD) {
       EVP_AEAD_CTX_open(aead_ctx.get(), decrypt_output.data(),&out_len,
             decrypt_output.size(), nonce.data(), nonce.size(),
             encrypt_output.data(), out_len, nullptr, 0)));
-  // Decryption doesn't have nonce uniqueness requirements and so is always
-  // approved for approved key lengths.
+  // Decryption does not have nonce uniqueness requirements. This test uses
+  // each AEAD's default (approved) tag length.
   EXPECT_EQ(approved, test.key_length != 24 ? AWSLC_APPROVED
                                             : AWSLC_NOT_APPROVED);
   decrypt_output.resize(out_len);
@@ -789,6 +789,64 @@ TEST_P(AEADServiceIndicatorTest, EVP_AEAD) {
     EXPECT_EQ(approved, AWSLC_NOT_APPROVED);
     EXPECT_TRUE(
         ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER, CIPHER_R_INVALID_NONCE));
+  }
+}
+
+TEST(ServiceIndicatorTest, AESGCMTagLength) {
+  const struct {
+    const char *name;
+    const EVP_AEAD *aead;
+    bool approved_seal_iv;
+  } kVariants[] = {
+      {"plain AES-128", EVP_aead_aes_128_gcm(), false},
+      {"plain AES-192", EVP_aead_aes_192_gcm(), false},
+      {"plain AES-256", EVP_aead_aes_256_gcm(), false},
+      {"randnonce AES-128", EVP_aead_aes_128_gcm_randnonce(), true},
+      {"randnonce AES-256", EVP_aead_aes_256_gcm_randnonce(), true},
+      {"TLS 1.2 AES-128", EVP_aead_aes_128_gcm_tls12(), true},
+      {"TLS 1.2 AES-256", EVP_aead_aes_256_gcm_tls12(), true},
+      {"TLS 1.3 AES-128", EVP_aead_aes_128_gcm_tls13(), true},
+      {"TLS 1.3 AES-256", EVP_aead_aes_256_gcm_tls13(), true},
+  };
+  for (const auto &variant : kVariants) {
+    SCOPED_TRACE(variant.name);
+    const size_t key_len = EVP_AEAD_key_length(variant.aead);
+    const size_t nonce_len = EVP_AEAD_nonce_length(variant.aead);
+    const size_t appended_nonce_len =
+        nonce_len == 0 ? FIPS_AES_GCM_NONCE_LENGTH : 0;
+    for (size_t tag_len = 1; tag_len <= 16; tag_len++) {
+      SCOPED_TRACE(tag_len);
+      const bool approved_tag =
+          tag_len == 4 || tag_len == 8 || tag_len >= 12;
+      const FIPSStatus open_status =
+          approved_tag && key_len != 24 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED;
+      const FIPSStatus seal_status =
+          variant.approved_seal_iv ? open_status : AWSLC_NOT_APPROVED;
+
+      bssl::ScopedEVP_AEAD_CTX ctx;
+      const size_t overhead = tag_len + appended_nonce_len;
+      ASSERT_TRUE(EVP_AEAD_CTX_init(ctx.get(), variant.aead, kAESKey_256,
+                                   key_len, overhead, nullptr));
+      const uint8_t nonce[FIPS_AES_GCM_NONCE_LENGTH] = {
+          static_cast<uint8_t>(tag_len)};
+      const uint8_t *external_nonce = nonce_len == 0 ? nullptr : nonce;
+      uint8_t ciphertext[sizeof(kPlaintext) + 16 + FIPS_AES_GCM_NONCE_LENGTH];
+      uint8_t plaintext[sizeof(kPlaintext)];
+      size_t ciphertext_len, plaintext_len;
+      FIPSStatus status = AWSLC_NOT_APPROVED;
+      CALL_SERVICE_AND_CHECK_APPROVED(status, ASSERT_TRUE(EVP_AEAD_CTX_seal(
+          ctx.get(), ciphertext, &ciphertext_len, sizeof(ciphertext),
+          external_nonce, nonce_len, kPlaintext, sizeof(kPlaintext), nullptr,
+          0)));
+      EXPECT_EQ(seal_status, status);
+      ASSERT_EQ(sizeof(kPlaintext) + overhead, ciphertext_len);
+      CALL_SERVICE_AND_CHECK_APPROVED(status, ASSERT_TRUE(EVP_AEAD_CTX_open(
+          ctx.get(), plaintext, &plaintext_len, sizeof(plaintext),
+          external_nonce, nonce_len, ciphertext, ciphertext_len, nullptr, 0)));
+      EXPECT_EQ(open_status, status);
+      ASSERT_EQ(sizeof(kPlaintext), plaintext_len);
+      EXPECT_EQ(Bytes(kPlaintext), Bytes(plaintext));
+    }
   }
 }
 
@@ -2272,7 +2330,7 @@ struct RSATestVector kRSATestVectors[] = {
     { 2048, &EVP_md5, false, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
     { 4096, &EVP_md5, false, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
 
-    // RSA test cases that are approved.
+    // Only SHA-1 and SHA-2 are approved for legacy 1024-bit verification.
     { 1024, &EVP_sha1, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
     { 1024, &EVP_sha224, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
     { 1024, &EVP_sha256, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
@@ -2280,9 +2338,10 @@ struct RSATestVector kRSATestVectors[] = {
     { 1024, &EVP_sha512, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
     { 1024, &EVP_sha512_224, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
     { 1024, &EVP_sha512_256, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
-    { 1024, &EVP_sha3_224, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
-    { 1024, &EVP_sha3_256, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
-    { 1024, &EVP_sha3_384, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
+    { 1024, &EVP_sha3_224, false, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
+    { 1024, &EVP_sha3_256, false, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
+    { 1024, &EVP_sha3_384, false, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
+    { 1024, &EVP_sha3_512, false, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
 
     { 1024, &EVP_sha1, true, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
     { 1024, &EVP_sha224, true, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
@@ -2290,11 +2349,11 @@ struct RSATestVector kRSATestVectors[] = {
     { 1024, &EVP_sha384, true, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
     { 1024, &EVP_sha512_224, true, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
     { 1024, &EVP_sha512_256, true, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
-    { 1024, &EVP_sha3_224, true, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
-    { 1024, &EVP_sha3_256, true, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
-    { 1024, &EVP_sha3_384, true, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
-    // PSS with hashLen == saltLen is not possible for 1024-bit modulus and
-    // SHA-512. This means we can't test it here because the API won't work.
+    { 1024, &EVP_sha3_224, true, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
+    { 1024, &EVP_sha3_256, true, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
+    { 1024, &EVP_sha3_384, true, AWSLC_NOT_APPROVED, AWSLC_NOT_APPROVED },
+    // PSS with hashLen == saltLen is not possible for 1024-bit RSA with a
+    // 64-byte hash (SHA-512 or SHA3-512).
 
     { 2048, &EVP_sha1, false, AWSLC_NOT_APPROVED, AWSLC_APPROVED },
     { 2048, &EVP_sha224, false, AWSLC_APPROVED, AWSLC_APPROVED },
@@ -2636,6 +2695,63 @@ TEST_P(RSAServiceIndicatorTest, RSASigVer) {
                                    signature.size(), kPlaintext,
                                    sizeof(kPlaintext))));
   EXPECT_EQ(approved, test.sig_ver_expect_approved);
+}
+
+TEST(ServiceIndicatorTest, RSAApprovedExponentBounds) {
+  bssl::UniquePtr<BIGNUM> e(BN_new());
+  ASSERT_TRUE(e);
+  EXPECT_FALSE(rsa_public_exponent_is_fips_approved(nullptr));
+
+  ASSERT_TRUE(BN_set_word(e.get(), 65536));
+  EXPECT_FALSE(rsa_public_exponent_is_fips_approved(e.get()));
+  ASSERT_TRUE(BN_set_word(e.get(), 65538));
+  EXPECT_FALSE(rsa_public_exponent_is_fips_approved(e.get()));
+  ASSERT_TRUE(BN_set_word(e.get(), RSA_F4));
+  EXPECT_TRUE(rsa_public_exponent_is_fips_approved(e.get()));
+  BN_set_negative(e.get(), 1);
+  EXPECT_FALSE(rsa_public_exponent_is_fips_approved(e.get()));
+
+  ASSERT_TRUE(BN_set_word(e.get(), 0));
+  ASSERT_TRUE(BN_set_bit(e.get(), 256));
+  ASSERT_TRUE(BN_sub_word(e.get(), 1));  // 2^256 - 1
+  EXPECT_TRUE(rsa_public_exponent_is_fips_approved(e.get()));
+  ASSERT_TRUE(BN_add_word(e.get(), 2));  // 2^256 + 1
+  EXPECT_FALSE(rsa_public_exponent_is_fips_approved(e.get()));
+}
+
+TEST(ServiceIndicatorTest, RSASignVerifyExponent) {
+  for (unsigned word : {3u, 17u, 65535u, 65537u}) {
+    SCOPED_TRACE(word);
+    bssl::UniquePtr<BIGNUM> e(BN_new());
+    bssl::UniquePtr<RSA> rsa(RSA_new());
+    bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+    ASSERT_TRUE(e && rsa && pkey);
+    ASSERT_TRUE(BN_set_word(e.get(), word));
+    ASSERT_TRUE(RSA_generate_key_ex(rsa.get(), 2048, e.get(), nullptr));
+    ASSERT_TRUE(EVP_PKEY_set1_RSA(pkey.get(), rsa.get()));
+
+    const FIPSStatus expected =
+        word == RSA_F4 ? AWSLC_APPROVED : AWSLC_NOT_APPROVED;
+    FIPSStatus status = AWSLC_NOT_APPROVED;
+    std::vector<uint8_t> signature(RSA_size(rsa.get()));
+    size_t sig_len = signature.size();
+    bssl::ScopedEVP_MD_CTX sign, verify;
+    ASSERT_TRUE(EVP_DigestSignInit(sign.get(), nullptr, EVP_sha256(), nullptr,
+                                   pkey.get()));
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        status, ASSERT_TRUE(EVP_DigestSign(sign.get(), signature.data(),
+                                          &sig_len, kPlaintext,
+                                          sizeof(kPlaintext))));
+    EXPECT_EQ(expected, status);
+
+    ASSERT_TRUE(EVP_DigestVerifyInit(verify.get(), nullptr, EVP_sha256(), nullptr,
+                                     pkey.get()));
+    CALL_SERVICE_AND_CHECK_APPROVED(
+        status, ASSERT_TRUE(EVP_DigestVerify(verify.get(), signature.data(),
+                                            sig_len, kPlaintext,
+                                            sizeof(kPlaintext))));
+    EXPECT_EQ(expected, status);
+  }
 }
 
 // Test that |EVP_DigestSignFinal| and |EVP_DigestSignVerify| are approved with
@@ -4402,6 +4518,37 @@ TEST(ServiceIndicatorTest, CMAC) {
                            sizeof(kPlaintext))));
   EXPECT_EQ(Bytes(kAESCMACOutput), Bytes(mac));
   EXPECT_EQ(approved, AWSLC_APPROVED);
+}
+
+TEST(ServiceIndicatorTest, CMACCipherApproval) {
+  const uint8_t key[32] = {1};
+  const struct {
+    const EVP_CIPHER *cipher;
+    FIPSStatus expected;
+  } kTests[] = {
+      {EVP_aes_128_cbc(), AWSLC_APPROVED},
+      {EVP_aes_256_cbc(), AWSLC_APPROVED},
+      {EVP_aes_192_cbc(), AWSLC_NOT_APPROVED},
+      {EVP_aes_128_ecb(), AWSLC_NOT_APPROVED},
+      {EVP_aes_256_ecb(), AWSLC_NOT_APPROVED},
+      {EVP_des_ede_cbc(), AWSLC_NOT_APPROVED},
+      {EVP_des_ede3_cbc(), AWSLC_NOT_APPROVED},
+  };
+  for (const auto &test : kTests) {
+    SCOPED_TRACE(EVP_CIPHER_nid(test.cipher));
+    bssl::UniquePtr<CMAC_CTX> ctx(CMAC_CTX_new());
+    ASSERT_TRUE(ctx);
+    ASSERT_TRUE(CMAC_Init(ctx.get(), key, EVP_CIPHER_key_length(test.cipher),
+                           test.cipher, nullptr));
+    ASSERT_TRUE(CMAC_Update(ctx.get(), kPlaintext, sizeof(kPlaintext)));
+    uint8_t mac[16];
+    size_t out_len;
+    FIPSStatus status = AWSLC_NOT_APPROVED;
+    CALL_SERVICE_AND_CHECK_APPROVED(status,
+        ASSERT_TRUE(CMAC_Final(ctx.get(), mac, &out_len)));
+    EXPECT_EQ(test.expected, status);
+    EXPECT_EQ(EVP_CIPHER_block_size(test.cipher), out_len);
+  }
 }
 
 TEST(ServiceIndicatorTest, BasicTest) {
