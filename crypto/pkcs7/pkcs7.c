@@ -15,7 +15,6 @@
 #include <openssl/x509.h>
 
 #include "../bytestring/internal.h"
-#include "../fipsmodule/digest/internal.h"
 #include "../internal.h"
 #include "internal.h"
 

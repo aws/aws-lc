@@ -251,26 +251,7 @@ class UnwindCursor {
 
   // GetCallerState returns the callee-saved registers at the current frame.
   UnwindStatusOr<CallerState> GetCallerState() {
-    CallerState state;
-    state.rbx = ctx_.Rbx;
-    state.rbp = ctx_.Rbp;
-    state.rdi = ctx_.Rdi;
-    state.rsi = ctx_.Rsi;
-    state.r12 = ctx_.R12;
-    state.r13 = ctx_.R13;
-    state.r14 = ctx_.R14;
-    state.r15 = ctx_.R15;
-    memcpy(&state.xmm6, &ctx_.Xmm6, sizeof(Reg128));
-    memcpy(&state.xmm7, &ctx_.Xmm7, sizeof(Reg128));
-    memcpy(&state.xmm8, &ctx_.Xmm8, sizeof(Reg128));
-    memcpy(&state.xmm9, &ctx_.Xmm9, sizeof(Reg128));
-    memcpy(&state.xmm10, &ctx_.Xmm10, sizeof(Reg128));
-    memcpy(&state.xmm11, &ctx_.Xmm11, sizeof(Reg128));
-    memcpy(&state.xmm12, &ctx_.Xmm12, sizeof(Reg128));
-    memcpy(&state.xmm13, &ctx_.Xmm13, sizeof(Reg128));
-    memcpy(&state.xmm14, &ctx_.Xmm14, sizeof(Reg128));
-    memcpy(&state.xmm15, &ctx_.Xmm15, sizeof(Reg128));
-    return state;
+    return CallerStateFromContext(ctx_);
   }
 
   // ToString returns a human-readable representation of the address the cursor
@@ -776,10 +757,258 @@ crypto_word_t RunTrampoline(Result *out, crypto_word_t func,
 }
 #endif  // SUPPORTS_ABI_TEST
 
+#if defined(SUPPORTS_SEH_HANDLER_TEST)
+// SEH language handler tests single-step the function under test, as unwind
+// tests do, but with their own vectored exception handler. At each instruction
+// of the function, that handler invokes the function's language handler and
+// checks that it recovers the caller's state.
+
+struct SEHStepFailure {
+  // offset is the address of the instruction, relative to the function.
+  uintptr_t offset;
+  // unwound_ip, unwound_sp and unwound_state are the return address, the stack
+  // pointer and the callee-saved registers that the language handler recovered.
+  crypto_word_t unwound_ip;
+  crypto_word_t unwound_sp;
+  CallerState unwound_state;
+};
+
+struct SEHStepCheck {
+  DWORD thread_id;
+  // func is the function under test and [func_begin, func_end) is the range of
+  // its RUNTIME_FUNCTION.
+  uintptr_t func;
+  uintptr_t func_begin;
+  uintptr_t func_end;
+  // expected_sp is the stack pointer that |func| returns with and
+  // expected_state is the callee-saved registers that it was called with.
+  crypto_word_t expected_sp;
+  CallerState expected_state;
+  size_t handler_calls;
+  size_t missing_handler;
+  size_t num_failures;
+  SEHStepFailure failures[32];
+};
+
+// g_seh_step_check is read by |SEHStepHandler|, a vectored exception handler.
+static SEHStepCheck *g_seh_step_check = nullptr;
+
+// SEHStepHandler is a vectored exception handler. It handles the single-step
+// exceptions raised while |abi_test_trampoline| runs with the trap flag set.
+// At each instruction of the function under test, it invokes the function's
+// language handler on a copy of the context and records whether the unwound
+// context matches the caller. It then continues stepping.
+static LONG CALLBACK SEHStepHandler(EXCEPTION_POINTERS *info) {
+  SEHStepCheck *check = g_seh_step_check;
+  if (check == nullptr ||
+      info->ExceptionRecord->ExceptionCode != EXCEPTION_SINGLE_STEP ||
+      GetCurrentThreadId() != check->thread_id) {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+
+  CONTEXT *live = info->ContextRecord;
+  const crypto_word_t pc = live->Rip;
+  if (pc == reinterpret_cast<crypto_word_t>(&abi_test_unwind_start)) {
+    // The call has not run yet, so this is the stack pointer it returns with.
+    check->expected_sp = live->Rsp;
+  } else if (pc == reinterpret_cast<crypto_word_t>(&abi_test_unwind_stop)) {
+    // |abi_test_trampoline| has cleared the trap flag.
+    return EXCEPTION_CONTINUE_EXECUTION;
+  }
+
+  if (check->func_begin <= pc && pc < check->func_end) {
+    CONTEXT unwound;
+    if (!UnwindWithSEHHandler(info->ExceptionRecord, *live, &unwound)) {
+      check->missing_handler++;
+    } else {
+      check->handler_calls++;
+      const CallerState state = CallerStateFromContext(unwound);
+      bool ok = unwound.Rip ==
+                    reinterpret_cast<crypto_word_t>(&abi_test_unwind_return) &&
+                unwound.Rsp == check->expected_sp;
+      ForEachMismatch(state, check->expected_state,
+                      [&](const char *) { ok = false; });
+      if (!ok) {
+        if (check->num_failures < OPENSSL_ARRAY_SIZE(check->failures)) {
+          SEHStepFailure *failure = &check->failures[check->num_failures];
+          failure->offset = pc - check->func;
+          failure->unwound_ip = unwound.Rip;
+          failure->unwound_sp = unwound.Rsp;
+          failure->unwound_state = state;
+        }
+        check->num_failures++;
+      }
+    }
+  }
+
+  // Windows clears the trap flag, so we must restore it.
+  live->EFlags |= 0x100;
+  return EXCEPTION_CONTINUE_EXECUTION;
+}
+
+crypto_word_t RunSEHHandlerTest(Result *out, crypto_word_t func,
+                                const crypto_word_t *argv, size_t argc) {
+  *out = Result();
+
+  // Give each register a distinct, non-zero value, so that a cleared or
+  // misplaced save slot is caught.
+  CallerState state;
+  uint8_t *state_bytes = reinterpret_cast<uint8_t *>(&state);
+  for (size_t i = 0; i < sizeof(state); i++) {
+    state_bytes[i] = static_cast<uint8_t>(0x80 + i);
+  }
+
+  if (!g_unwind_tests_enabled) {
+    // Single-stepping conflicts with debuggers. See |EnableUnwindTestsImpl|.
+    return abi_test_trampoline(func, &state, argv, argc, /*unwind=*/0);
+  }
+
+  SEHStepCheck check;
+  OPENSSL_memset(&check, 0, sizeof(check));
+  check.thread_id = GetCurrentThreadId();
+  check.func = static_cast<uintptr_t>(func);
+  check.expected_state = state;
+
+  // The RUNTIME_FUNCTION may start after |func|. Win64 perlasm functions begin
+  // with a prologue, not covered by unwind information, which moves the
+  // arguments into the SysV registers.
+  DWORD64 image_base = 0;
+  PRUNTIME_FUNCTION entry = nullptr;
+  for (size_t i = 0; i < 32 && entry == nullptr; i++) {
+    entry = RtlLookupFunctionEntry(check.func + i, &image_base, nullptr);
+  }
+  if (entry == nullptr) {
+    out->errors.emplace_back("no unwind information for the function");
+    return abi_test_trampoline(func, &state, argv, argc, /*unwind=*/0);
+  }
+  check.func_begin = static_cast<uintptr_t>(image_base + entry->BeginAddress);
+  check.func_end = static_cast<uintptr_t>(image_base + entry->EndAddress);
+
+  void *veh = AddVectoredExceptionHandler(/*first=*/1, SEHStepHandler);
+  if (veh == nullptr) {
+    out->errors.emplace_back("error installing exception handler");
+    return abi_test_trampoline(func, &state, argv, argc, /*unwind=*/0);
+  }
+  g_seh_step_check = &check;
+  crypto_word_t ret =
+      abi_test_trampoline(func, &state, argv, argc, /*unwind=*/1);
+  g_seh_step_check = nullptr;
+  RemoveVectoredExceptionHandler(veh);
+
+  if (check.expected_sp == 0) {
+    out->errors.emplace_back("single-stepping did not start");
+  }
+  if (check.handler_calls == 0) {
+    out->errors.emplace_back("the language handler was never invoked");
+  }
+  if (check.missing_handler != 0) {
+    out->errors.push_back(std::to_string(check.missing_handler) +
+                          " instructions had no language handler");
+  }
+  const size_t recorded =
+      std::min(check.num_failures, OPENSSL_ARRAY_SIZE(check.failures));
+  for (size_t i = 0; i < recorded; i++) {
+    const SEHStepFailure &failure = check.failures[i];
+    char buf[64];
+    snprintf(buf, sizeof(buf), "unwinding at +0x%llx did not recover:",
+             static_cast<unsigned long long>(failure.offset));
+    std::string error = buf;
+    if (failure.unwound_ip !=
+        reinterpret_cast<crypto_word_t>(&abi_test_unwind_return)) {
+      error += " rip";
+    }
+    if (failure.unwound_sp != check.expected_sp) {
+      error += " rsp";
+    }
+    ForEachMismatch(failure.unwound_state, check.expected_state,
+                    [&](const char *reg) {
+                      error += " ";
+                      error += reg;
+                    });
+    out->errors.push_back(error);
+  }
+  if (check.num_failures > recorded) {
+    out->errors.push_back(std::to_string(check.num_failures - recorded) +
+                          " more failures");
+  }
+  return ret;
+}
+#endif  // SUPPORTS_SEH_HANDLER_TEST
+
 }  // namespace internal
 
 void EnableUnwindTests() { internal::EnableUnwindTestsImpl(); }
 
 bool UnwindTestsEnabled() { return internal::g_unwind_tests_enabled; }
+
+#if defined(SUPPORTS_ABI_TEST) && defined(OPENSSL_X86_64) && \
+    defined(OPENSSL_WINDOWS)
+internal::CallerState CallerStateFromContext(const CONTEXT &context) {
+  internal::CallerState state;
+  state.rbx = context.Rbx;
+  state.rbp = context.Rbp;
+  state.rdi = context.Rdi;
+  state.rsi = context.Rsi;
+  state.r12 = context.R12;
+  state.r13 = context.R13;
+  state.r14 = context.R14;
+  state.r15 = context.R15;
+  memcpy(&state.xmm6, &context.Xmm6, sizeof(internal::Reg128));
+  memcpy(&state.xmm7, &context.Xmm7, sizeof(internal::Reg128));
+  memcpy(&state.xmm8, &context.Xmm8, sizeof(internal::Reg128));
+  memcpy(&state.xmm9, &context.Xmm9, sizeof(internal::Reg128));
+  memcpy(&state.xmm10, &context.Xmm10, sizeof(internal::Reg128));
+  memcpy(&state.xmm11, &context.Xmm11, sizeof(internal::Reg128));
+  memcpy(&state.xmm12, &context.Xmm12, sizeof(internal::Reg128));
+  memcpy(&state.xmm13, &context.Xmm13, sizeof(internal::Reg128));
+  memcpy(&state.xmm14, &context.Xmm14, sizeof(internal::Reg128));
+  memcpy(&state.xmm15, &context.Xmm15, sizeof(internal::Reg128));
+  return state;
+}
+#endif  // SUPPORTS_ABI_TEST && X86_64 && WINDOWS
+
+#if defined(SUPPORTS_SEH_HANDLER_TEST)
+bool UnwindWithSEHHandler(EXCEPTION_RECORD *record, const CONTEXT &context,
+                          CONTEXT *out_unwound) {
+  const DWORD64 pc = context.Rip;
+  DWORD64 image_base = 0;
+  PRUNTIME_FUNCTION entry = RtlLookupFunctionEntry(pc, &image_base, nullptr);
+  if (entry == nullptr) {
+    return false;
+  }
+
+  // The dispatcher passes the handler the context of the exception, which the
+  // handler may modify, so give it a copy.
+  CONTEXT exception_context = context;
+
+  // Like the dispatcher, look up the language handler and its HandlerData with
+  // |RtlVirtualUnwind|, which also unwinds |*out_unwound| by the function's
+  // unwind codes, and pass the result to the handler. The perlasm handlers
+  // have no unwind codes. They fix up the context of the exception, copy it
+  // over this one, and unwind that copy to the caller.
+  *out_unwound = context;
+  void *handler_data = nullptr;
+  DWORD64 establisher_frame = 0;
+  PEXCEPTION_ROUTINE handler =
+      RtlVirtualUnwind(UNW_FLAG_EHANDLER, image_base, pc, entry, out_unwound,
+                       &handler_data, &establisher_frame, nullptr);
+  if (handler == nullptr) {
+    return false;
+  }
+
+  DISPATCHER_CONTEXT disp;
+  OPENSSL_memset(&disp, 0, sizeof(disp));
+  disp.ControlPc = pc;
+  disp.ImageBase = image_base;
+  disp.FunctionEntry = entry;
+  disp.EstablisherFrame = establisher_frame;
+  disp.ContextRecord = out_unwound;
+  disp.LanguageHandler = handler;
+  disp.HandlerData = handler_data;
+  handler(record, reinterpret_cast<void *>(establisher_frame),
+          &exception_context, &disp);
+  return true;
+}
+#endif  // SUPPORTS_SEH_HANDLER_TEST
 
 }  // namespace abi_test

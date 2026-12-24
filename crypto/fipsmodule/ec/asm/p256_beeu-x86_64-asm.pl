@@ -148,6 +148,7 @@ $code.=<<___;
 ___
 
 $code.=<<___  if($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 .type beeu_mod_inverse_vartime,\@function
 .hidden beeu_mod_inverse_vartime
@@ -399,6 +400,7 @@ beeu_mod_inverse_vartime:
 .cfi_endproc
 
 .size beeu_mod_inverse_vartime, .-beeu_mod_inverse_vartime
+#endif
 ___
 
 print $code;

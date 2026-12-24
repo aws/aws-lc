@@ -208,7 +208,6 @@ $movkey = $PREFIX eq "aes_hw" ? "movups" : "movups";
 		("%rdi","%rsi","%rdx","%rcx");	# Unix order
 
 $code=".text\n";
-$code.=".extern	OPENSSL_ia32cap_P\n";
 
 $rounds="%eax";	# input to and changed by aesni_[en|de]cryptN !!!
 # this is natural Unix argument order for public $PREFIX_[ecb|cbc]_encrypt ...
@@ -946,12 +945,14 @@ $code.=<<___;
 ___
 $code.=<<___ if ($win64);
 	movaps	(%rsp),%xmm6
-	movaps	%xmm0,(%rsp)		# clear stack
 	movaps	0x10(%rsp),%xmm7
-	movaps	%xmm0,0x10(%rsp)
 	movaps	0x20(%rsp),%xmm8
-	movaps	%xmm0,0x20(%rsp)
 	movaps	0x30(%rsp),%xmm9
+.Lecb_xmm_restored:
+	# Keep every saved register intact until all restores have completed.
+	movaps	%xmm0,(%rsp)		# clear stack
+	movaps	%xmm0,0x10(%rsp)
+	movaps	%xmm0,0x20(%rsp)
 	movaps	%xmm0,0x30(%rsp)
 	lea	0x58(%rsp),%rsp
 .Lecb_enc_ret:
@@ -1621,24 +1622,26 @@ $code.=<<___ if (!$win64);
 ___
 $code.=<<___ if ($win64);
 	movaps	-0xa8($key_),%xmm6
-	movaps	%xmm0,-0xa8($key_)		# clear stack
 	movaps	-0x98($key_),%xmm7
-	movaps	%xmm0,-0x98($key_)
 	movaps	-0x88($key_),%xmm8
-	movaps	%xmm0,-0x88($key_)
 	movaps	-0x78($key_),%xmm9
-	movaps	%xmm0,-0x78($key_)
 	movaps	-0x68($key_),%xmm10
-	movaps	%xmm0,-0x68($key_)
 	movaps	-0x58($key_),%xmm11
-	movaps	%xmm0,-0x58($key_)
 	movaps	-0x48($key_),%xmm12
-	movaps	%xmm0,-0x48($key_)
 	movaps	-0x38($key_),%xmm13
-	movaps	%xmm0,-0x38($key_)
 	movaps	-0x28($key_),%xmm14
-	movaps	%xmm0,-0x28($key_)
 	movaps	-0x18($key_),%xmm15
+.Lctr32_xmm_restored:
+	# Keep every saved register intact until all restores have completed.
+	movaps	%xmm0,-0xa8($key_)		# clear stack
+	movaps	%xmm0,-0x98($key_)
+	movaps	%xmm0,-0x88($key_)
+	movaps	%xmm0,-0x78($key_)
+	movaps	%xmm0,-0x68($key_)
+	movaps	%xmm0,-0x58($key_)
+	movaps	%xmm0,-0x48($key_)
+	movaps	%xmm0,-0x38($key_)
+	movaps	%xmm0,-0x28($key_)
 	movaps	%xmm0,-0x18($key_)
 	movaps	%xmm0,0x00(%rsp)
 	movaps	%xmm0,0x10(%rsp)
@@ -2119,24 +2122,26 @@ $code.=<<___ if (!$win64);
 ___
 $code.=<<___ if ($win64);
 	movaps	-0xa8(%r11),%xmm6
-	movaps	%xmm0,-0xa8(%r11)		# clear stack
 	movaps	-0x98(%r11),%xmm7
-	movaps	%xmm0,-0x98(%r11)
 	movaps	-0x88(%r11),%xmm8
-	movaps	%xmm0,-0x88(%r11)
 	movaps	-0x78(%r11),%xmm9
-	movaps	%xmm0,-0x78(%r11)
 	movaps	-0x68(%r11),%xmm10
-	movaps	%xmm0,-0x68(%r11)
 	movaps	-0x58(%r11),%xmm11
-	movaps	%xmm0,-0x58(%r11)
 	movaps	-0x48(%r11),%xmm12
-	movaps	%xmm0,-0x48(%r11)
 	movaps	-0x38(%r11),%xmm13
-	movaps	%xmm0,-0x38(%r11)
 	movaps	-0x28(%r11),%xmm14
-	movaps	%xmm0,-0x28(%r11)
 	movaps	-0x18(%r11),%xmm15
+.Lxts_enc_xmm_restored:
+	# Keep every saved register intact until all restores have completed.
+	movaps	%xmm0,-0xa8(%r11)		# clear stack
+	movaps	%xmm0,-0x98(%r11)
+	movaps	%xmm0,-0x88(%r11)
+	movaps	%xmm0,-0x78(%r11)
+	movaps	%xmm0,-0x68(%r11)
+	movaps	%xmm0,-0x58(%r11)
+	movaps	%xmm0,-0x48(%r11)
+	movaps	%xmm0,-0x38(%r11)
+	movaps	%xmm0,-0x28(%r11)
 	movaps	%xmm0,-0x18(%r11)
 	movaps	%xmm0,0x00(%rsp)
 	movaps	%xmm0,0x10(%rsp)
@@ -2629,24 +2634,26 @@ $code.=<<___ if (!$win64);
 ___
 $code.=<<___ if ($win64);
 	movaps	-0xa8(%r11),%xmm6
-	movaps	%xmm0,-0xa8(%r11)		# clear stack
 	movaps	-0x98(%r11),%xmm7
-	movaps	%xmm0,-0x98(%r11)
 	movaps	-0x88(%r11),%xmm8
-	movaps	%xmm0,-0x88(%r11)
 	movaps	-0x78(%r11),%xmm9
-	movaps	%xmm0,-0x78(%r11)
 	movaps	-0x68(%r11),%xmm10
-	movaps	%xmm0,-0x68(%r11)
 	movaps	-0x58(%r11),%xmm11
-	movaps	%xmm0,-0x58(%r11)
 	movaps	-0x48(%r11),%xmm12
-	movaps	%xmm0,-0x48(%r11)
 	movaps	-0x38(%r11),%xmm13
-	movaps	%xmm0,-0x38(%r11)
 	movaps	-0x28(%r11),%xmm14
-	movaps	%xmm0,-0x28(%r11)
 	movaps	-0x18(%r11),%xmm15
+.Lxts_dec_xmm_restored:
+	# Keep every saved register intact until all restores have completed.
+	movaps	%xmm0,-0xa8(%r11)		# clear stack
+	movaps	%xmm0,-0x98(%r11)
+	movaps	%xmm0,-0x88(%r11)
+	movaps	%xmm0,-0x78(%r11)
+	movaps	%xmm0,-0x68(%r11)
+	movaps	%xmm0,-0x58(%r11)
+	movaps	%xmm0,-0x48(%r11)
+	movaps	%xmm0,-0x38(%r11)
+	movaps	%xmm0,-0x28(%r11)
 	movaps	%xmm0,-0x18(%r11)
 	movaps	%xmm0,0x00(%rsp)
 	movaps	%xmm0,0x10(%rsp)
@@ -3132,24 +3139,26 @@ $code.=<<___;
 ___
 $code.=<<___ if ($win64);
 	movaps	0x10(%rsp),%xmm6
-	movaps	%xmm0,0x10(%rsp)	# clear stack
 	movaps	0x20(%rsp),%xmm7
-	movaps	%xmm0,0x20(%rsp)
 	movaps	0x30(%rsp),%xmm8
-	movaps	%xmm0,0x30(%rsp)
 	movaps	0x40(%rsp),%xmm9
-	movaps	%xmm0,0x40(%rsp)
 	movaps	0x50(%rsp),%xmm10
-	movaps	%xmm0,0x50(%rsp)
 	movaps	0x60(%rsp),%xmm11
-	movaps	%xmm0,0x60(%rsp)
 	movaps	0x70(%rsp),%xmm12
-	movaps	%xmm0,0x70(%rsp)
 	movaps	0x80(%rsp),%xmm13
-	movaps	%xmm0,0x80(%rsp)
 	movaps	0x90(%rsp),%xmm14
-	movaps	%xmm0,0x90(%rsp)
 	movaps	0xa0(%rsp),%xmm15
+.Lcbc_dec_xmm_restored:
+	# Keep every saved register intact until all restores have completed.
+	movaps	%xmm0,0x10(%rsp)	# clear stack
+	movaps	%xmm0,0x20(%rsp)
+	movaps	%xmm0,0x30(%rsp)
+	movaps	%xmm0,0x40(%rsp)
+	movaps	%xmm0,0x50(%rsp)
+	movaps	%xmm0,0x60(%rsp)
+	movaps	%xmm0,0x70(%rsp)
+	movaps	%xmm0,0x80(%rsp)
+	movaps	%xmm0,0x90(%rsp)
 	movaps	%xmm0,0xa0(%rsp)
 ___
 $code.=<<___;
@@ -3163,65 +3172,58 @@ $code.=<<___;
 .size	${PREFIX}_cbc_encrypt,.-${PREFIX}_cbc_encrypt
 ___
 }
-# int ${PREFIX}_set_decrypt_key(const unsigned char *inp,
-#				int bits, AES_KEY *key)
+# void ${PREFIX}_encrypt_key_to_decrypt_key(AES_KEY *key)
 #
-# input:	$inp	user-supplied key
-#		$bits	$inp length in bits
-#		$key	pointer to key schedule
-# output:	%eax	0 denoting success, -1 or -2 - failure (see C)
-#		*$key	key schedule
+# input:	$key	pointer to an encryption key schedule
+# output:	*$key	the corresponding decryption key schedule
 #
-{ my ($inp,$bits,$key) = @_4args;
-  $bits =~ s/%r/%e/;
+{ my ($key,$rounds,$tmp) = @_4args;
+  $rounds =~ s/%r/%e/;
 
 $code.=<<___;
-.globl	${PREFIX}_set_decrypt_key
-.type	${PREFIX}_set_decrypt_key,\@abi-omnipotent
+.globl	${PREFIX}_encrypt_key_to_decrypt_key
+.type	${PREFIX}_encrypt_key_to_decrypt_key,\@abi-omnipotent
 .align	16
-${PREFIX}_set_decrypt_key:
+${PREFIX}_encrypt_key_to_decrypt_key:
 .cfi_startproc
 	_CET_ENDBR
-	.byte	0x48,0x83,0xEC,0x08	# sub rsp,8
-.cfi_adjust_cfa_offset	8
-	call	__aesni_set_encrypt_key
-	shl	\$4,$bits		# rounds-1 after _aesni_set_encrypt_key
-	test	%eax,%eax
-	jnz	.Ldec_key_ret
-	lea	16($key,$bits),$inp	# points at the end of key schedule
+	mov	240($key),$rounds
+	shl	\$4,$rounds
+
+	lea	16($key,$rounds),$tmp	# points at the end of key schedule
 
 	$movkey	($key),%xmm0		# just swap
-	$movkey	($inp),%xmm1
-	$movkey	%xmm0,($inp)
+	$movkey	($tmp),%xmm1
+	$movkey	%xmm0,($tmp)
 	$movkey	%xmm1,($key)
 	lea	16($key),$key
-	lea	-16($inp),$inp
+	lea	-16($tmp),$tmp
 
 .Ldec_key_inverse:
 	$movkey	($key),%xmm0		# swap and inverse
-	$movkey	($inp),%xmm1
+	$movkey	($tmp),%xmm1
 	aesimc	%xmm0,%xmm0
 	aesimc	%xmm1,%xmm1
 	lea	16($key),$key
-	lea	-16($inp),$inp
-	$movkey	%xmm0,16($inp)
+	lea	-16($tmp),$tmp
+	$movkey	%xmm0,16($tmp)
 	$movkey	%xmm1,-16($key)
-	cmp	$key,$inp
+	cmp	$key,$tmp
 	ja	.Ldec_key_inverse
 
 	$movkey	($key),%xmm0		# inverse middle
 	aesimc	%xmm0,%xmm0
 	pxor	%xmm1,%xmm1
-	$movkey	%xmm0,($inp)
+	$movkey	%xmm0,($tmp)
 	pxor	%xmm0,%xmm0
-.Ldec_key_ret:
-	add	\$8,%rsp
-.cfi_adjust_cfa_offset	-8
 	ret
 .cfi_endproc
-.LSEH_end_set_decrypt_key:
-.size	${PREFIX}_set_decrypt_key,.-${PREFIX}_set_decrypt_key
+.size	${PREFIX}_encrypt_key_to_decrypt_key,.-${PREFIX}_encrypt_key_to_decrypt_key
 ___
+}
+
+{ my ($inp,$bits,$key) = @_4args;
+  $bits =~ s/%r/%e/;
 
 # This is based on submission from Intel by
 #	Huang Ying
@@ -3231,28 +3233,24 @@ ___
 # Aggressively optimized in respect to aeskeygenassist's critical path
 # and is contained in %xmm0-5 to meet Win64 ABI requirement.
 #
-# int ${PREFIX}_set_encrypt_key(const unsigned char *inp,
+# int ${PREFIX}_set_encrypt_key_base(const unsigned char *inp,
 #				int bits, AES_KEY * const key);
 #
 # input:	$inp	user-supplied key
 #		$bits	$inp length in bits
 #		$key	pointer to key schedule
 # output:	%eax	0 denoting success, -1 or -2 - failure (see C)
-#		$bits	rounds-1 (used in aesni_set_decrypt_key)
 #		*$key	key schedule
-#		$key	pointer to key schedule (used in
-#			aesni_set_decrypt_key)
 #
 # Subroutine is frame-less, which means that only volatile registers
 # are used. Note that it's declared "abi-omnipotent", which means that
 # amount of volatile registers is smaller on Windows.
 #
 $code.=<<___;
-.globl	${PREFIX}_set_encrypt_key
-.type	${PREFIX}_set_encrypt_key,\@abi-omnipotent
+.globl	${PREFIX}_set_encrypt_key_base
+.type	${PREFIX}_set_encrypt_key_base,\@abi-omnipotent
 .align	16
-${PREFIX}_set_encrypt_key:
-__aesni_set_encrypt_key:
+${PREFIX}_set_encrypt_key_base:
 .cfi_startproc
 	_CET_ENDBR
 	.byte	0x48,0x83,0xEC,0x08	# sub rsp,8
@@ -3265,9 +3263,6 @@ __aesni_set_encrypt_key:
 
 	movups	($inp),%xmm0		# pull first 128 bits of *userKey
 	xorps	%xmm4,%xmm4		# low dword of xmm4 is assumed 0
-	leaq	OPENSSL_ia32cap_P(%rip),%r10
-	movl	4(%r10),%r10d
-	and	\$`1<<28|1<<11`,%r10d	# AVX and XOP bits
 	lea	16($key),%rax		# %rax is used as modifiable copy of $key
 	cmp	\$256,$bits
 	je	.L14rounds
@@ -3278,8 +3273,6 @@ __aesni_set_encrypt_key:
 
 .L10rounds:
 	mov	\$9,$bits			# 10 rounds for 128-bit key
-	cmp	\$`1<<28`,%r10d			# AVX, bit no XOP
-	je	.L10rounds_alt
 
 	$movkey	%xmm0,($key)			# round 0
 	aeskeygenassist	\$0x1,%xmm0,%xmm1	# round 1
@@ -3308,78 +3301,9 @@ __aesni_set_encrypt_key:
 	jmp	.Lenc_key_ret
 
 .align	16
-.L10rounds_alt:
-	movdqa	.Lkey_rotate(%rip),%xmm5
-	mov	\$8,%r10d
-	movdqa	.Lkey_rcon1(%rip),%xmm4
-	movdqa	%xmm0,%xmm2
-	movdqu	%xmm0,($key)
-	jmp	.Loop_key128
-
-.align	16
-.Loop_key128:
-	pshufb		%xmm5,%xmm0
-	aesenclast	%xmm4,%xmm0
-	pslld		\$1,%xmm4
-	lea		16(%rax),%rax
-
-	movdqa		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm3,%xmm2
-
-	pxor		%xmm2,%xmm0
-	movdqu		%xmm0,-16(%rax)
-	movdqa		%xmm0,%xmm2
-
-	dec	%r10d
-	jnz	.Loop_key128
-
-	movdqa		.Lkey_rcon1b(%rip),%xmm4
-
-	pshufb		%xmm5,%xmm0
-	aesenclast	%xmm4,%xmm0
-	pslld		\$1,%xmm4
-
-	movdqa		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm3,%xmm2
-
-	pxor		%xmm2,%xmm0
-	movdqu		%xmm0,(%rax)
-
-	movdqa		%xmm0,%xmm2
-	pshufb		%xmm5,%xmm0
-	aesenclast	%xmm4,%xmm0
-
-	movdqa		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm2,%xmm3
-	pslldq		\$4,%xmm2
-	pxor		%xmm3,%xmm2
-
-	pxor		%xmm2,%xmm0
-	movdqu		%xmm0,16(%rax)
-
-	mov	$bits,96(%rax)	# 240($key)
-	xor	%eax,%eax
-	jmp	.Lenc_key_ret
-
-.align	16
 .L12rounds:
 	movq	16($inp),%xmm2			# remaining 1/3 of *userKey
 	mov	\$11,$bits			# 12 rounds for 192
-	cmp	\$`1<<28`,%r10d			# AVX, but no XOP
-	je	.L12rounds_alt
 
 	$movkey	%xmm0,($key)			# round 0
 	aeskeygenassist	\$0x1,%xmm2,%xmm1	# round 1,2
@@ -3404,53 +3328,10 @@ __aesni_set_encrypt_key:
 	jmp	.Lenc_key_ret
 
 .align	16
-.L12rounds_alt:
-	movdqa	.Lkey_rotate192(%rip),%xmm5
-	movdqa	.Lkey_rcon1(%rip),%xmm4
-	mov	\$8,%r10d
-	movdqu	%xmm0,($key)
-	jmp	.Loop_key192
-
-.align	16
-.Loop_key192:
-	movq		%xmm2,0(%rax)
-	movdqa		%xmm2,%xmm1
-	pshufb		%xmm5,%xmm2
-	aesenclast	%xmm4,%xmm2
-	pslld		\$1, %xmm4
-	lea		24(%rax),%rax
-
-	movdqa		%xmm0,%xmm3
-	pslldq		\$4,%xmm0
-	pxor		%xmm0,%xmm3
-	pslldq		\$4,%xmm0
-	pxor		%xmm0,%xmm3
-	pslldq		\$4,%xmm0
-	pxor		%xmm3,%xmm0
-
-	pshufd		\$0xff,%xmm0,%xmm3
-	pxor		%xmm1,%xmm3
-	pslldq		\$4,%xmm1
-	pxor		%xmm1,%xmm3
-
-	pxor		%xmm2,%xmm0
-	pxor		%xmm3,%xmm2
-	movdqu		%xmm0,-16(%rax)
-
-	dec	%r10d
-	jnz	.Loop_key192
-
-	mov	$bits,32(%rax)	# 240($key)
-	xor	%eax,%eax
-	jmp	.Lenc_key_ret
-
-.align	16
 .L14rounds:
 	movups	16($inp),%xmm2			# remaining half of *userKey
 	mov	\$13,$bits			# 14 rounds for 256
 	lea	16(%rax),%rax
-	cmp	\$`1<<28`,%r10d			# AVX, but no XOP
-	je	.L14rounds_alt
 
 	$movkey	%xmm0,($key)			# round 0
 	$movkey	%xmm2,16($key)			# round 1
@@ -3486,60 +3367,6 @@ __aesni_set_encrypt_key:
 	jmp	.Lenc_key_ret
 
 .align	16
-.L14rounds_alt:
-	movdqa	.Lkey_rotate(%rip),%xmm5
-	movdqa	.Lkey_rcon1(%rip),%xmm4
-	mov	\$7,%r10d
-	movdqu	%xmm0,0($key)
-	movdqa	%xmm2,%xmm1
-	movdqu	%xmm2,16($key)
-	jmp	.Loop_key256
-
-.align	16
-.Loop_key256:
-	pshufb		%xmm5,%xmm2
-	aesenclast	%xmm4,%xmm2
-
-	movdqa		%xmm0,%xmm3
-	pslldq		\$4,%xmm0
-	pxor		%xmm0,%xmm3
-	pslldq		\$4,%xmm0
-	pxor		%xmm0,%xmm3
-	pslldq		\$4,%xmm0
-	pxor		%xmm3,%xmm0
-	pslld		\$1,%xmm4
-
-	pxor		%xmm2,%xmm0
-	movdqu		%xmm0,(%rax)
-
-	dec	%r10d
-	jz	.Ldone_key256
-
-	pshufd		\$0xff,%xmm0,%xmm2
-	pxor		%xmm3,%xmm3
-	aesenclast	%xmm3,%xmm2
-
-	movdqa		%xmm1,%xmm3
-	pslldq		\$4,%xmm1
-	pxor		%xmm1,%xmm3
-	pslldq		\$4,%xmm1
-	pxor		%xmm1,%xmm3
-	pslldq		\$4,%xmm1
-	pxor		%xmm3,%xmm1
-
-	pxor		%xmm1,%xmm2
-	movdqu		%xmm2,16(%rax)
-	lea		32(%rax),%rax
-	movdqa		%xmm2,%xmm1
-
-	jmp	.Loop_key256
-
-.Ldone_key256:
-	mov	$bits,16(%rax)	# 240($key)
-	xor	%eax,%eax
-	jmp	.Lenc_key_ret
-
-.align	16
 .Lbad_keybits:
 	mov	\$-2,%rax
 .Lenc_key_ret:
@@ -3553,9 +3380,15 @@ __aesni_set_encrypt_key:
 .cfi_adjust_cfa_offset	-8
 	ret
 .cfi_endproc
-.LSEH_end_set_encrypt_key:
-
+.LSEH_end_set_encrypt_key_base:
+.size	${PREFIX}_set_encrypt_key_base,.-${PREFIX}_set_encrypt_key_base
+
 .align	16
+# The .Lkey_expansion_* helpers below are only reached by |call| from
+# ${PREFIX}_set_encrypt_key_base, so they run with one more return address on
+# the stack than its body. Without an FDE saying so, unwinding out of them fails.
+.cfi_startproc
+.cfi_def_cfa_offset	24
 .Lkey_expansion_128:
 	$movkey	%xmm0,(%rax)
 	lea	16(%rax),%rax
@@ -3623,8 +3456,208 @@ __aesni_set_encrypt_key:
 	shufps	\$0b10101010,%xmm1,%xmm1	# critical path
 	xorps	%xmm1,%xmm2
 	ret
-.size	${PREFIX}_set_encrypt_key,.-${PREFIX}_set_encrypt_key
-.size	__aesni_set_encrypt_key,.-__aesni_set_encrypt_key
+.cfi_endproc
+
+.globl	${PREFIX}_set_encrypt_key_alt
+.type	${PREFIX}_set_encrypt_key_alt,\@abi-omnipotent
+.align	16
+${PREFIX}_set_encrypt_key_alt:
+.cfi_startproc
+	_CET_ENDBR
+	mov	\$-1,%rax
+	test	$inp,$inp
+	jz	.Lenc_key_ret_alt
+	test	$key,$key
+	jz	.Lenc_key_ret_alt
+
+	movups	($inp),%xmm0		# pull first 128 bits of *userKey
+	lea	16($key),%rax		# %rax is used as modifiable copy of $key
+	cmp	\$256,$bits
+	je	.L14rounds_alt
+	cmp	\$192,$bits
+	je	.L12rounds_alt
+	cmp	\$128,$bits
+	jne	.Lbad_keybits_alt
+
+	mov	\$9,$bits			# 10 rounds for 128-bit key
+	movdqa	.Lkey_rotate(%rip),%xmm5
+	mov	\$8,%r10d
+	movdqa	.Lkey_rcon1(%rip),%xmm4
+	movdqa	%xmm0,%xmm2
+	movdqu	%xmm0,($key)
+	jmp	.Loop_key128
+
+.align	16
+.Loop_key128:
+	pshufb		%xmm5,%xmm0
+	aesenclast	%xmm4,%xmm0
+	pslld		\$1,%xmm4
+	lea		16(%rax),%rax
+
+	movdqa		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm3,%xmm2
+
+	pxor		%xmm2,%xmm0
+	movdqu		%xmm0,-16(%rax)
+	movdqa		%xmm0,%xmm2
+
+	dec	%r10d
+	jnz	.Loop_key128
+
+	movdqa		.Lkey_rcon1b(%rip),%xmm4
+
+	pshufb		%xmm5,%xmm0
+	aesenclast	%xmm4,%xmm0
+	pslld		\$1,%xmm4
+
+	movdqa		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm3,%xmm2
+
+	pxor		%xmm2,%xmm0
+	movdqu		%xmm0,(%rax)
+
+	movdqa		%xmm0,%xmm2
+	pshufb		%xmm5,%xmm0
+	aesenclast	%xmm4,%xmm0
+
+	movdqa		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm2,%xmm3
+	pslldq		\$4,%xmm2
+	pxor		%xmm3,%xmm2
+
+	pxor		%xmm2,%xmm0
+	movdqu		%xmm0,16(%rax)
+
+	mov	$bits,96(%rax)	# 240($key)
+	xor	%eax,%eax
+	jmp	.Lenc_key_ret_alt
+
+.align	16
+.L12rounds_alt:
+	movq	16($inp),%xmm2			# remaining 1/3 of *userKey
+	mov	\$11,$bits			# 12 rounds for 192
+	movdqa	.Lkey_rotate192(%rip),%xmm5
+	movdqa	.Lkey_rcon1(%rip),%xmm4
+	mov	\$8,%r10d
+	movdqu	%xmm0,($key)
+	jmp	.Loop_key192
+
+.align	16
+.Loop_key192:
+	movq		%xmm2,0(%rax)
+	movdqa		%xmm2,%xmm1
+	pshufb		%xmm5,%xmm2
+	aesenclast	%xmm4,%xmm2
+	pslld		\$1, %xmm4
+	lea		24(%rax),%rax
+
+	movdqa		%xmm0,%xmm3
+	pslldq		\$4,%xmm0
+	pxor		%xmm0,%xmm3
+	pslldq		\$4,%xmm0
+	pxor		%xmm0,%xmm3
+	pslldq		\$4,%xmm0
+	pxor		%xmm3,%xmm0
+
+	pshufd		\$0xff,%xmm0,%xmm3
+	pxor		%xmm1,%xmm3
+	pslldq		\$4,%xmm1
+	pxor		%xmm1,%xmm3
+
+	pxor		%xmm2,%xmm0
+	pxor		%xmm3,%xmm2
+	movdqu		%xmm0,-16(%rax)
+
+	dec	%r10d
+	jnz	.Loop_key192
+
+	mov	$bits,32(%rax)	# 240($key)
+	xor	%eax,%eax
+	jmp	.Lenc_key_ret_alt
+
+.align	16
+.L14rounds_alt:
+	movups	16($inp),%xmm2			# remaining half of *userKey
+	mov	\$13,$bits			# 14 rounds for 256
+	lea	16(%rax),%rax
+	movdqa	.Lkey_rotate(%rip),%xmm5
+	movdqa	.Lkey_rcon1(%rip),%xmm4
+	mov	\$7,%r10d
+	movdqu	%xmm0,0($key)
+	movdqa	%xmm2,%xmm1
+	movdqu	%xmm2,16($key)
+	jmp	.Loop_key256
+
+.align	16
+.Loop_key256:
+	pshufb		%xmm5,%xmm2
+	aesenclast	%xmm4,%xmm2
+
+	movdqa		%xmm0,%xmm3
+	pslldq		\$4,%xmm0
+	pxor		%xmm0,%xmm3
+	pslldq		\$4,%xmm0
+	pxor		%xmm0,%xmm3
+	pslldq		\$4,%xmm0
+	pxor		%xmm3,%xmm0
+	pslld		\$1,%xmm4
+
+	pxor		%xmm2,%xmm0
+	movdqu		%xmm0,(%rax)
+
+	dec	%r10d
+	jz	.Ldone_key256
+
+	pshufd		\$0xff,%xmm0,%xmm2
+	pxor		%xmm3,%xmm3
+	aesenclast	%xmm3,%xmm2
+
+	movdqa		%xmm1,%xmm3
+	pslldq		\$4,%xmm1
+	pxor		%xmm1,%xmm3
+	pslldq		\$4,%xmm1
+	pxor		%xmm1,%xmm3
+	pslldq		\$4,%xmm1
+	pxor		%xmm3,%xmm1
+
+	pxor		%xmm1,%xmm2
+	movdqu		%xmm2,16(%rax)
+	lea		32(%rax),%rax
+	movdqa		%xmm2,%xmm1
+
+	jmp	.Loop_key256
+
+.Ldone_key256:
+	mov	$bits,16(%rax)	# 240($key)
+	xor	%eax,%eax
+	jmp	.Lenc_key_ret_alt
+
+.align	16
+.Lbad_keybits_alt:
+	mov	\$-2,%rax
+.Lenc_key_ret_alt:
+	pxor	%xmm0,%xmm0
+	pxor	%xmm1,%xmm1
+	pxor	%xmm2,%xmm2
+	pxor	%xmm3,%xmm3
+	pxor	%xmm4,%xmm4
+	pxor	%xmm5,%xmm5
+	ret
+.cfi_endproc
+.size	${PREFIX}_set_encrypt_key_alt,.-${PREFIX}_set_encrypt_key_alt
 ___
 }
 
@@ -3667,9 +3700,12 @@ $code.=<<___;
 .extern	__imp_RtlVirtualUnwind
 ___
 $code.=<<___ if ($PREFIX eq "aes_hw");
-.type	ecb_ccm64_se_handler,\@abi-omnipotent
+# ECB clears its save area after restoring the non-volatile XMMs. HandlerData
+# distinguishes that cleanup from the body, where all saves remain intact, and
+# from the final epilogue, where Rsp has already been restored.
+.type	ecb_se_handler,\@abi-omnipotent
 .align	16
-ecb_ccm64_se_handler:
+ecb_se_handler:
 	push	%rsi
 	push	%rdi
 	push	%rbx
@@ -3687,27 +3723,37 @@ ecb_ccm64_se_handler:
 	mov	8($disp),%rsi		# disp->ImageBase
 	mov	56($disp),%r11		# disp->HandlerData
 
-	mov	0(%r11),%r10d		# HandlerData[0]
-	lea	(%rsi,%r10),%r10	# prologue label
-	cmp	%r10,%rbx		# context->Rip<prologue label
+	mov	0(%r11),%r10d		# HandlerData[0]: body
+	lea	(%rsi,%r10),%r10
+	cmp	%r10,%rbx		# context->Rip<body label
 	jb	.Lcommon_seh_tail
 
 	mov	152($context),%rax	# pull context->Rsp
 
-	mov	4(%r11),%r10d		# HandlerData[1]
-	lea	(%rsi,%r10),%r10	# epilogue label
+	mov	8(%r11),%r10d		# HandlerData[2]: epilogue
+	lea	(%rsi,%r10),%r10
 	cmp	%r10,%rbx		# context->Rip>=epilogue label
 	jae	.Lcommon_seh_tail
+
+	mov	4(%r11),%r10d		# HandlerData[1]: XMM restores complete
+	lea	(%rsi,%r10),%r10
+	cmp	%r10,%rbx
+	jae	.Lecb_seh_no_xmm	# preserve the already restored registers
 
 	lea	0(%rax),%rsi		# %xmm save area
 	lea	512($context),%rdi	# &context.Xmm6
 	mov	\$8,%ecx		# 4*sizeof(%xmm0)/sizeof(%rax)
 	.long	0xa548f3fc		# cld; rep movsq
+
+.Lecb_seh_no_xmm:
 	lea	0x58(%rax),%rax		# adjust stack pointer
 
 	jmp	.Lcommon_seh_tail
-.size	${PREFIX}_ccm64_se_handler,.-${PREFIX}_ccm64_se_handler
+.size	ecb_se_handler,.-ecb_se_handler
 
+# CTR32 and XTS clear their save areas after restoring the non-volatile XMMs.
+# HandlerData distinguishes that cleanup from the body, where all saves remain
+# intact, and from the final epilogue, where Rsp has already been restored.
 .type	ctr_xts_se_handler,\@abi-omnipotent
 .align	16
 ctr_xts_se_handler:
@@ -3722,33 +3768,35 @@ ctr_xts_se_handler:
 	pushfq
 	sub	\$64,%rsp
 
-	mov	120($context),%rax	# pull context->Rax
-	mov	248($context),%rbx	# pull context->Rip
-
+	mov	120($context),%rax	# original Rsp before the body
+	mov	248($context),%rbx	# context->Rip
 	mov	8($disp),%rsi		# disp->ImageBase
 	mov	56($disp),%r11		# disp->HandlerData
-
-	mov	0(%r11),%r10d		# HandlerData[0]
-	lea	(%rsi,%r10),%r10	# prologue lable
-	cmp	%r10,%rbx		# context->Rip<prologue label
+	mov	0(%r11),%r10d		# HandlerData[0]: body
+	lea	(%rsi,%r10),%r10
+	cmp	%r10,%rbx
 	jb	.Lcommon_seh_tail
 
-	mov	152($context),%rax	# pull context->Rsp
-
-	mov	4(%r11),%r10d		# HandlerData[1]
-	lea	(%rsi,%r10),%r10	# epilogue label
-	cmp	%r10,%rbx		# context->Rip>=epilogue label
+	mov	152($context),%rax	# current Rsp in the final epilogue
+	mov	8(%r11),%r10d		# HandlerData[2]: epilogue
+	lea	(%rsi,%r10),%r10
+	cmp	%r10,%rbx
 	jae	.Lcommon_seh_tail
 
-	mov	208($context),%rax	# pull context->R11
+	mov	4(%r11),%r10d		# HandlerData[1]: XMM restores complete
+	lea	(%rsi,%r10),%r10
+	mov	208($context),%rax	# original Rsp from context->R11
+	cmp	%r10,%rbx
+	jae	.Lctr_xts_seh_no_xmm		# preserve the already restored registers
 
-	lea	-0xa8(%rax),%rsi	# %xmm save area
-	lea	512($context),%rdi	# & context.Xmm6
-	mov	\$20,%ecx		# 10*sizeof(%xmm0)/sizeof(%rax)
+	lea	-0xa8(%rax),%rsi	# intact XMM save area
+	lea	512($context),%rdi	# &context.Xmm6
+	mov	\$20,%ecx		# ten 16-byte registers
 	.long	0xa548f3fc		# cld; rep movsq
 
-	mov	-8(%rax),%rbp		# restore saved %rbp
-	mov	%rbp,160($context)	# restore context->Rbp
+.Lctr_xts_seh_no_xmm:
+	mov	-8(%rax),%rbp
+	mov	%rbp,160($context)
 	jmp	.Lcommon_seh_tail
 .size	ctr_xts_se_handler,.-ctr_xts_se_handler
 
@@ -3848,11 +3896,18 @@ cbc_se_handler:
 	cmp	%r10,%rbx		# context->Rip>="epilogue" label
 	jae	.Lcommon_seh_tail
 
+	# The decrypt epilogue clears its save area after restoring the
+	# non-volatile XMMs, so only copy them while the saves are intact.
+	lea	.Lcbc_dec_xmm_restored(%rip),%r10
+	cmp	%r10,%rbx		# context->Rip>=XMM restores complete
+	jae	.Lcbc_seh_no_xmm	# preserve the already restored registers
+
 	lea	16(%rax),%rsi		# %xmm save area
 	lea	512($context),%rdi	# &context.Xmm6
 	mov	\$20,%ecx		# 10*sizeof(%xmm0)/sizeof(%rax)
 	.long	0xa548f3fc		# cld; rep movsq
 
+.Lcbc_seh_no_xmm:
 	mov	208($context),%rax	# pull context->R11
 
 	mov	-8(%rax),%rbp		# restore saved %rbp
@@ -3909,18 +3964,22 @@ $code.=<<___ if ($PREFIX eq "aes_hw");
 	.rva	.LSEH_begin_${PREFIX}_ctr32_encrypt_blocks
 	.rva	.LSEH_end_${PREFIX}_ctr32_encrypt_blocks
 	.rva	.LSEH_info_ctr32
+
+	.rva	.LSEH_begin_${PREFIX}_xts_encrypt
+	.rva	.LSEH_end_${PREFIX}_xts_encrypt
+	.rva	.LSEH_info_xts_enc
+
+	.rva	.LSEH_begin_${PREFIX}_xts_decrypt
+	.rva	.LSEH_end_${PREFIX}_xts_decrypt
+	.rva	.LSEH_info_xts_dec
 ___
 $code.=<<___;
 	.rva	.LSEH_begin_${PREFIX}_cbc_encrypt
 	.rva	.LSEH_end_${PREFIX}_cbc_encrypt
 	.rva	.LSEH_info_cbc
 
-	.rva	${PREFIX}_set_decrypt_key
-	.rva	.LSEH_end_set_decrypt_key
-	.rva	.LSEH_info_key
-
-	.rva	${PREFIX}_set_encrypt_key
-	.rva	.LSEH_end_set_encrypt_key
+	.rva	${PREFIX}_set_encrypt_key_base
+	.rva	.LSEH_end_set_encrypt_key_base
 	.rva	.LSEH_info_key
 .section	.xdata
 .align	4
@@ -3928,13 +3987,23 @@ ___
 $code.=<<___ if ($PREFIX eq "aes_hw");
 .LSEH_info_ecb:
 	.byte	9,0,0,0
-	.rva	ecb_ccm64_se_handler
-	.rva	.Lecb_enc_body,.Lecb_enc_ret		# HandlerData[]
+	.rva	ecb_se_handler
+	.rva	.Lecb_enc_body,.Lecb_xmm_restored,.Lecb_enc_ret
 .align	4
 .LSEH_info_ctr32:
 	.byte	9,0,0,0
 	.rva	ctr_xts_se_handler
-	.rva	.Lctr32_body,.Lctr32_epilogue		# HandlerData[]
+	.rva	.Lctr32_body,.Lctr32_xmm_restored,.Lctr32_epilogue
+.align	4
+.LSEH_info_xts_enc:
+	.byte	9,0,0,0
+	.rva	ctr_xts_se_handler
+	.rva	.Lxts_enc_body,.Lxts_enc_xmm_restored,.Lxts_enc_epilogue
+.align	4
+.LSEH_info_xts_dec:
+	.byte	9,0,0,0
+	.rva	ctr_xts_se_handler
+	.rva	.Lxts_dec_body,.Lxts_dec_xmm_restored,.Lxts_dec_epilogue
 ___
 $code.=<<___;
 .align	4

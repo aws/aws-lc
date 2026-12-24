@@ -37,7 +37,16 @@ bool ParseOrderedKeyValueArguments(ordered_args_map_t &out_args,
 
     if (templ == nullptr) {
       if (::IsFlag(arg)) {
-        fprintf(stderr, "Unknown flag: %s\n", arg.c_str());
+        // Print only the name of a -name=value argument, since the value may
+        // be a key or password.
+        const size_t equals = arg.find('=');
+        if (equals == std::string::npos) {
+          fprintf(stderr, "Unknown flag: %s\n", arg.c_str());
+        } else {
+          fprintf(stderr,
+                  "Unknown flag: %s (the -name=value form is not supported)\n",
+                  arg.substr(0, equals).c_str());
+        }
         return false;
       }
       extra_args.push_back(arg);

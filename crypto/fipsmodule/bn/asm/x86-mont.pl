@@ -40,12 +40,6 @@ open STDOUT,">$output";
 
 &asm_init($ARGV[0]);
 
-$sse2=1;
-
-&external_label("OPENSSL_ia32cap_P") if ($sse2);
-
-&function_begin("bn_mul_mont");
-
 $i="edx";
 $j="ecx";
 $ap="esi";	$tp="esi";		# overlapping variables!!!
@@ -63,6 +57,9 @@ $_sp=&DWP(4*6,"esp");
 $_bpend=&DWP(4*7,"esp");
 $frame=32;				# size of above frame rounded up to 16n
 
+# The two variants share this prologue and the tail below. Each gets its own
+# copy, so the capability check that used to pick between them lives in C now.
+sub mul_mont_prologue {
 	&xor	("eax","eax");
 	&mov	("edi",&wparam(5));	# int num
 	&cmp	("edi",4);
@@ -134,7 +131,11 @@ $frame=32;				# size of above frame rounded up to 16n
 	#&mov	($_num,$num);		# redundant as $num is not reused
 	&mov	($_sp,"edx");		# saved stack pointer!
 
-if($sse2) {
+}
+
+&function_begin("bn_mul_mont_sse2");
+&mul_mont_prologue();
+{
 $acc0="mm0";	# mmx register bank layout
 $acc1="mm1";
 $car0="mm2";
@@ -143,10 +144,6 @@ $mul0="mm4";
 $mul1="mm5";
 $temp="mm6";
 $mask="mm7";
-
-	&picmeup("eax","OPENSSL_ia32cap_P");
-	&bt	(&DWP(0,"eax"),26);
-	&jnc	(&label("non_sse2"));
 
 	&mov	("eax",-1);
 	&movd	($mask,"eax");		# mask 32 lower bits
@@ -289,9 +286,12 @@ $mask="mm7";
 
 	&emms	();				# done with mmx bank
 	&jmp	(&label("common_tail"));
-
-&set_label("non_sse2",16);
 }
+&mul_mont_tail();
+&function_end("bn_mul_mont_sse2");
+
+&function_begin("bn_mul_mont_nohw");
+&mul_mont_prologue();
 
 if (0) {
 	&mov	("esp",$_sp);
@@ -582,7 +582,10 @@ $sbit=$num;
 
 	&jmp	(&label("3rdmadd"));
 }
+&mul_mont_tail();
+&function_end("bn_mul_mont_nohw");
 
+sub mul_mont_tail {
 &set_label("common_tail",16);
 	&mov	($np,$_np);			# load modulus pointer
 	&mov	($rp,$_rp);			# load result pointer
@@ -619,7 +622,7 @@ $sbit=$num;
 	&mov	("esp",$_sp);		# pull saved stack pointer
 	&mov	("eax",1);
 &set_label("just_leave");
-&function_end("bn_mul_mont");
+}
 
 &asciz("Montgomery Multiplication for x86, CRYPTOGAMS by <appro\@openssl.org>");
 

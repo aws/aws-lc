@@ -613,6 +613,7 @@ L$done:
 _gcm_init_avx:
 
 _CET_ENDBR
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	vzeroupper
 
 	vmovdqu	(%rsi),%xmm2
@@ -718,6 +719,12 @@ L$init_start_avx:
 
 
 
+#endif
+#ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+	jmp	L$_init_clmul
+
+
+#endif
 .globl	_gcm_gmult_avx
 .private_extern _gcm_gmult_avx
 
@@ -735,6 +742,7 @@ _CET_ENDBR
 _gcm_ghash_avx:
 
 _CET_ENDBR
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	vzeroupper
 
 	vmovdqu	(%rdi),%xmm10
@@ -1109,6 +1117,12 @@ L$tail_no_xor_avx:
 
 
 
+#endif
+#ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+	jmp	L$_ghash_clmul
+
+
+#endif
 .section	__DATA,__const
 .p2align	6
 L$bswap_mask:

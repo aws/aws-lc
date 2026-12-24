@@ -146,5 +146,18 @@ TEST(OrderedArgsTest, ExistingExclusivityIsUnchanged) {
       args, extra, {"-sha256", "-sha512"}, kArguments));
 }
 
+// The value of an unknown -name=value argument may be a key or password, so
+// only its name is reported.
+TEST(OrderedArgsTest, UnknownFlagErrorOmitsValue) {
+  ordered_args_map_t args;
+  args_list_t extra;
+  testing::internal::CaptureStderr();
+  EXPECT_FALSE(
+      ParseOrderedKeyValueArguments(args, extra, {"-out=secret"}, kArguments));
+  const std::string err = testing::internal::GetCapturedStderr();
+  EXPECT_NE(std::string::npos, err.find("Unknown flag: -out (")) << err;
+  EXPECT_EQ(std::string::npos, err.find("secret")) << err;
+}
+
 }  // namespace
 }  // namespace ordered_args

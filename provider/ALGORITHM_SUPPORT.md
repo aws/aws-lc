@@ -34,7 +34,9 @@ None yet.
 
 ## Key Managements (`OSSL_OP_KEYMGMT`)
 
-None yet.
+| Family | Variants |
+|---|---|
+| RSA | `RSA`, `RSA-PSS` |
 
 ## Message Authentication Codes (`OSSL_OP_MAC`)
 
@@ -46,4 +48,6 @@ None yet.
 
 ## Signatures (`OSSL_OP_SIGNATURE`)
 
-None yet.
+| Family | Variants |
+|---|---|
+| RSA | `RSA` |

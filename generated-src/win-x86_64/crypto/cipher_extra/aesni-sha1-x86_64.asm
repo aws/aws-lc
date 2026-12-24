@@ -11,27 +11,7 @@ default	rel
 %include "openssl/boringssl_prefix_symbols_nasm.inc"
 section	.text code align=64
 
-EXTERN	OPENSSL_ia32cap_P
-
-global	aesni_cbc_sha1_enc
-
-ALIGN	32
-aesni_cbc_sha1_enc:
-
-
-	mov	r10d,DWORD[((OPENSSL_ia32cap_P+0))]
-	mov	r11,QWORD[((OPENSSL_ia32cap_P+4))]
-	bt	r11,61
-	jc	NEAR aesni_cbc_sha1_enc_shaext
-	and	r11d,268435456
-	and	r10d,1073741824
-	or	r10d,r11d
-	cmp	r10d,1342177280
-	je	NEAR aesni_cbc_sha1_enc_avx
-	jmp	NEAR aesni_cbc_sha1_enc_ssse3
-	DB	0F3h,0C3h		;repret
-
-
+global	aesni_cbc_sha1_enc_ssse3
 
 ALIGN	32
 aesni_cbc_sha1_enc_ssse3:
@@ -1438,6 +1418,8 @@ $L$epilogue_ssse3:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha1_enc_ssse3:
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+global	aesni_cbc_sha1_enc_avx
 
 ALIGN	32
 aesni_cbc_sha1_enc_avx:
@@ -2788,6 +2770,7 @@ $L$epilogue_avx:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_aesni_cbc_sha1_enc_avx:
+%endif
 section	.rdata rdata align=8
 ALIGN	64
 K_XX_XX:
@@ -2806,6 +2789,7 @@ K_XX_XX:
 section	.text
 
 ALIGN	64
+global	aesni_cbc_sha1_enc_shaext
 
 ALIGN	32
 aesni_cbc_sha1_enc_shaext:
@@ -3256,9 +3240,11 @@ ALIGN	4
 	DD	$L$SEH_begin_aesni_cbc_sha1_enc_ssse3 wrt ..imagebase
 	DD	$L$SEH_end_aesni_cbc_sha1_enc_ssse3 wrt ..imagebase
 	DD	$L$SEH_info_aesni_cbc_sha1_enc_ssse3 wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_aesni_cbc_sha1_enc_avx wrt ..imagebase
 	DD	$L$SEH_end_aesni_cbc_sha1_enc_avx wrt ..imagebase
 	DD	$L$SEH_info_aesni_cbc_sha1_enc_avx wrt ..imagebase
+%endif
 	DD	$L$SEH_begin_aesni_cbc_sha1_enc_shaext wrt ..imagebase
 	DD	$L$SEH_end_aesni_cbc_sha1_enc_shaext wrt ..imagebase
 	DD	$L$SEH_info_aesni_cbc_sha1_enc_shaext wrt ..imagebase
@@ -3268,11 +3254,13 @@ $L$SEH_info_aesni_cbc_sha1_enc_ssse3:
 	DB	9,0,0,0
 	DD	ssse3_handler wrt ..imagebase
 	DD	$L$prologue_ssse3 wrt ..imagebase,$L$epilogue_ssse3 wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_aesni_cbc_sha1_enc_avx:
 	DB	9,0,0,0
 	DD	ssse3_handler wrt ..imagebase
 	DD	$L$prologue_avx wrt ..imagebase,$L$epilogue_avx wrt ..imagebase
+%endif
 ALIGN	4
 $L$SEH_info_aesni_cbc_sha1_enc_shaext:
 	DB	9,0,0,0
