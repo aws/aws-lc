@@ -100,6 +100,7 @@ if(ARCH STREQUAL "aarch64")
     md5-armv8.${ASM_EXT}
     p256-armv8-asm.${ASM_EXT}
     p256_beeu-armv8-asm.${ASM_EXT}
+    p521_scalar-armv8.${ASM_EXT}
     rndr-armv8.${ASM_EXT}
     sha1-armv8.${ASM_EXT}
     sha256-armv8.${ASM_EXT}
@@ -169,6 +170,7 @@ if(PERL_EXECUTABLE)
   perlasm(p256_beeu-x86_64-asm.${ASM_EXT} ec/asm/p256_beeu-x86_64-asm.pl)
   perlasm(p256-armv8-asm.${ASM_EXT} ec/asm/p256-armv8-asm.pl)
   perlasm(p256_beeu-armv8-asm.${ASM_EXT} ec/asm/p256_beeu-armv8-asm.pl)
+  perlasm(p521_scalar-armv8.${ASM_EXT} ec/asm/p521_scalar-armv8.pl)
   perlasm(rdrand-x86_64.${ASM_EXT} rand/asm/rdrand-x86_64.pl)
   perlasm(rndr-armv8.${ASM_EXT} rand/asm/rndr-armv8.pl)
   perlasm(rsaz-avx2.${ASM_EXT} bn/asm/rsaz-avx2.pl)
@@ -268,6 +270,7 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
     ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul.S
     ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul_alt.S
     ${S2N_BIGNUM_DIR}/p521/bignum_inv_p521.S
+    ${S2N_BIGNUM_DIR}/p521/bignum_inv_n521.S
 
     ${S2N_BIGNUM_DIR}/curve25519/bignum_mod_n25519.S
     ${S2N_BIGNUM_DIR}/curve25519/bignum_neg_p25519.S
@@ -418,6 +421,7 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul.S
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul_alt.S
         ${S2N_BIGNUM_DIR}/p521/bignum_inv_p521.S
+        ${S2N_BIGNUM_DIR}/p521/bignum_inv_n521.S
         ${S2N_BIGNUM_DIR}/curve25519/bignum_madd_n25519_alt.S
         ${S2N_BIGNUM_DIR}/curve25519/edwards25519_decode_alt.S
         ${S2N_BIGNUM_DIR}/curve25519/edwards25519_scalarmulbase_alt.S
@@ -467,6 +471,7 @@ if((((ARCH STREQUAL "x86_64") AND NOT MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2) OR
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul.S
         ${S2N_BIGNUM_DIR}/p521/p521_jscalarmul_alt.S
         ${S2N_BIGNUM_DIR}/p521/bignum_inv_p521.S
+        ${S2N_BIGNUM_DIR}/p521/bignum_inv_n521.S
       )
     endif()
   endif()
