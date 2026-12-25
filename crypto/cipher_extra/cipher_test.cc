@@ -1009,6 +1009,155 @@ static void WycheproofFileTest(FileTest *t, std::vector<uint8_t> key,
   }
 }
 
+// CipherUpdateAll runs |in| through |ctx| in its configured direction, with
+// padding disabled. It returns false, leaving the error queue set, if the
+// cipher fails.
+static bool CipherUpdateAll(EVP_CIPHER_CTX *ctx, std::vector<uint8_t> *out,
+                            const std::vector<uint8_t> &in) {
+  // Key wrap writes eight bytes more than its input.
+  out->resize(in.size() + 8);
+  int len;
+  if (!EVP_CIPHER_CTX_set_padding(ctx, 0) ||
+      !EVP_CipherUpdate(ctx, out->data(), &len, in.data(),
+                        static_cast<int>(in.size()))) {
+    return false;
+  }
+  out->resize(static_cast<size_t>(len));
+  return true;
+}
+
+// Changing the direction of a context without a new key fails for the AES
+// modes whose key schedule depends on the direction, and works for the others.
+TEST(CipherTest, AESDirectionChangeWithoutKey) {
+  struct {
+    const EVP_CIPHER *cipher;
+    bool same_schedule;
+  } kTests[] = {
+      {EVP_aes_128_ecb(), false},  {EVP_aes_192_ecb(), false},
+      {EVP_aes_256_ecb(), false},  {EVP_aes_128_cbc(), false},
+      {EVP_aes_192_cbc(), false},  {EVP_aes_256_cbc(), false},
+      {EVP_aes_256_wrap(), false}, {EVP_aes_256_xts(), false},
+      {EVP_aes_128_ctr(), true},   {EVP_aes_128_ofb(), true},
+  };
+  std::vector<uint8_t> key(64);
+  for (size_t i = 0; i < key.size(); i++) {
+    key[i] = static_cast<uint8_t>(i);
+  }
+  const uint8_t kIV[16] = {0xf0, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+                           0xf8, 0xf9, 0xfa, 0xfb, 0xfc, 0xfd, 0xfe, 0xff};
+  const std::vector<uint8_t> plaintext(32, 0x42);
+
+  for (const auto &t : kTests) {
+    SCOPED_TRACE(EVP_CIPHER_nid(t.cipher));
+    // Key wrap takes no IV here; it then uses the default one.
+    const uint8_t *iv =
+        EVP_CIPHER_mode(t.cipher) == EVP_CIPH_WRAP_MODE ? nullptr : kIV;
+
+    bssl::ScopedEVP_CIPHER_CTX ctx;
+    ASSERT_TRUE(
+        EVP_EncryptInit_ex(ctx.get(), t.cipher, nullptr, key.data(), iv));
+    std::vector<uint8_t> ciphertext;
+    ASSERT_TRUE(CipherUpdateAll(ctx.get(), &ciphertext, plaintext));
+
+    // Change to decryption without a new key.
+    ASSERT_TRUE(EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, nullptr, iv));
+    std::vector<uint8_t> decrypted;
+    if (t.same_schedule) {
+      ASSERT_TRUE(CipherUpdateAll(ctx.get(), &decrypted, ciphertext));
+      EXPECT_EQ(Bytes(plaintext), Bytes(decrypted));
+      continue;
+    }
+    ERR_clear_error();
+    EXPECT_FALSE(CipherUpdateAll(ctx.get(), &decrypted, ciphertext));
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER,
+                            CIPHER_R_INVALID_OPERATION));
+
+    // Configuring the key with the direction works.
+    ASSERT_TRUE(
+        EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), iv));
+    ASSERT_TRUE(CipherUpdateAll(ctx.get(), &decrypted, ciphertext));
+    EXPECT_EQ(Bytes(plaintext), Bytes(decrypted));
+  }
+}
+
+// |EVP_Cipher| fails on a length that is not a multiple of the block size.
+TEST(CipherTest, EVPCipherPartialBlock) {
+  const uint8_t kKey[32] = {0};
+  const uint8_t kIV[16] = {0};
+  uint8_t in[33] = {0}, out[33];
+  for (const EVP_CIPHER *cipher : {EVP_aes_128_ecb(), EVP_aes_128_cbc(),
+                                   EVP_aes_256_cbc(), EVP_des_ede3_cbc()}) {
+    SCOPED_TRACE(EVP_CIPHER_nid(cipher));
+    const size_t block_size = EVP_CIPHER_block_size(cipher);
+    for (int enc : {0, 1}) {
+      SCOPED_TRACE(enc);
+      bssl::ScopedEVP_CIPHER_CTX ctx;
+      ASSERT_TRUE(
+          EVP_CipherInit_ex(ctx.get(), cipher, nullptr, kKey, kIV, enc));
+      EXPECT_EQ(1, EVP_Cipher(ctx.get(), out, in, 2 * block_size));
+      for (size_t len : {size_t{1}, block_size - 1, block_size + 1}) {
+        SCOPED_TRACE(len);
+        ERR_clear_error();
+        EXPECT_EQ(0, EVP_Cipher(ctx.get(), out, in, len));
+        EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_CIPHER,
+                                CIPHER_R_DATA_NOT_MULTIPLE_OF_BLOCK_LENGTH));
+      }
+    }
+  }
+
+  // Stream modes have a block size of one, so any length works.
+  bssl::ScopedEVP_CIPHER_CTX ctx;
+  ASSERT_TRUE(
+      EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_ctr(), nullptr, kKey, kIV));
+  EXPECT_EQ(1, EVP_Cipher(ctx.get(), out, in, 17));
+}
+
+// The in-place uses that |EVP_EncryptUpdate| and |EVP_DecryptUpdate| document
+// as supported give the same result as separate buffers.
+TEST(CipherTest, InPlaceUpdate) {
+  const uint8_t kKey[16] = {1};
+  const uint8_t kIV[16] = {2};
+  std::vector<uint8_t> plaintext(64);
+  for (size_t i = 0; i < plaintext.size(); i++) {
+    plaintext[i] = static_cast<uint8_t>(i);
+  }
+
+  // Encrypt, with padding, in two calls of whole blocks.
+  std::vector<uint8_t> expected(plaintext.size() + 16), in_place = plaintext;
+  in_place.resize(expected.size());
+  int len1, len2, len3;
+  bssl::ScopedEVP_CIPHER_CTX ctx;
+  ASSERT_TRUE(
+      EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, kKey, kIV));
+  ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), expected.data(), &len1,
+                                plaintext.data(), 32));
+  ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), expected.data() + len1, &len2,
+                                plaintext.data() + 32, 32));
+  ASSERT_TRUE(
+      EVP_EncryptFinal_ex(ctx.get(), expected.data() + len1 + len2, &len3));
+  ASSERT_EQ(expected.size(), static_cast<size_t>(len1 + len2 + len3));
+
+  ASSERT_TRUE(
+      EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, kKey, kIV));
+  ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), in_place.data(), &len1,
+                                in_place.data(), 32));
+  ASSERT_TRUE(EVP_EncryptUpdate(ctx.get(), in_place.data() + 32, &len2,
+                                in_place.data() + 32, 32));
+  ASSERT_TRUE(EVP_EncryptFinal_ex(ctx.get(), in_place.data() + 64, &len3));
+  EXPECT_EQ(Bytes(expected), Bytes(in_place));
+
+  // Decrypt, with padding, in one call.
+  std::vector<uint8_t> decrypted = expected;
+  ASSERT_TRUE(
+      EVP_DecryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, kKey, kIV));
+  ASSERT_TRUE(EVP_DecryptUpdate(ctx.get(), decrypted.data(), &len1,
+                                decrypted.data(),
+                                static_cast<int>(decrypted.size())));
+  ASSERT_TRUE(EVP_DecryptFinal_ex(ctx.get(), decrypted.data() + len1, &len2));
+  decrypted.resize(static_cast<size_t>(len1 + len2));
+  EXPECT_EQ(Bytes(plaintext), Bytes(decrypted));
+}
+
 static bool ChaCha20Poly1305IvValidate(size_t iv_size) {
   return iv_size == 12;
 }

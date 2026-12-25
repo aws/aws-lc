@@ -124,6 +124,11 @@ OPENSSL_EXPORT int EVP_CIPHER_CTX_reset(EVP_CIPHER_CTX *ctx);
 // as the key and |iv| as the IV (if any). These should have the correct
 // lengths given by |EVP_CIPHER_key_length| and |EVP_CIPHER_iv_length|. It
 // returns one on success and zero on error.
+//
+// In ciphers that use a different key schedule between encryption and
+// decryption (e.g. CBC and ECB modes), callers must configure |key| and |enc|
+// together. AES-ECB, AES-CBC, AES-XTS and AES key wrap fail with
+// |CIPHER_R_INVALID_OPERATION| if the direction was changed without a new key.
 OPENSSL_EXPORT int EVP_CipherInit_ex(EVP_CIPHER_CTX *ctx,
                                      const EVP_CIPHER *cipher, ENGINE *engine,
                                      const uint8_t *key, const uint8_t *iv,
@@ -153,6 +158,11 @@ OPENSSL_EXPORT int EVP_DecryptInit_ex(EVP_CIPHER_CTX *ctx,
 // call, so |*out_len| may be zero. Across all data update and final calls, total
 // output is at most total input plus one block.
 //
+// |in| and |out| may be equal, and must not otherwise overlap. For block
+// ciphers, |in| may equal |out| only if no partial block is withheld from an
+// earlier call: that is, if each earlier call since |ctx| was configured passed
+// a multiple of the block size. Otherwise the output is undefined.
+//
 // If |ctx| is an AEAD cipher, e.g. |EVP_aes_128_gcm|, and |out| is NULL, this
 // function instead adds |in_len| bytes from |in| to the AAD and sets |*out_len|
 // to |in_len|. The AAD must be fully specified in this way before this function
@@ -181,6 +191,12 @@ OPENSSL_EXPORT int EVP_EncryptFinal_ex(EVP_CIPHER_CTX *ctx, uint8_t *out,
 // last block of ciphertext seen so far is withheld until a later call or
 // |EVP_DecryptFinal_ex| releases it, so |*out_len| may be zero. Across all data
 // update and final calls, total output is at most total input.
+//
+// |in| and |out| may be equal, and must not otherwise overlap. For block
+// ciphers with padding enabled, |in| may equal |out| only in the first call
+// since |ctx| was configured, because later calls first write the withheld
+// block to |out|. With padding disabled, the rule of |EVP_EncryptUpdate|
+// applies. Otherwise the output is undefined.
 //
 // If |ctx| is an AEAD cipher, e.g. |EVP_aes_128_gcm|, and |out| is NULL, this
 // function instead adds |in_len| bytes from |in| to the AAD and sets |*out_len|
@@ -429,11 +445,8 @@ OPENSSL_EXPORT int EVP_DecryptFinal(EVP_CIPHER_CTX *ctx, uint8_t *out,
 // If |ctx|'s cipher does not have the |EVP_CIPH_FLAG_CUSTOM_CIPHER| flag, it
 // encrypts or decrypts |in_len| bytes from |in| and writes the resulting
 // |in_len| bytes to |out|. It returns one on success and zero on error.
-// |in_len| must be a multiple of the cipher's block size, or the behavior is
-// undefined.
-//
-// TODO(davidben): Rather than being undefined (it'll often round the length up
-// and likely read past the buffer), just fail the operation.
+// |in_len| must be a multiple of the cipher's block size; otherwise it fails
+// with |CIPHER_R_DATA_NOT_MULTIPLE_OF_BLOCK_LENGTH|.
 //
 // If |ctx|'s cipher has the |EVP_CIPH_FLAG_CUSTOM_CIPHER| flag, it runs in one
 // of two modes: If |in| is non-NULL, it behaves like |EVP_CipherUpdate|. If
