@@ -25,6 +25,11 @@ static const argument_t kArguments[] = {
   { "-noout", kBooleanArgument, "Prevents output of the encoded version of the RSA key" },
   { "-modulus", kBooleanArgument, "Prints out the value of the modulus of the RSA key" },
   { "-passin", kOptionalArgument, "Input file pass phrase source" },
+  { "-passout", kOptionalArgument, "Output file pass phrase source" },
+  { "-des3", kBooleanArgument, "Encrypt PEM private key output with DES-EDE3-CBC" },
+  { "-aes128", kBooleanArgument, "Encrypt PEM private key output with AES-128-CBC" },
+  { "-aes192", kBooleanArgument, "Encrypt PEM private key output with AES-192-CBC" },
+  { "-aes256", kBooleanArgument, "Encrypt PEM private key output with AES-256-CBC" },
   { "-RSAPublicKey_in", kOptionalArgument,
     "Pass in the RSAPublicKey format. (no-op, we fallback to this"
     " format if the initial parse is unsuccessful)" },
@@ -55,6 +60,22 @@ static bool handleModulus(RSA *rsa, BIO* out_file) {
   return ret_val;
 }
 
+static const EVP_CIPHER *CipherForOption(const std::string &option) {
+  if (option == "-des3") {
+    return EVP_des_ede3_cbc();
+  }
+  if (option == "-aes128") {
+    return EVP_aes_128_cbc();
+  }
+  if (option == "-aes192") {
+    return EVP_aes_192_cbc();
+  }
+  if (option == "-aes256") {
+    return EVP_aes_256_cbc();
+  }
+  return nullptr;
+}
+
 // Map arguments using tool/args.cc
 int rsaTool(const args_list_t &args) {
   using namespace ordered_args;
@@ -67,7 +88,7 @@ int rsaTool(const args_list_t &args) {
   }
 
   std::string in_path, out_path;
-  Password passin;
+  Password passin, passout;
   bool noout = false, help = false, pubin = false, pubout = false;
   int input_format = FORMAT_UNKNOWN;
   int output_format = FORMAT_PEM;
@@ -76,6 +97,11 @@ int rsaTool(const args_list_t &args) {
   GetLastString(&in_path, "-in", "", parsed_args);
   GetLastString(&out_path, "-out", "", parsed_args);
   GetLastString(&passin.get(), "-passin", "", parsed_args);
+  GetLastString(&passout.get(), "-passout", "", parsed_args);
+  // Like OpenSSL 1.1.1, the last cipher option wins.
+  const std::string cipher_option = GetLastOption(
+      {"-des3", "-aes128", "-aes192", "-aes256"}, "", parsed_args);
+  const EVP_CIPHER *cipher = CipherForOption(cipher_option);
   GetBoolArgument(&pubin, "-pubin", parsed_args);
   GetBoolArgument(&pubout, "-pubout", parsed_args);
   GetBoolArgument(&noout, "-noout", parsed_args);
@@ -109,10 +135,38 @@ int rsaTool(const args_list_t &args) {
     pubout = true;
   }
 
-  if (HasArgument(parsed_args, "-passin") &&
-      !pass_util::ExtractPassword(passin)) {
+  // -noout leaves at most the public modulus, which is not secret.
+  const bool private_output = !pubout && !noout;
+  // Like OpenSSL 1.1.1, a cipher applies only to PEM private key output.
+  const bool encrypt_output =
+      cipher != nullptr && private_output && output_format == FORMAT_PEM;
+
+  const bool has_passin = HasArgument(parsed_args, "-passin");
+  const bool has_passout = HasArgument(parsed_args, "-passout");
+  // ExtractPasswords skips an empty source, but an option that is present must
+  // name a valid one. When both options name the same file or stdin, it reads
+  // the input pass phrase from the first line and the output one from the
+  // second.
+  if ((has_passin && passin.empty()) || (has_passout && passout.empty()) ||
+      !pass_util::ExtractPasswords(passin, passout)) {
     fprintf(stderr, "Error: Failed to extract password\n");
     return kToolExitFailure;
+  }
+
+  if (encrypt_output && has_passout && passout.empty()) {
+    // OpenSSL 1.1.1 fails here too. The PEM writer would otherwise encrypt
+    // the key under an empty pass phrase.
+    fprintf(stderr,
+            "Error: -passout must supply a non-empty pass phrase to "
+            "encrypt the key\n");
+    return kToolExitFailure;
+  }
+  if (cipher != nullptr && private_output && output_format == FORMAT_DER) {
+    // OpenSSL 1.1.1 does this silently.
+    fprintf(stderr,
+            "Warning: %s is ignored with -outform DER; the private key is "
+            "written unencrypted\n",
+            cipher_option.c_str());
   }
 
   // A read-only memory BIO borrows its input, so keep the buffer alive longer.
@@ -210,9 +264,6 @@ int rsaTool(const args_list_t &args) {
     return kToolExitFailure;
   }
 
-  // -noout leaves at most the public modulus, which is not secret.
-  const bool private_output = !pubout && !noout;
-
   bssl::UniquePtr<BIO> out_file;
   if (!out_path.empty()) {
     if (private_output) {
@@ -245,10 +296,19 @@ int rsaTool(const args_list_t &args) {
                ? i2d_RSA_PUBKEY_bio(out_file.get(), rsa.get())
                : PEM_write_bio_RSA_PUBKEY(out_file.get(), rsa.get());
     } else {
+      // With a cipher and no -passout, the null pass phrase makes the PEM
+      // writer prompt for one twice, as OpenSSL 1.1.1 does.
+      const bool use_passout = encrypt_output && has_passout;
       ok = output_format == FORMAT_DER
                ? i2d_RSAPrivateKey_bio(out_file.get(), rsa.get())
-               : PEM_write_bio_RSAPrivateKey(out_file.get(), rsa.get(), nullptr,
-                                             nullptr, 0, nullptr, nullptr);
+               : PEM_write_bio_RSAPrivateKey(
+                     out_file.get(), rsa.get(),
+                     encrypt_output ? cipher : nullptr,
+                     use_passout ? reinterpret_cast<const unsigned char *>(
+                                       passout.get().data())
+                                 : nullptr,
+                     use_passout ? static_cast<int>(passout.size()) : 0,
+                     nullptr, nullptr);
     }
     if (ok != 1) {
       fprintf(stderr, "Error: unable to write RSA %s key\n",
