@@ -202,6 +202,19 @@ OPENSSL_EXPORT void OPENSSL_init(void);
 // OPENSSL_cleanup does nothing.
 OPENSSL_EXPORT void OPENSSL_cleanup(void);
 
+// OPENSSL_thread_stop frees the calling thread's AWS-LC thread-local data. Other
+// threads are unaffected, and the calling thread may continue to use the library
+// afterwards. It does nothing if AWS-LC was built without thread support.
+//
+// It is not necessary to call this function before an ordinary thread exit,
+// which frees the same data. Nor is it sufficient on its own before unloading
+// the library, which also requires a call to |AWSLC_thread_local_shutdown|.
+//
+// This function must not be called between |FIPS_service_indicator_before_call|
+// and |FIPS_service_indicator_after_call| because it resets the calling thread's
+// service indicator counter.
+OPENSSL_EXPORT void OPENSSL_thread_stop(void);
+
 // FIPS_mode_set returns one if |on| matches whether BoringSSL was built with
 // |BORINGSSL_FIPS| and zero otherwise.
 OPENSSL_EXPORT int FIPS_mode_set(int on);
