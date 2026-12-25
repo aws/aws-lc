@@ -5116,6 +5116,196 @@ static bssl::UniquePtr<X509> MakeCachedExtensionsCert(EVP_PKEY *key) {
   return cert;
 }
 
+// MakePathLenCert returns a certificate for |subject| and |key|, issued by
+// |issuer_name| and signed by |issuer_key|. |issuer| is the issuer's
+// certificate, used for authorityKeyIdentifier, or nullptr if the certificate
+// is self-signed. |bc| and |ku| are basicConstraints and keyUsage values in
+// |X509V3_EXT_nconf_nid| syntax; |ku| may be nullptr.
+static bssl::UniquePtr<X509> MakePathLenCert(X509 *issuer,
+                                             const char *issuer_name,
+                                             const char *subject, EVP_PKEY *key,
+                                             EVP_PKEY *issuer_key,
+                                             const char *bc, const char *ku) {
+  bssl::UniquePtr<X509> cert =
+      MakeTestCert(issuer_name, subject, key, /*is_ca=*/false);
+  if (!cert) {
+    return nullptr;
+  }
+  X509_EXTENSION_free(X509_delete_ext(
+      cert.get(), X509_get_ext_by_NID(cert.get(), NID_basic_constraints, -1)));
+  X509V3_CTX ctx;
+  X509V3_set_ctx(&ctx, issuer != nullptr ? issuer : cert.get(), cert.get(),
+                 nullptr, nullptr, /*flags=*/0);
+  const struct {
+    int nid;
+    const char *value;
+  } kExtensions[] = {
+      {NID_basic_constraints, bc},
+      {NID_key_usage, ku},
+      {NID_subject_key_identifier, "hash"},
+      {NID_authority_key_identifier, "keyid:always"},
+  };
+  for (const auto &ext : kExtensions) {
+    if (ext.value == nullptr) {
+      continue;
+    }
+    bssl::UniquePtr<X509_EXTENSION> x509_ext(
+        X509V3_EXT_nconf_nid(nullptr, &ctx, ext.nid, ext.value));
+    if (!x509_ext || !X509_add_ext(cert.get(), x509_ext.get(), /*loc=*/-1)) {
+      return nullptr;
+    }
+  }
+  if (!X509_sign(cert.get(), issuer_key, EVP_sha256())) {
+    return nullptr;
+  }
+  return cert;
+}
+
+static bssl::UniquePtr<EVP_PKEY> NewP256Key() {
+  bssl::UniquePtr<EVP_PKEY_CTX> ctx(EVP_PKEY_CTX_new_id(EVP_PKEY_EC, nullptr));
+  EVP_PKEY *raw = nullptr;
+  if (!ctx || !EVP_PKEY_keygen_init(ctx.get()) ||
+      !EVP_PKEY_CTX_set_ec_paramgen_curve_nid(ctx.get(),
+                                              NID_X9_62_prime256v1) ||
+      !EVP_PKEY_keygen(ctx.get(), &raw)) {
+    return nullptr;
+  }
+  return bssl::UniquePtr<EVP_PKEY>(raw);
+}
+
+static const char kCA[] = "critical,CA:TRUE";
+static const char kCAPathLen0[] = "critical,CA:TRUE,pathlen:0";
+static const char kCAPathLen1[] = "critical,CA:TRUE,pathlen:1";
+static const char kNotCA[] = "critical,CA:FALSE";
+static const char kCAKeyUsage[] = "critical,keyCertSign,cRLSign";
+static const char kLeafKeyUsage[] = "critical,digitalSignature";
+
+// A self-issued leaf must still count towards the path length, otherwise a CA
+// constrained by pathLenConstraint:0 gains an extra delegation level.
+TEST(X509Test, PathLengthSelfIssuedLeaf) {
+  bssl::UniquePtr<EVP_PKEY> root_key = NewP256Key(), ca_key = NewP256Key(),
+                            sub_key = NewP256Key(), leaf_key = NewP256Key();
+  ASSERT_TRUE(root_key && ca_key && sub_key && leaf_key);
+  bssl::UniquePtr<X509> root =
+      MakePathLenCert(nullptr, "Root", "Root", root_key.get(), root_key.get(),
+                      kCA, kCAKeyUsage);
+  ASSERT_TRUE(root);
+  bssl::UniquePtr<X509> ca =
+      MakePathLenCert(root.get(), "Root", "Constrained CA", ca_key.get(),
+                      root_key.get(), kCAPathLen0, kCAKeyUsage);
+  ASSERT_TRUE(ca);
+  bssl::UniquePtr<X509> sub =
+      MakePathLenCert(ca.get(), "Constrained CA", "Sub CA", sub_key.get(),
+                      ca_key.get(), kCA, kCAKeyUsage);
+  ASSERT_TRUE(sub);
+  // The leaf's subject matches its issuer, so it is self-issued. Its keyUsage
+  // omits keyCertSign, so it is not self-signed.
+  bssl::UniquePtr<X509> si_leaf =
+      MakePathLenCert(sub.get(), "Sub CA", "Sub CA", leaf_key.get(),
+                      sub_key.get(), kNotCA, kLeafKeyUsage);
+  ASSERT_TRUE(si_leaf);
+  bssl::UniquePtr<X509> leaf =
+      MakePathLenCert(sub.get(), "Sub CA", "Leaf", leaf_key.get(),
+                      sub_key.get(), kNotCA, kLeafKeyUsage);
+  ASSERT_TRUE(leaf);
+
+  for (X509 *l : {si_leaf.get(), leaf.get()}) {
+    int depth = -1;
+    EXPECT_EQ(X509_V_ERR_PATH_LENGTH_EXCEEDED,
+              Verify(l, {root.get()}, {ca.get(), sub.get()}, {},
+                     /*flags=*/0, nullptr, &depth));
+    EXPECT_EQ(2, depth);
+  }
+
+  // The constrained CA may still issue leaves directly.
+  bssl::UniquePtr<X509> direct_leaf =
+      MakePathLenCert(ca.get(), "Constrained CA", "Leaf", leaf_key.get(),
+                      ca_key.get(), kNotCA, kLeafKeyUsage);
+  ASSERT_TRUE(direct_leaf);
+  EXPECT_EQ(X509_V_OK, Verify(direct_leaf.get(), {root.get()}, {ca.get()}, {}));
+}
+
+// A self-issued intermediate is not counted towards the path length, but its
+// own pathLenConstraint must still be enforced (RFC 5280, section 6.1.4(m)).
+TEST(X509Test, PathLengthSelfIssuedIntermediate) {
+  bssl::UniquePtr<EVP_PKEY> root_key = NewP256Key(), old_key = NewP256Key(),
+                            new_key = NewP256Key(), sub_key = NewP256Key(),
+                            leaf_key = NewP256Key();
+  ASSERT_TRUE(root_key && old_key && new_key && sub_key && leaf_key);
+  bssl::UniquePtr<X509> root =
+      MakePathLenCert(nullptr, "Root", "Root", root_key.get(), root_key.get(),
+                      kCA, kCAKeyUsage);
+  ASSERT_TRUE(root);
+  bssl::UniquePtr<X509> old_ca =
+      MakePathLenCert(root.get(), "Root", "Rollover CA", old_key.get(),
+                      root_key.get(), kCA, kCAKeyUsage);
+  ASSERT_TRUE(old_ca);
+  // A key rollover certificate: same name, new key, signed by the old key. It
+  // is self-issued but not self-signed, and is the one constrained.
+  bssl::UniquePtr<X509> new_ca =
+      MakePathLenCert(old_ca.get(), "Rollover CA", "Rollover CA", new_key.get(),
+                      old_key.get(), kCAPathLen0, kCAKeyUsage);
+  ASSERT_TRUE(new_ca);
+  bssl::UniquePtr<X509> sub =
+      MakePathLenCert(new_ca.get(), "Rollover CA", "Sub CA", sub_key.get(),
+                      new_key.get(), kCA, kCAKeyUsage);
+  ASSERT_TRUE(sub);
+  bssl::UniquePtr<X509> leaf =
+      MakePathLenCert(sub.get(), "Sub CA", "Leaf", leaf_key.get(),
+                      sub_key.get(), kNotCA, kLeafKeyUsage);
+  ASSERT_TRUE(leaf);
+
+  int depth = -1;
+  EXPECT_EQ(X509_V_ERR_PATH_LENGTH_EXCEEDED,
+            Verify(leaf.get(), {root.get()},
+                   {old_ca.get(), new_ca.get(), sub.get()}, {}, /*flags=*/0,
+                   nullptr, &depth));
+  EXPECT_EQ(2, depth);
+
+  // The rollover CA may still issue leaves directly, and the self-issued
+  // certificate does not use up a level of the CAs above it.
+  bssl::UniquePtr<X509> direct_leaf =
+      MakePathLenCert(new_ca.get(), "Rollover CA", "Leaf", leaf_key.get(),
+                      new_key.get(), kNotCA, kLeafKeyUsage);
+  ASSERT_TRUE(direct_leaf);
+  EXPECT_EQ(X509_V_OK, Verify(direct_leaf.get(), {root.get()},
+                              {old_ca.get(), new_ca.get()}, {}));
+}
+
+TEST(X509Test, PathLengthValidChains) {
+  bssl::UniquePtr<EVP_PKEY> root_key = NewP256Key(), ca_key = NewP256Key(),
+                            sub_key = NewP256Key(), leaf_key = NewP256Key();
+  ASSERT_TRUE(root_key && ca_key && sub_key && leaf_key);
+  bssl::UniquePtr<X509> root =
+      MakePathLenCert(nullptr, "Root", "Root", root_key.get(), root_key.get(),
+                      kCA, kCAKeyUsage);
+  ASSERT_TRUE(root);
+  bssl::UniquePtr<X509> ca =
+      MakePathLenCert(root.get(), "Root", "CA", ca_key.get(), root_key.get(),
+                      kCAPathLen1, kCAKeyUsage);
+  ASSERT_TRUE(ca);
+  bssl::UniquePtr<X509> sub =
+      MakePathLenCert(ca.get(), "CA", "Sub CA", sub_key.get(), ca_key.get(),
+                      kCA, kCAKeyUsage);
+  ASSERT_TRUE(sub);
+  bssl::UniquePtr<X509> leaf =
+      MakePathLenCert(sub.get(), "Sub CA", "Leaf", leaf_key.get(),
+                      sub_key.get(), kNotCA, kLeafKeyUsage);
+  ASSERT_TRUE(leaf);
+  // pathlen:1 allows one CA below it.
+  EXPECT_EQ(X509_V_OK,
+            Verify(leaf.get(), {root.get()}, {ca.get(), sub.get()}, {}));
+
+  // The constraint on a self-signed trust anchor is not enforced.
+  bssl::UniquePtr<X509> constrained_root =
+      MakePathLenCert(nullptr, "Root", "Root", root_key.get(), root_key.get(),
+                      kCAPathLen0, kCAKeyUsage);
+  ASSERT_TRUE(constrained_root);
+  EXPECT_EQ(X509_V_OK,
+            Verify(leaf.get(), {constrained_root.get()}, {ca.get(), sub.get()},
+                   {}));
+}
+
 // Reusing an |X509| as the output of |d2i_X509| must discard the cached
 // extension state of the certificate it previously held. Otherwise the old
 // certificate's CA bit, path length, key usages, key identifiers and hash
