@@ -29,6 +29,8 @@
 #include "bssl_bm.h"
 #include "../crypto/internal.h"
 #include "../third_party/jitterentropy/jitterentropy-library/jitterentropy.h"
+#include <openssl/x509.h>
+#include <atomic>
 #include <thread>
 #include <sstream>
 #elif defined(OPENSSL_IS_BORINGSSL)
@@ -2700,6 +2702,100 @@ static bool SpeedRefcount(const std::string &selected) {
 
   return true;
 }
+
+// Runs |func| |iterations| times from each of |num_threads| threads and
+// reports calls summed over all threads.
+static bool SpeedThreads(const std::string &name, size_t num_threads,
+                         size_t iterations,
+                         const std::function<bool()> &func) {
+  std::atomic<bool> ok{true};
+  auto thread_func = [&ok, iterations, &func]() {
+    for (size_t i = 0; i < iterations; ++i) {
+      if (!func()) {
+        ok = false;
+        return;
+      }
+    }
+  };
+
+  TimeResults results;
+  if (!TimeFunction(&results, [num_threads, &thread_func, &ok]() -> bool {
+        std::vector<std::thread> threads;
+        for (size_t i = 0; i < num_threads; i++) {
+          threads.emplace_back(thread_func);
+        }
+        for (auto &t : threads) {
+          t.join();
+        }
+        return ok.load();
+      })) {
+    return false;
+  }
+  results.num_calls *= num_threads * iterations;
+
+  std::stringstream ss;
+  ss << name << " with " << num_threads << " threads";
+  results.Print(ss.str());
+  return true;
+}
+
+// Creates and frees an |RSA|, with and without ex_data set on it. Only an
+// object with ex_data reaches the class lock in |CRYPTO_free_ex_data|.
+static bool SpeedExData(const std::string &selected) {
+  static const char kWithout[] = "RSA_new + RSA_free (no ex_data)";
+  static const char kWith[] = "RSA_new + RSA_set_ex_data + RSA_free (ex_data)";
+  static const char kStoreCtx[] =
+      "X509_STORE_CTX_new + X509_STORE_CTX_set_ex_data + "
+      "X509_STORE_CTX_free (ex_data)";
+  auto run = [&](const char *name) {
+    return selected.empty() ||
+           std::string(name).find(selected) != std::string::npos;
+  };
+  if (!run(kWithout) && !run(kWith) && !run(kStoreCtx)) {
+    return true;
+  }
+
+  static const int index =
+      RSA_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
+  if (index < 0) {
+    return false;
+  }
+  static int value;
+  const std::function<bool()> without = []() -> bool {
+    RSA *rsa = RSA_new();
+    RSA_free(rsa);
+    return rsa != nullptr;
+  };
+  const std::function<bool()> with = []() -> bool {
+    RSA *rsa = RSA_new();
+    if (rsa == nullptr) {
+      return false;
+    }
+    int ok = RSA_set_ex_data(rsa, index, &value);
+    RSA_free(rsa);
+    return ok == 1;
+  };
+  const std::function<bool()> x509_store_ctx = []() -> bool {
+    X509_STORE_CTX *ctx = X509_STORE_CTX_new();
+    if (ctx == nullptr) {
+      return false;
+    }
+    int ok = X509_STORE_CTX_set_ex_data(ctx, 0, &value);
+    X509_STORE_CTX_free(ctx);
+    return ok == 1;
+  };
+
+  for (size_t num_threads : g_threads) {
+    if ((run(kWithout) &&
+         !SpeedThreads(kWithout, num_threads, 10000, without)) ||
+        (run(kWith) && !SpeedThreads(kWith, num_threads, 10000, with)) ||
+        (run(kStoreCtx) &&
+         !SpeedThreads(kStoreCtx, num_threads, 10000, x509_store_ctx))) {
+      return false;
+    }
+  }
+  return true;
+}
 #endif
 
 static const argument_t kArguments[] = {
@@ -3069,6 +3165,7 @@ bool Speed(const std::vector<std::string> &args) {
        !SpeedECKeyGenerateKey(true, selected) ||
 #if defined(OPENSSL_IS_AWSLC)
        !SpeedRefcount(selected) ||
+       !SpeedExData(selected) ||
 #endif
 #if defined(INTERNAL_TOOL)
        !SpeedRandom(CRYPTO_sysrand, "CRYPTO_sysrand", selected) ||
