@@ -121,6 +121,23 @@ verify_pkgconfig_files() {
         assert_no_suffixed_openssl_tokens "${PC_DIR}/${PC_FILE}"
     done
 
+    # The OpenSSL-named modules report the OpenSSL version AWS-LC is compatible
+    # with; aws-lc and the suffixed native modules report the AWS-LC version.
+    local AWSLC_VERSION
+    AWSLC_VERSION=$(get_awslc_software_version "${AWS_LC_DIR}")
+    if [[ -z "${AWSLC_VERSION}" ]]; then
+        fail "could not read SOFTWARE_VERSION from ${AWS_LC_DIR}/CMakeLists.txt"
+    fi
+    local PC_NAME
+    for PC_NAME in openssl libcrypto libssl; do
+        assert_pkgconfig_modversion "${PC_NAME}" 1.1.1
+    done
+    assert_pkgconfig_modversion aws-lc "${AWSLC_VERSION}"
+    if [[ -n "${SUFFIX}" ]]; then
+        assert_pkgconfig_modversion "libcrypto${SUFFIX}" "${AWSLC_VERSION}"
+        assert_pkgconfig_modversion "libssl${SUFFIX}" "${AWSLC_VERSION}"
+    fi
+
     unset PKG_CONFIG_PATH
 }
 

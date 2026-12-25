@@ -135,6 +135,19 @@ function verify_dist_pkg_structure() {
         fail "libssl-awslc.pc not found in ${LIB_DIR}/pkgconfig/"
     fi
 
+    # The native modules report the AWS-LC version, so consumers can check e.g.
+    # aws-lc >= 5.7.
+    local AWSLC_VERSION
+    AWSLC_VERSION=$(get_awslc_software_version "${AWS_LC_DIR}")
+    if [[ -z "${AWSLC_VERSION}" ]]; then
+        fail "could not read SOFTWARE_VERSION from ${AWS_LC_DIR}/CMakeLists.txt"
+    fi
+    local PC_NAME
+    for PC_NAME in aws-lc libcrypto-awslc libssl-awslc; do
+        PKG_CONFIG_PATH="${INSTALL_DIR}/${LIB_DIR}/pkgconfig" \
+            assert_pkgconfig_modversion "${PC_NAME}" "${AWSLC_VERSION}"
+    done
+
     # Check OpenSSL shim symlinks
     if [[ "${OPENSSL_SHIM}" == "ON" ]]; then
         # Check header symlink
@@ -181,6 +194,13 @@ function verify_dist_pkg_structure() {
             if grep -q "include/aws-lc" "${PC_PATH}"; then
                 fail "${PC_FILE} references the cohabitant include directory"
             fi
+        done
+
+        # The shim modules keep reporting the OpenSSL version AWS-LC is
+        # compatible with.
+        for PC_NAME in openssl libcrypto libssl; do
+            PKG_CONFIG_PATH="${INSTALL_DIR}/${LIB_DIR}/pkgconfig" \
+                assert_pkgconfig_modversion "${PC_NAME}" 1.1.1
         done
     else
         # When OpenSSL shim is disabled, symlinks should NOT exist
