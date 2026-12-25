@@ -440,7 +440,8 @@ int BN_mod_mul_montgomery(BIGNUM *r, const BIGNUM *a, const BIGNUM *b,
       return 0;
     }
     // This bound is implied by |bn_mont_ctx_set_N_and_n0|. |bn_mul_mont|
-    // allocates |num| words on the stack, so |num| cannot be too large.
+    // allocates stack space that grows with |num| (on AArch64, up to 2 * |num|
+    // words plus 128 bytes), so |num| cannot be too large.
     assert((size_t)num <= BN_MONTGOMERY_MAX_WORDS);
 
     if (montgomery_use_s2n_bignum(num)) {
