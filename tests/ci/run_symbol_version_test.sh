@@ -149,6 +149,17 @@ if [[ ! "${SYMBOL_VERSION}" =~ ^AWS_LC_[0-9]+\.[0-9]+$ ]]; then
 fi
 print_info "Symbol version: ${SYMBOL_VERSION}"
 
+# Internal symbols live in a separate node, named AWS_LC_PRIVATE in the
+# checked-in .map and renamed at configure time to AWS_LC_PRIVATE_<release
+# version>, the SOFTWARE_VERSION in CMakeLists.txt.
+SOFTWARE_VERSION=$(grep -m1 -oP '^set\(SOFTWARE_VERSION "\K[0-9.]+(?="\))' "${SOURCE_ROOT}/CMakeLists.txt")
+if [[ -z "${SOFTWARE_VERSION}" ]]; then
+  print_fail "Could not extract SOFTWARE_VERSION from CMakeLists.txt"
+  exit 1
+fi
+PRIVATE_SYMBOL_VERSION="AWS_LC_PRIVATE_${SOFTWARE_VERSION}"
+print_info "Private symbol version: ${PRIVATE_SYMBOL_VERSION}"
+
 # Test 1: Verify libraries exist
 print_test "Verify shared libraries exist"
 
@@ -179,6 +190,23 @@ else
   print_fail "libssl missing ${SYMBOL_VERSION} version definition"
 fi
 
+for lib in "${LIBCRYPTO_SO}" "${LIBSSL_SO}"; do
+  name=$(basename "${lib}")
+  # -w: AWS_LC_PRIVATE_5.18.0 must not be satisfied by, e.g., 5.18.0.1. No -q:
+  # an early grep exit would SIGPIPE readelf and, under pipefail, fail the test.
+  if readelf --version-info "${lib}" | grep -w "Name: ${PRIVATE_SYMBOL_VERSION}" > /dev/null; then
+    print_pass "${name} has ${PRIVATE_SYMBOL_VERSION} version definition"
+  else
+    print_fail "${name} missing ${PRIVATE_SYMBOL_VERSION} version definition"
+  fi
+  # The checked-in placeholder must never reach a built library.
+  if readelf --version-info "${lib}" | grep -w "Name: AWS_LC_PRIVATE" > /dev/null; then
+    print_fail "${name} defines the unrenamed AWS_LC_PRIVATE placeholder node"
+  else
+    print_pass "${name} does not define the AWS_LC_PRIVATE placeholder"
+  fi
+done
+
 # Test 3: Check versioned symbols
 #
 # These are sanity floors, not exact counts: they only assert that the bulk of
@@ -193,8 +221,9 @@ fi
 # below (where it is reported as a failure).
 print_test "Check for versioned symbols"
 
-CRYPTO_VERSIONED=$(nm -D "${LIBCRYPTO_SO}" | grep -c "@@${SYMBOL_VERSION}" || true)
-print_info "libcrypto: ${CRYPTO_VERSIONED} symbols with @@${SYMBOL_VERSION}"
+# Public and private nodes together: the floors cover the whole export table.
+CRYPTO_VERSIONED=$(nm -D "${LIBCRYPTO_SO}" | grep -cE "@@(${SYMBOL_VERSION}|${PRIVATE_SYMBOL_VERSION})$" || true)
+print_info "libcrypto: ${CRYPTO_VERSIONED} symbols with @@${SYMBOL_VERSION} or @@${PRIVATE_SYMBOL_VERSION}"
 
 CRYPTO_MIN_SYMBOLS=3000
 if [[ ${CRYPTO_VERSIONED} -gt ${CRYPTO_MIN_SYMBOLS} ]]; then
@@ -203,8 +232,8 @@ else
   print_fail "libcrypto has fewer versioned symbols than expected (${CRYPTO_VERSIONED} < ${CRYPTO_MIN_SYMBOLS})"
 fi
 
-SSL_VERSIONED=$(nm -D "${LIBSSL_SO}" | grep -c "@@${SYMBOL_VERSION}" || true)
-print_info "libssl: ${SSL_VERSIONED} symbols with @@${SYMBOL_VERSION}"
+SSL_VERSIONED=$(nm -D "${LIBSSL_SO}" | grep -cE "@@(${SYMBOL_VERSION}|${PRIVATE_SYMBOL_VERSION})$" || true)
+print_info "libssl: ${SSL_VERSIONED} symbols with @@${SYMBOL_VERSION} or @@${PRIVATE_SYMBOL_VERSION}"
 
 SSL_MIN_SYMBOLS=500
 if [[ ${SSL_VERSIONED} -gt ${SSL_MIN_SYMBOLS} ]]; then
@@ -277,6 +306,82 @@ check_symbol "${LIBCRYPTO_SO}" "AES_encrypt" "${SYMBOL_VERSION}"
 check_symbol "${LIBCRYPTO_SO}" "RSA_new" "${SYMBOL_VERSION}"
 check_symbol "${LIBSSL_SO}" "SSL_CTX_new" "${SYMBOL_VERSION}"
 check_symbol "${LIBSSL_SO}" "SSL_new" "${SYMBOL_VERSION}"
+
+# Test 5b: The bundled CPU Jitter RNG must not export upstream jent_* names.
+# A system libjitterentropy exports the same names unversioned, and an
+# unversioned definition satisfies a versioned reference, so any overlap lets
+# the two copies interpose on each other. third_party/jitterentropy/
+# awslc_jent_symbols.h renames them to awslc_jent_*; a jent_* symbol here means
+# a re-import added a function that header does not cover yet.
+print_test "Bundled jitterentropy symbols are renamed"
+
+leaked_jent=$(nm -D --defined-only "${LIBCRYPTO_SO}" | awk '$3 ~ /^jent_/ { print $3 }')
+if [[ -z "${leaked_jent}" ]]; then
+  print_pass "libcrypto exports no jent_* symbols"
+else
+  print_fail "libcrypto exports upstream jitterentropy names; add them to third_party/jitterentropy/awslc_jent_symbols.h:"
+  echo "${leaked_jent}" | sed 's/^/  /'
+fi
+if nm -D --defined-only "${LIBCRYPTO_SO}" | grep ' awslc_jent_read_entropy@@' > /dev/null; then
+  check_symbol "${LIBCRYPTO_SO}" "awslc_jent_read_entropy" "${PRIVATE_SYMBOL_VERSION}"
+else
+  print_info "awslc_jent_read_entropy not exported (CPU Jitter disabled?); skipping"
+fi
+
+# Test 5c: Every exported symbol is in the node its registry visibility names:
+# PUBLIC* in the public node(s), PRIVATE* in the release-stamped private node.
+# C names are matched exactly; for libssl's C++ symbols the .map uses glob
+# patterns, so this also proves the private globs capture nothing public.
+print_test "Internal symbols are in the private node"
+
+check_symbol "${LIBCRYPTO_SO}" "CRYPTO_once" "${PRIVATE_SYMBOL_VERSION}"
+check_node_split() {
+  local name="$1" lib="$2" registry="$3"
+  local misplaced
+  # Registry: "<symbol> <node> <visibility>". Only C-linkage names can be
+  # compared directly against nm output; C++ entries are names, not mangled
+  # symbols.
+  misplaced=$(
+    awk 'NR == FNR { if ($1 !~ /::/) vis[$1] = $3; next }
+         {
+           split($3, parts, "@@")
+           if (!(parts[1] in vis) || parts[2] == "") next
+           want = (vis[parts[1]] ~ /^PRIVATE/) ? priv : pub
+           if (parts[2] != want) print "  " parts[1] "@@" parts[2] " (registry: " vis[parts[1]] ")"
+         }' pub="${SYMBOL_VERSION}" priv="${PRIVATE_SYMBOL_VERSION}" \
+      "${registry}" <(nm -D --defined-only "${lib}"))
+  if [[ -z "${misplaced}" ]]; then
+    print_pass "${name}: every registered C symbol is in the node its visibility names"
+  else
+    print_fail "${name}: symbols in the wrong version node:"
+    echo "${misplaced}" | sed -n '1,10p'
+  fi
+  # Any C++ symbol in the private node must be one the registry marks private.
+  # Registry C++ entries are demangled name prefixes (functions) or class names,
+  # which is what the .map's "name*" and "class::*" globs match.
+  local cxx_private_bad
+  cxx_private_bad=$(
+    awk 'NR == FNR { if ($3 ~ /^PRIVATE_CXX/) pat[++n] = $1; next }
+         $0 ~ /@@/ {
+           split($0, parts, "@@")
+           if (parts[2] != priv) next
+           sym = parts[1]
+           sub(/^[0-9a-f]+ [A-Za-z] /, "", sym)
+           sub(/\(.*/, "", sym)
+           if (sym !~ /::/) next
+           for (i = 1; i <= n; i++) if (index(sym, pat[i]) == 1) next
+           print "  " sym
+         }' priv="${PRIVATE_SYMBOL_VERSION}" \
+      "${registry}" <(nm -DC --defined-only "${lib}") | sort -u)
+  if [[ -z "${cxx_private_bad}" ]]; then
+    print_pass "${name}: private node holds no public C++ symbol"
+  else
+    print_fail "${name}: public C++ symbols captured by the private node:"
+    echo "${cxx_private_bad}" | sed -n '1,10p'
+  fi
+}
+check_node_split "libcrypto" "${LIBCRYPTO_SO}" "${SOURCE_ROOT}/crypto/libcrypto.txt"
+check_node_split "libssl" "${LIBSSL_SO}" "${SOURCE_ROOT}/ssl/libssl.txt"
 
 # Test 6: Link test program
 if [[ -d "${INCLUDE_DIR}" ]]; then
@@ -357,6 +462,14 @@ EOF
       print_pass "Test program uses SSL_CTX_new@${SYMBOL_VERSION}"
     else
       print_fail "Test program not using correct SSL_CTX_new version"
+    fi
+
+    # A program using only public API must not depend on the private node, or
+    # it would stop loading after any release.
+    if readelf --version-info "${TEST_PROG}" | grep "AWS_LC_PRIVATE" > /dev/null; then
+      print_fail "Public-API-only test program depends on the private node"
+    else
+      print_pass "Public-API-only test program does not depend on the private node"
     fi
   fi
 
@@ -534,13 +647,18 @@ if cmake -GNinja -B "${NAMESPACE_BUILD}" -S "${SOURCE_ROOT}" \
       print_fail "lib${lib}: generated script has no ${TEST_NAMESPACE}_<major>.<minor> node"
       namespace_ok=0
     fi
+    if ! grep -qxF "${TEST_NAMESPACE}_PRIVATE_${SOFTWARE_VERSION} {" "${generated}"; then
+      print_fail "lib${lib}: generated script has no ${TEST_NAMESPACE}_PRIVATE_${SOFTWARE_VERSION} node"
+      namespace_ok=0
+    fi
     # No node may keep the default namespace, or the library would export a mix.
     if grep -qE "^AWS_LC_[0-9]+\.[0-9]+ \{" "${generated}"; then
       print_fail "lib${lib}: generated script still declares an AWS_LC_* node"
       namespace_ok=0
     fi
     # The checked-in script is the source of truth and must not be rewritten.
-    if ! grep -qE "^AWS_LC_[0-9]+\.[0-9]+ \{" "${SOURCE_ROOT}/${lib}/lib${lib}.map"; then
+    if ! grep -qE "^AWS_LC_[0-9]+\.[0-9]+ \{" "${SOURCE_ROOT}/${lib}/lib${lib}.map" || \
+       ! grep -qx "AWS_LC_PRIVATE {" "${SOURCE_ROOT}/${lib}/lib${lib}.map"; then
       print_fail "lib${lib}: checked-in ${lib}/lib${lib}.map was modified in place"
       namespace_ok=0
     fi
@@ -578,70 +696,88 @@ else
   fi
 fi
 
-# Test 11: The namespace rewrite exists twice -- string(REGEX REPLACE) in
+# Test 11: The node rewrite exists twice -- string(REGEX REPLACE) in
 # cmake/GenerateVersionScript.cmake (so a build never needs Go) and
-# applyNamespace() in util/generate_version_script -- and the two must agree. The
-# in-tree .map files have a single node, so this uses a synthetic multi-node
-# registry to also cover the "} AWS_LC_1.0;" inheritance clause. The fixture is
+# -namespace/-private-version in util/generate_version_script -- and the two must
+# agree. A synthetic multi-node registry covers the "} AWS_LC_1.0;" inheritance
+# clause and the private node. Both the default namespace (only the private
+# placeholder is renamed) and a custom one are checked. The fixture is
 # regenerated each run so a change to the generator's output format cannot
 # silently leave the CMake copy behind.
-print_test "CMake namespace rewrite matches the generator"
+print_test "CMake node rewrite matches the generator"
 
 if ! command -v go > /dev/null 2>&1; then
   print_warn "go not found; skipping CMake/generator rewrite equivalence check"
 else
   REWRITE_DIR=$(mktemp -d)
   CLEANUP_DIRS+=("${REWRITE_DIR}")
+  REWRITE_VERSION="9.8.7"
 
   cat > "${REWRITE_DIR}/registry.txt" <<'REGISTRY_EOF'
 AES_encrypt AWS_LC_1.0 PUBLIC
 EVP_thing AWS_LC_1.0 PUBLIC
+CRYPTO_internal AWS_LC_1.0 PRIVATE
 new_api AWS_LC_1.1 PUBLIC
+bssl::internal_func AWS_LC_1.1 PRIVATE_CXX
 newer_api AWS_LC_2.0 PUBLIC
 REGISTRY_EOF
 
+  generate() {
+    (cd "${SOURCE_ROOT}" && go run ./util/generate_version_script \
+       -in "${REWRITE_DIR}/registry.txt" "$@") > /dev/null 2>&1
+  }
+
   rewrite_ok=1
-  if ! (cd "${SOURCE_ROOT}" && go run ./util/generate_version_script \
-          -in "${REWRITE_DIR}/registry.txt" \
-          -out "${REWRITE_DIR}/default.map") > /dev/null 2>&1 || \
-     ! (cd "${SOURCE_ROOT}" && go run ./util/generate_version_script \
-          -in "${REWRITE_DIR}/registry.txt" \
-          -out "${REWRITE_DIR}/generator.map" \
-          -namespace "${TEST_NAMESPACE}") > /dev/null 2>&1; then
+  if ! generate -out "${REWRITE_DIR}/default.map" || \
+     ! generate -out "${REWRITE_DIR}/generator_default_ns.map" \
+                -private-version "${REWRITE_VERSION}" || \
+     ! generate -out "${REWRITE_DIR}/generator_custom_ns.map" \
+                -namespace "${TEST_NAMESPACE}" -private-version "${REWRITE_VERSION}"; then
     print_fail "Could not generate the multi-node fixture with the generator"
     rewrite_ok=0
   fi
 
-  # Fail rather than pass vacuously if the fixture lost its inheritance clause.
+  # Fail rather than pass vacuously if the fixture lost what it is meant to test.
   if [[ ${rewrite_ok} -eq 1 ]] && \
-     ! grep -qE '^\} AWS_LC_[0-9]+\.[0-9]+;' "${REWRITE_DIR}/default.map"; then
-    print_fail "Fixture has no '} AWS_LC_<major>.<minor>;' clause, so the inheritance rewrite is untested"
+     { ! grep -qE '^\} AWS_LC_[0-9]+\.[0-9]+;' "${REWRITE_DIR}/default.map" || \
+       ! grep -qx 'AWS_LC_PRIVATE {' "${REWRITE_DIR}/default.map"; }; then
+    print_fail "Fixture lacks a '} AWS_LC_<major>.<minor>;' clause or the AWS_LC_PRIVATE node"
     rewrite_ok=0
   fi
 
   if [[ ${rewrite_ok} -eq 1 ]]; then
-    # Drive the CMake helper in script mode: no project, no configure.
-    cat > "${REWRITE_DIR}/rewrite.cmake" <<CMAKE_EOF
+    for ns in "AWS_LC" "${TEST_NAMESPACE}"; do
+      if [[ "${ns}" == "AWS_LC" ]]; then
+        expected="${REWRITE_DIR}/generator_default_ns.map"
+      else
+        expected="${REWRITE_DIR}/generator_custom_ns.map"
+      fi
+      actual="${REWRITE_DIR}/cmake_${ns}.map"
+      # Drive the CMake helper in script mode: no project, no configure.
+      cat > "${REWRITE_DIR}/rewrite.cmake" <<CMAKE_EOF
 include("${SOURCE_ROOT}/cmake/GenerateVersionScript.cmake")
-_awslc_write_namespaced_version_script(
+_awslc_write_version_script(
   "${REWRITE_DIR}/default.map"
-  "${TEST_NAMESPACE}"
-  "${REWRITE_DIR}/cmake.map")
+  "${ns}"
+  "${REWRITE_VERSION}"
+  "${actual}")
 CMAKE_EOF
 
-    if ! cmake -P "${REWRITE_DIR}/rewrite.cmake" > "${REWRITE_DIR}/rewrite.log" 2>&1; then
-      print_fail "CMake rewrite of the multi-node fixture failed"
-      tail -20 "${REWRITE_DIR}/rewrite.log" | sed 's/^/  /'
-    elif ! diff -u "${REWRITE_DIR}/generator.map" "${REWRITE_DIR}/cmake.map" \
-            > "${REWRITE_DIR}/rewrite.diff" 2>&1; then
-      print_fail "CMake rewrite disagrees with 'generate_version_script -namespace'"
-      print_info "--- generator.map (expected)  +++ cmake.map (actual)"
-      head -20 "${REWRITE_DIR}/rewrite.diff" | sed 's/^/  /'
-    elif ! grep -qE "^\\} ${TEST_NAMESPACE}_[0-9]+\\.[0-9]+;" "${REWRITE_DIR}/cmake.map"; then
-      print_fail "CMake rewrite left the inheritance clause un-renamed"
-    else
-      print_pass "Both rewrite implementations agree on a multi-node script"
-    fi
+      if ! cmake -P "${REWRITE_DIR}/rewrite.cmake" > "${REWRITE_DIR}/rewrite.log" 2>&1; then
+        print_fail "${ns}: CMake rewrite of the multi-node fixture failed"
+        tail -20 "${REWRITE_DIR}/rewrite.log" | sed 's/^/  /'
+      elif ! diff -u "${expected}" "${actual}" > "${REWRITE_DIR}/rewrite.diff" 2>&1; then
+        print_fail "${ns}: CMake rewrite disagrees with generate_version_script"
+        print_info "--- generator (expected)  +++ cmake (actual)"
+        head -20 "${REWRITE_DIR}/rewrite.diff" | sed 's/^/  /'
+      elif ! grep -qE "^\\} ${ns}_[0-9]+\\.[0-9]+;" "${actual}"; then
+        print_fail "${ns}: CMake rewrite left the inheritance clause un-renamed"
+      elif ! grep -qxF "${ns}_PRIVATE_${REWRITE_VERSION} {" "${actual}"; then
+        print_fail "${ns}: CMake rewrite did not stamp the private node"
+      else
+        print_pass "${ns}: both rewrite implementations agree on a multi-node script"
+      fi
+    done
   fi
 fi
 

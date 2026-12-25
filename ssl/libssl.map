@@ -2,6 +2,11 @@
 # Auto-generated from symbol registry. Do not edit manually.
 # To add new symbols: util/update_symbol_version.sh <new_version>
 # To regenerate:      util/generate_initial_version_scripts.sh
+#
+# The last node holds internal symbols. The checked-in script names it with
+# the placeholder AWS_LC_PRIVATE, which CMake renames to
+# <namespace>_PRIVATE_<release version> when it applies the script.
+# See docs/SymbolVersioning.md.
 
 AWS_LC_1.0 {
   global:
@@ -620,13 +625,8 @@ AWS_LC_1.0 {
     i2d_SSL_SESSION;
     i2d_SSL_SESSION_bio;
     extern "C++" {
-      bssl::CBBFinishArray*;
-      bssl::HybridGroups*;
       bssl::SSL_CTX_set_aes_hw_override_for_testing*;
       bssl::SSL_CTX_set_handoff_mode*;
-      bssl::SSL_HANDSHAKE*;
-      bssl::SSL_SESSION_dup*;
-      bssl::SSL_SESSION_parse*;
       bssl::SSL_apply_handback*;
       bssl::SSL_apply_handoff*;
       bssl::SSL_decline_handoff*;
@@ -635,6 +635,19 @@ AWS_LC_1.0 {
       bssl::SSL_serialize_handoff*;
       bssl::SSL_set_aes_hw_override_for_testing*;
       bssl::SSL_set_handoff_mode*;
+    };
+  local:
+    *;
+};
+
+AWS_LC_PRIVATE {
+  global:
+    extern "C++" {
+      bssl::CBBFinishArray*;
+      bssl::HybridGroups*;
+      bssl::SSL_HANDSHAKE*;
+      bssl::SSL_SESSION_dup*;
+      bssl::SSL_SESSION_parse*;
       bssl::ssl_cert_check_key_usage*;
       bssl::ssl_client_hello_init*;
       bssl::ssl_crypto_policy_default_path*;
@@ -656,6 +669,4 @@ AWS_LC_1.0 {
       bssl::SSLBuffer::*;
       bssl::SSLKeyShare::*;
     };
-  local:
-    *;
-};
+} AWS_LC_1.0;

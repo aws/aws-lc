@@ -19,22 +19,66 @@
 # mutually exclusive (enforced in the top-level CMakeLists.txt).
 set(AWSLC_DEFAULT_SYMBOL_VERSION_NAMESPACE "AWS_LC")
 
+# Internal (PRIVATE*) symbols live in their own node, which the checked-in .map
+# files name with this placeholder. It is always renamed to
+# <namespace>_PRIVATE_<release version> (e.g. AWS_LC_PRIVATE_5.18.0), so the
+# private node changes with every release: a binary built against one release's
+# internals then fails to load against another's instead of silently binding to
+# symbols whose behaviour may have changed.
+set(AWSLC_PRIVATE_SYMBOL_VERSION_PLACEHOLDER "${AWSLC_DEFAULT_SYMBOL_VERSION_NAMESPACE}_PRIVATE")
+
+# A release version as stamped into the private node, e.g. 5.18.0.
+set(AWSLC_PRIVATE_SYMBOL_VERSION_REGEX "^[0-9]+(\\.[0-9]+)*$")
+
 # A node name is "<namespace>_<major>.<minor>", so the namespace must be a valid
 # linker identifier.
 set(AWSLC_SYMBOL_VERSION_NAMESPACE_REGEX "^[A-Za-z_][A-Za-z0-9_]*$")
 
-# _awslc_write_namespaced_version_script(<in_file> <namespace> <out_file>)
+# _awslc_write_version_script(<in_file> <namespace> <private_version> <out_file>)
 #
-# Rewrites version-node names to a different namespace; symbol names are never
-# touched. Done textually here rather than by invoking
-# util/generate_version_script -namespace (which performs the same rename)
-# because the checked-in .map files exist so that a build never has to run the
-# generator, notably with -DDISABLE_GO=ON. run_symbol_version_test.sh diffs the
-# two implementations against each other.
-function(_awslc_write_namespaced_version_script in_file namespace out_file)
+# Renames the private placeholder node to <namespace>_PRIVATE_<private_version>
+# and, for a non-default namespace, the public nodes to <namespace>_<maj>.<min>;
+# symbol names are never touched. Done textually here rather than by invoking
+# util/generate_version_script -namespace/-private-version (which produce the
+# same script) because the checked-in .map files exist so that a build never has
+# to run the generator, notably with -DDISABLE_GO=ON. run_symbol_version_test.sh
+# diffs the two implementations against each other.
+function(_awslc_write_version_script in_file namespace private_version out_file)
   set(default_ns "${AWSLC_DEFAULT_SYMBOL_VERSION_NAMESPACE}")
+  set(placeholder "${AWSLC_PRIVATE_SYMBOL_VERSION_PLACEHOLDER}")
+
+  if(NOT "${private_version}" MATCHES "${AWSLC_PRIVATE_SYMBOL_VERSION_REGEX}")
+    message(FATAL_ERROR
+      "apply_version_script: invalid private symbol version '${private_version}': "
+      "it must match ${AWSLC_PRIVATE_SYMBOL_VERSION_REGEX}")
+  endif()
 
   file(READ "${in_file}" contents)
+
+  # The private node first: once the public nodes carry a custom namespace the
+  # placeholder is the only AWS_LC_PRIVATE left to find. It is the last node, so
+  # nothing should inherit from it, but rename a "} AWS_LC_PRIVATE;" clause too
+  # rather than leave a dangling reference.
+  set(private_node "${namespace}_PRIVATE_${private_version}")
+  string(REGEX REPLACE
+    "(^|\n)${placeholder}[ \t]*\\{"
+    "\\1${private_node} {"
+    contents "${contents}")
+  string(REGEX REPLACE
+    "(^|\n)\\}[ \t]*${placeholder}[ \t]*;"
+    "\\1} ${private_node};"
+    contents "${contents}")
+  if(contents MATCHES "(^|\n)(\\}[ \t]*)?${placeholder}[ \t]*[{;]")
+    message(FATAL_ERROR
+      "apply_version_script: failed to rename the ${placeholder} node in "
+      "${in_file}. Regenerate the version script with "
+      "util/generate_initial_version_scripts.sh.")
+  endif()
+
+  if("${namespace}" STREQUAL "${default_ns}")
+    _awslc_write_if_changed("${in_file}" "${out_file}" "${contents}")
+    return()
+  endif()
 
   # Node names appear only at the start of a line, as "AWS_LC_1.0 {" (the
   # declaration) and "} AWS_LC_1.0;" (the predecessor of an inheriting node).
@@ -68,6 +112,11 @@ function(_awslc_write_namespaced_version_script in_file namespace out_file)
       "'${namespace}_<major>.<minor>'.")
   endif()
 
+  _awslc_write_if_changed("${in_file}" "${out_file}" "${contents}")
+endfunction()
+
+# _awslc_write_if_changed(<in_file> <out_file> <contents>)
+function(_awslc_write_if_changed in_file out_file contents)
   # Write only on change: an unconditional write would bump the timestamp on
   # every configure and force a needless relink.
   set(write_needed TRUE)
@@ -93,13 +142,18 @@ endfunction()
 # Parameters:
 #   TARGET         - Library target name (e.g., crypto, ssl)
 #   VERSION_SCRIPT - Path to version script file (e.g., ${CMAKE_CURRENT_SOURCE_DIR}/libcrypto.map)
-#   NAMESPACE      - Optional version-node prefix. Defaults to "AWS_LC", which uses
-#                    VERSION_SCRIPT as-is; any other value rewrites the node names
-#                    into a copy under the target's binary directory.
+#   NAMESPACE      - Optional version-node prefix. Defaults to "AWS_LC"; any other
+#                    value also renames the public nodes.
+#   PRIVATE_VERSION - Optional version stamped into the private node. Defaults to
+#                    SOFTWARE_VERSION (the release version, e.g. 5.18.0).
+#
+# The script is always rewritten into a copy under the target's binary
+# directory, since at least the private node's name is filled in at configure
+# time; the checked-in VERSION_SCRIPT is never modified.
 
 function(apply_version_script)
   set(options "")
-  set(oneValueArgs TARGET VERSION_SCRIPT NAMESPACE)
+  set(oneValueArgs TARGET VERSION_SCRIPT NAMESPACE PRIVATE_VERSION)
   set(multiValueArgs "")
   cmake_parse_arguments(PARSE_ARGV 0 ARG "${options}" "${oneValueArgs}" "${multiValueArgs}")
 
@@ -130,13 +184,18 @@ function(apply_version_script)
       "node namespace must match ${AWSLC_SYMBOL_VERSION_NAMESPACE_REGEX}")
   endif()
 
-  set(version_script "${ARG_VERSION_SCRIPT}")
-  if(NOT "${ARG_NAMESPACE}" STREQUAL "${AWSLC_DEFAULT_SYMBOL_VERSION_NAMESPACE}")
-    get_filename_component(script_name "${ARG_VERSION_SCRIPT}" NAME)
-    set(version_script "${CMAKE_CURRENT_BINARY_DIR}/${script_name}")
-    _awslc_write_namespaced_version_script(
-      "${ARG_VERSION_SCRIPT}" "${ARG_NAMESPACE}" "${version_script}")
+  if("${ARG_PRIVATE_VERSION}" STREQUAL "")
+    set(ARG_PRIVATE_VERSION "${SOFTWARE_VERSION}")
   endif()
+  if("${ARG_PRIVATE_VERSION}" STREQUAL "")
+    message(FATAL_ERROR
+      "apply_version_script: PRIVATE_VERSION not given and SOFTWARE_VERSION is unset")
+  endif()
+
+  get_filename_component(script_name "${ARG_VERSION_SCRIPT}" NAME)
+  set(version_script "${CMAKE_CURRENT_BINARY_DIR}/${script_name}")
+  _awslc_write_version_script(
+    "${ARG_VERSION_SCRIPT}" "${ARG_NAMESPACE}" "${ARG_PRIVATE_VERSION}" "${version_script}")
 
   target_link_options(${ARG_TARGET} PRIVATE
     "LINKER:--version-script=${version_script}"
@@ -156,9 +215,10 @@ function(apply_version_script)
   endif()
 
   get_filename_component(VERSION_SCRIPT_NAME "${version_script}" NAME)
+  set(private_note "private node ${ARG_NAMESPACE}_PRIVATE_${ARG_PRIVATE_VERSION}")
   if("${ARG_NAMESPACE}" STREQUAL "${AWSLC_DEFAULT_SYMBOL_VERSION_NAMESPACE}")
-    message(STATUS "Applied symbol version script to ${ARG_TARGET}: ${VERSION_SCRIPT_NAME}")
+    message(STATUS "Applied symbol version script to ${ARG_TARGET}: ${VERSION_SCRIPT_NAME} (${private_note})")
   else()
-    message(STATUS "Applied symbol version script to ${ARG_TARGET}: ${VERSION_SCRIPT_NAME} (namespace ${ARG_NAMESPACE})")
+    message(STATUS "Applied symbol version script to ${ARG_TARGET}: ${VERSION_SCRIPT_NAME} (namespace ${ARG_NAMESPACE}, ${private_note})")
   endif()
 endfunction()
