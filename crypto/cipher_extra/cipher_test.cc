@@ -1358,6 +1358,31 @@ TEST(CipherTest, GetCipher) {
   EXPECT_FALSE(EVP_CIPHER_iv_length(nullptr));
 }
 
+TEST(CipherTest, GetAESWrapPadCipher) {
+  const struct {
+    const EVP_CIPHER *cipher;
+    int nid;
+    const char *name;
+    const char *hyphenated_alias;
+    const char *compact_alias;
+  } kTests[] = {
+      {EVP_aes_128_wrap_pad(), NID_id_aes128_wrap_pad, "id-aes128-wrap-pad",
+       "AES-128-WRAP-PAD", "aes128-wrap-pad"},
+      {EVP_aes_192_wrap_pad(), NID_id_aes192_wrap_pad, "id-aes192-wrap-pad",
+       "AES-192-WRAP-PAD", "aes192-wrap-pad"},
+      {EVP_aes_256_wrap_pad(), NID_id_aes256_wrap_pad, "id-aes256-wrap-pad",
+       "AES-256-WRAP-PAD", "aes256-wrap-pad"},
+  };
+  for (const auto &test : kTests) {
+    SCOPED_TRACE(test.name);
+    EXPECT_EQ(test.nid, EVP_CIPHER_nid(test.cipher));
+    EXPECT_EQ(test.cipher, EVP_get_cipherbynid(test.nid));
+    EXPECT_EQ(test.cipher, EVP_get_cipherbyname(test.name));
+    EXPECT_EQ(test.cipher, EVP_get_cipherbyname(test.hyphenated_alias));
+    EXPECT_EQ(test.cipher, EVP_get_cipherbyname(test.compact_alias));
+  }
+}
+
 // EVP_chacha20 is a raw ChaCha20 stream cipher wrapping |CRYPTO_chacha_20|.
 // aioquic uses it by name for QUIC header protection. These tests validate the
 // EVP wrapper against the already-tested primitive.

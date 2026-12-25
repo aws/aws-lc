@@ -1708,6 +1708,63 @@ TEST(PKCS7Test, DataInitFinal) {
   EXPECT_FALSE(PKCS7_dataFinal(p7.get(), bio.get()));
 }
 
+static const int kWrapPadNIDs[] = {
+    NID_id_aes128_wrap_pad, NID_id_aes192_wrap_pad, NID_id_aes256_wrap_pad};
+
+TEST(PKCS7Test, SetCipherRejectsWrapPad) {
+  for (int type : {NID_pkcs7_enveloped, NID_pkcs7_signedAndEnveloped}) {
+    SCOPED_TRACE(type);
+    bssl::UniquePtr<PKCS7> p7(PKCS7_new());
+    ASSERT_TRUE(p7);
+    ASSERT_TRUE(PKCS7_set_type(p7.get(), type));
+    for (int nid : kWrapPadNIDs) {
+      SCOPED_TRACE(nid);
+      const EVP_CIPHER *cipher = EVP_get_cipherbynid(nid);
+      ASSERT_TRUE(cipher);
+      ERR_clear_error();
+      EXPECT_FALSE(PKCS7_set_cipher(p7.get(), cipher));
+      EXPECT_EQ(PKCS7_R_UNSUPPORTED_CIPHER_TYPE,
+                ERR_GET_REASON(ERR_peek_error()));
+      ERR_clear_error();
+    }
+  }
+}
+
+TEST(PKCS7Test, DecryptRejectsWrapPadContentCipher) {
+  const uint8_t *der = kPKCS7EnvelopedData;
+  bssl::UniquePtr<PKCS7> p7(
+      d2i_PKCS7(nullptr, &der, sizeof(kPKCS7EnvelopedData)));
+  ASSERT_TRUE(p7);
+  ASSERT_TRUE(PKCS7_type_is_enveloped(p7.get()));
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+  bssl::UniquePtr<BIO> out(BIO_new(BIO_s_mem()));
+  ASSERT_TRUE(pkey);
+  ASSERT_TRUE(out);
+
+  // Keep the OCTET STRING parameter expected by the decoder, but set it to the
+  // RFC 5649 IV so that the rejection is for the cipher, not its parameters.
+  X509_ALGOR *alg = p7->d.enveloped->enc_data->algorithm;
+  ASSERT_TRUE(alg);
+  ASSERT_TRUE(alg->parameter);
+  ASSERT_EQ(V_ASN1_OCTET_STRING, alg->parameter->type);
+  const uint8_t kIV[] = {0xa6, 0x59, 0x59, 0xa6};
+  ASSERT_TRUE(ASN1_OCTET_STRING_set(alg->parameter->value.octet_string, kIV,
+                                    sizeof(kIV)));
+  for (int nid : kWrapPadNIDs) {
+    SCOPED_TRACE(nid);
+    // An unregistered OID would also produce UNSUPPORTED_CIPHER_TYPE.
+    ASSERT_TRUE(EVP_get_cipherbynid(nid));
+    ASSERT_TRUE(
+        X509_ALGOR_set0(alg, OBJ_nid2obj(nid), /*param_type=*/0, nullptr));
+    ERR_clear_error();
+    EXPECT_FALSE(PKCS7_decrypt(p7.get(), pkey.get(), nullptr, out.get(), 0));
+    EXPECT_EQ(PKCS7_R_UNSUPPORTED_CIPHER_TYPE,
+              ERR_GET_REASON(ERR_peek_error()));
+    EXPECT_EQ(0u, BIO_pending(out.get()));
+    ERR_clear_error();
+  }
+}
+
 TEST(PKCS7Test, TestEnveloped) {
   bssl::UniquePtr<PKCS7> p7;
   bssl::UniquePtr<BIO> bio;

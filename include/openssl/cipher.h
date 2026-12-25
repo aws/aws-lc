@@ -50,6 +50,25 @@ OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_256_xts(void);
 // they are no-op flags maintained for compatibility.
 OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_256_wrap(void);
 
+// EVP_aes_128_wrap_pad, EVP_aes_192_wrap_pad, and EVP_aes_256_wrap_pad
+// implement AES Key Wrap with Padding, as defined in RFC 5649. They are
+// provided for OpenSSL compatibility. New code that needs this mode should use
+// |AES_wrap_key_padded| and |AES_unwrap_key_padded| instead.
+//
+// Each non-empty |EVP_CipherUpdate| call wraps or unwraps one complete input.
+// Wrapping writes up to |in_len| + 15 bytes, which is more than other ciphers
+// with this block size. Unwrapping needs space for |in_len| - 8 bytes, even if
+// the resulting |*out_len| is smaller. If |out| is NULL, |*out_len| is set to
+// the space needed and nothing is written. Size queries do not require a key.
+// Supply a key before processing data and when changing direction.
+//
+// The IV should be NULL. The only other value accepted is the four-byte
+// constant from RFC 5649, A65959A6. This differs from OpenSSL, which accepts
+// any value.
+OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_128_wrap_pad(void);
+OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_192_wrap_pad(void);
+OPENSSL_EXPORT const EVP_CIPHER *EVP_aes_256_wrap_pad(void);
+
 // EVP_enc_null returns a 'cipher' that passes plaintext through as
 // ciphertext.
 OPENSSL_EXPORT const EVP_CIPHER *EVP_enc_null(void);
@@ -147,11 +166,16 @@ OPENSSL_EXPORT int EVP_DecryptInit_ex(EVP_CIPHER_CTX *ctx,
 // leaves bytes at offsets |*out_len| and later unmodified. It returns one on
 // success and zero otherwise.
 //
-// For block ciphers, individual calls may output more or less than |in_len|
-// bytes, but at most |in_len| plus the block size minus one. The |out| buffer
-// must have room for this maximum. A partial block is withheld for a later
-// call, so |*out_len| may be zero. Across all data update and final calls, total
-// output is at most total input plus one block.
+// For block ciphers other than key wrap, individual calls may output more or
+// less than |in_len| bytes, but at most |in_len| plus the block size minus one.
+// The |out| buffer must have room for this maximum. A partial block is withheld
+// for a later call, so |*out_len| may be zero. Across all data update and final
+// calls, total output is at most total input plus one block.
+//
+// In |EVP_CIPH_WRAP_MODE|, each non-empty update wraps a complete input.
+// |EVP_aes_256_wrap| writes |in_len| + 8 bytes. The padded AES wrap ciphers
+// write |in_len| rounded up to a multiple of eight, plus eight bytes (at most
+// |in_len| + 15). For padded wrap, pass NULL for |out| to query the exact size.
 //
 // If |ctx| is an AEAD cipher, e.g. |EVP_aes_128_gcm|, and |out| is NULL, this
 // function instead adds |in_len| bytes from |in| to the AAD and sets |*out_len|
@@ -175,12 +199,16 @@ OPENSSL_EXPORT int EVP_EncryptFinal_ex(EVP_CIPHER_CTX *ctx, uint8_t *out,
 // leaves bytes at offsets |*out_len| and later unmodified. It returns one on
 // success and zero otherwise.
 //
-// For block ciphers, individual calls may output more or less than |in_len|
-// bytes, but at most |in_len| plus the block size minus one. The |out| buffer
-// must have room for this maximum. With padding enabled (the default), the
-// last block of ciphertext seen so far is withheld until a later call or
-// |EVP_DecryptFinal_ex| releases it, so |*out_len| may be zero. Across all data
-// update and final calls, total output is at most total input.
+// For block ciphers other than key wrap, individual calls may output more or
+// less than |in_len| bytes, but at most |in_len| plus the block size minus one.
+// The |out| buffer must have room for this maximum. With padding enabled (the
+// default), the last block of ciphertext seen so far is withheld until a later
+// call or |EVP_DecryptFinal_ex| releases it, so |*out_len| may be zero. Across
+// all data update and final calls, total output is at most total input.
+//
+// In |EVP_CIPH_WRAP_MODE|, each non-empty update unwraps a complete input and
+// requires space for |in_len| - 8 bytes. For padded wrap, pass NULL for |out|
+// to query this upper bound. The actual plaintext may be shorter.
 //
 // If |ctx| is an AEAD cipher, e.g. |EVP_aes_128_gcm|, and |out| is NULL, this
 // function instead adds |in_len| bytes from |in| to the AAD and sets |*out_len|

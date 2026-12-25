@@ -946,6 +946,18 @@ static const struct CipherTestVector {
         AWSLC_NOT_APPROVED,
     },
     {
+        EVP_aes_128_wrap_pad(),
+        kAESKey,
+        sizeof(kAESKey),
+        nullptr,
+        0,
+        kPlaintext,
+        sizeof(kPlaintext),
+        kAESKWPCiphertext,
+        sizeof(kAESKWPCiphertext),
+        AWSLC_NOT_APPROVED,
+    },
+    {
         EVP_des_ede3(),
         kAESKey_192,
         sizeof(kAESKey_192),
