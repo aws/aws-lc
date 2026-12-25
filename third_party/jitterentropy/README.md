@@ -14,6 +14,10 @@ the library with AWS-LC:
   `jent_*` symbols were never exported from `libcrypto.dll` and consumers of a
   shared build failed to link against them. Submitted upstream as
   https://github.com/smuellerDD/jitterentropy-library/pull/212.
+* Removed the unused `<CoreServices/CoreServices.h>` include from
+  `jitterentropy-base-user.h` so Apple targets can build without the
+  CoreServices framework headers. Upstream removed this dependency in
+  https://github.com/smuellerDD/jitterentropy-library/commit/a038d0c372f83aba10f3850c5b122dc5ff8cdc8c.
 
 The original README.md file starts below.
 
