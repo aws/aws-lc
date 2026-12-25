@@ -104,6 +104,11 @@ struct x509_st {
   // These contain copies of various extension values
   long ex_pathlen;
   uint32_t ex_flags;
+  // ex_cached is one once the extension fields are set.
+  // |x509v3_cache_extensions| writes it under |lock|, and it may be read
+  // without it. |x509_invalidate_cache| clears it without |lock|, on an object
+  // that no other thread can reach yet.
+  uint32_t ex_cached;
   uint32_t ex_kusage;
   uint32_t ex_xkusage;
   uint32_t ex_nscert;

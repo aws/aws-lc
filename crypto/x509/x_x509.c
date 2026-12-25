@@ -35,8 +35,8 @@ ASN1_SEQUENCE_enc(X509_CINF, enc, 0) = {
 IMPLEMENT_ASN1_FUNCTIONS(X509_CINF)
 // X509 top level structure needs a bit of customisation
 
-// |x509v3_cache_extensions| is gated on a sticky |EXFLAG_SET|, so whatever this
-// leaves behind governs the next certificate parsed into |x509|.
+// |x509v3_cache_extensions| does nothing once |ex_cached| is set, so whatever
+// this leaves behind governs the next certificate parsed into |x509|.
 static void x509_invalidate_cache(X509 *x509) {
   X509_CERT_AUX_free(x509->aux);
   x509->aux = NULL;
@@ -53,6 +53,7 @@ static void x509_invalidate_cache(X509 *x509) {
   CRYPTO_BUFFER_free(x509->buf);
   x509->buf = NULL;
   x509->ex_flags = 0;
+  x509->ex_cached = 0;
   x509->ex_pathlen = -1;
   x509->ex_kusage = 0;
   x509->ex_xkusage = 0;

@@ -29,6 +29,9 @@
 #include "bssl_bm.h"
 #include "../crypto/internal.h"
 #include "../third_party/jitterentropy/jitterentropy-library/jitterentropy.h"
+#include <openssl/pem.h>
+#include <openssl/x509.h>
+#include <atomic>
 #include <thread>
 #include <sstream>
 #elif defined(OPENSSL_IS_BORINGSSL)
@@ -2700,6 +2703,116 @@ static bool SpeedRefcount(const std::string &selected) {
 
   return true;
 }
+
+// Runs |func| |iterations| times from each of |num_threads| threads and
+// reports calls summed over all threads.
+static bool SpeedThreads(const std::string &name, size_t num_threads,
+                         size_t iterations,
+                         const std::function<bool()> &func) {
+  std::atomic<bool> ok{true};
+  auto thread_func = [&ok, iterations, &func]() {
+    for (size_t i = 0; i < iterations; ++i) {
+      if (!func()) {
+        ok = false;
+        return;
+      }
+    }
+  };
+
+  TimeResults results;
+  if (!TimeFunction(&results, [num_threads, &thread_func, &ok]() -> bool {
+        std::vector<std::thread> threads;
+        for (size_t i = 0; i < num_threads; i++) {
+          threads.emplace_back(thread_func);
+        }
+        for (auto &t : threads) {
+          t.join();
+        }
+        return ok.load();
+      })) {
+    return false;
+  }
+  results.num_calls *= num_threads * iterations;
+
+  std::stringstream ss;
+  ss << name << " with " << num_threads << " threads";
+  results.Print(ss.str());
+  return true;
+}
+
+// An ECDSA P-256 CA and a leaf it issued, both valid until 2126.
+static const char kX509BenchCA[] = R"(-----BEGIN CERTIFICATE-----
+MIIBjDCCATOgAwIBAgIUVbkl3BXbQTBWCZhnwAktljmRxZ4wCgYIKoZIzj0EAwIw
+EzERMA8GA1UEAwwIQmVuY2ggQ0EwIBcNMjYxMjE5MTgzMDE0WhgPMjEyNjExMjUx
+ODMwMTRaMBMxETAPBgNVBAMMCEJlbmNoIENBMFkwEwYHKoZIzj0CAQYIKoZIzj0D
+AQcDQgAE49t3PlwVr3RcjFWh7Me2O6e9++ZxxMqGI/KRWLRIhgTbsBGY3jLIqMiR
+KpnfMylIKU0645OhL81NNRPGpVCGFqNjMGEwHwYDVR0jBBgwFoAUAxERTQXbMCn8
+7YESlJCdVrMuqKUwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYD
+VR0OBBYEFAMREU0F2zAp/O2BEpSQnVazLqilMAoGCCqGSM49BAMCA0cAMEQCIBET
+GQJCK82QG9UPfAYcNRKPnnPOQa4hBEjCIUGo9Q93AiBOFN1ZUv6CM40C30faw+Rn
+5+xCwrzciG7YH5GetA8DQw==
+-----END CERTIFICATE-----
+)";
+static const char kX509BenchLeaf[] = R"(-----BEGIN CERTIFICATE-----
+MIIBxzCCAW6gAwIBAgIUW0wRB9rOy0OMUPL9XlO2FcC3yKQwCgYIKoZIzj0EAwIw
+EzERMA8GA1UEAwwIQmVuY2ggQ0EwIBcNMjYxMjE5MTgzMDE0WhgPMjEyNjExMjUx
+ODMwMTRaMBwxGjAYBgNVBAMMEWJlbmNoLmV4YW1wbGUuY29tMFkwEwYHKoZIzj0C
+AQYIKoZIzj0DAQcDQgAEqKLYxiDOLWXel9rnbsJUQP7NiG226EP+6/I0J1zz/3nY
+9IG7pfqZCdU9qjje/ailabu2ul1ph+QNpNP+fX7XfqOBlDCBkTAMBgNVHRMBAf8E
+AjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAcBgNVHREE
+FTATghFiZW5jaC5leGFtcGxlLmNvbTAdBgNVHQ4EFgQU+dgum1lvEhdkJsvy/C22
+QqsP77EwHwYDVR0jBBgwFoAUAxERTQXbMCn87YESlJCdVrMuqKUwCgYIKoZIzj0E
+AwIDRwAwRAIgQ+uHeTuj8xM5CLplqe/M2GBoTsTFcxxUImdZB8az7MkCIGBXejMw
+K9U63bB9Ua8AgigldHO+s3v0kCuYVVRv9i7m
+-----END CERTIFICATE-----
+)";
+
+static bssl::UniquePtr<X509> X509FromPEM(const char *pem) {
+  bssl::UniquePtr<BIO> bio(BIO_new_mem_buf(pem, -1));
+  return bssl::UniquePtr<X509>(
+      bio ? PEM_read_bio_X509(bio.get(), nullptr, nullptr, nullptr) : nullptr);
+}
+
+// All threads share the certificates, as they share a trust store or a
+// server's chain. Each call reaches |x509v3_cache_extensions|.
+static bool SpeedX509Cache(const std::string &selected) {
+  static const char kFlags[] = "X509_get_extension_flags (shared cert)";
+  static const char kVerify[] = "X509_verify_cert (shared chain)";
+  auto run = [&](const char *name) {
+    return selected.empty() ||
+           std::string(name).find(selected) != std::string::npos;
+  };
+  const bool run_flags = run(kFlags), run_verify = run(kVerify);
+  if (!run_flags && !run_verify) {
+    return true;
+  }
+
+  bssl::UniquePtr<X509> ca = X509FromPEM(kX509BenchCA);
+  bssl::UniquePtr<X509> leaf = X509FromPEM(kX509BenchLeaf);
+  bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+  if (!ca || !leaf || !store || !X509_STORE_add_cert(store.get(), ca.get())) {
+    return false;
+  }
+
+  const std::function<bool()> flags = [&]() -> bool {
+    return (X509_get_extension_flags(leaf.get()) & EXFLAG_INVALID) == 0;
+  };
+  const std::function<bool()> verify = [&]() -> bool {
+    bssl::UniquePtr<X509_STORE_CTX> ctx(X509_STORE_CTX_new());
+    return ctx &&
+           X509_STORE_CTX_init(ctx.get(), store.get(), leaf.get(), nullptr) &&
+           X509_STORE_CTX_set_purpose(ctx.get(), X509_PURPOSE_SSL_SERVER) &&
+           X509_verify_cert(ctx.get()) == 1;
+  };
+
+  for (size_t num_threads : g_threads) {
+    if ((run_flags && !SpeedThreads(kFlags, num_threads, 100000, flags)) ||
+        (run_verify && !SpeedThreads(kVerify, num_threads, 1000, verify))) {
+      return false;
+    }
+  }
+  return true;
+}
 #endif
 
 static const argument_t kArguments[] = {
@@ -3069,6 +3182,7 @@ bool Speed(const std::vector<std::string> &args) {
        !SpeedECKeyGenerateKey(true, selected) ||
 #if defined(OPENSSL_IS_AWSLC)
        !SpeedRefcount(selected) ||
+       !SpeedX509Cache(selected) ||
 #endif
 #if defined(INTERNAL_TOOL)
        !SpeedRandom(CRYPTO_sysrand, "CRYPTO_sysrand", selected) ||
