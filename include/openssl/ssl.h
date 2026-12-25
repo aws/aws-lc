@@ -669,8 +669,10 @@ OPENSSL_EXPORT int SSL_version(const SSL *ssl);
 #define SSL_OP_IGNORE_UNEXPECTED_EOF 0x00000080L
 
 // SSL_OP_CIPHER_SERVER_PREFERENCE configures servers to select ciphers and
-// ECDHE curves according to the server's preferences instead of the
-// client's.
+// ECDHE curves according to the server's preferences instead of the client's.
+// For TLS 1.3 ciphers, this option only applies to lists explicitly configured
+// with |SSL_CTX_set_ciphersuites| or |SSL_set_ciphersuites|. The TLS 1.3 cipher
+// order then takes precedence even without AES hardware support.
 #define SSL_OP_CIPHER_SERVER_PREFERENCE 0x00400000L
 
 // The following flags toggle individual protocol versions. This is deprecated.
@@ -1749,18 +1751,24 @@ OPENSSL_EXPORT size_t SSL_get_all_standard_cipher_names(const char **out,
 // The |DEFAULT| directive, when appearing at the front of the string, expands
 // to the default ordering of available ciphers.
 //
-// For TLS < 1.3, if configuring a server, one may also configure
-// equal-preference groups to partially respect the client's preferences when
-// |SSL_OP_CIPHER_SERVER_PREFERENCE| is enabled. Ciphers in an equal-preference
-// group have equal priority and use the client order. This may be used to
-// enforce that AEADs are preferred but select AES-GCM vs. ChaCha20-Poly1305
-// based on client preferences. An equal-preference is specified with square
-// brackets, combining multiple selectors separated by |. For example:
+// When a server uses its cipher order with |SSL_OP_CIPHER_SERVER_PREFERENCE|,
+// equal-preference groups allow ciphers in the same group to be selected in
+// client order. For example, a TLS 1.2 server may prefer AEADs but choose
+// between AES-GCM and ChaCha20-Poly1305 based on client order. A group is
+// specified with square brackets, combining multiple selectors separated by |:
 //
 //   [TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256|TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256]
 //
 // Once an equal-preference group is used, future directives must be
 // opcode-less. Inside an equal-preference group, spaces are not allowed.
+//
+// TLS 1.3 servers use their configured order (including equal-preference
+// groups) only when |SSL_OP_CIPHER_SERVER_PREFERENCE| is enabled and the
+// effective list was set with |SSL_CTX_set_ciphersuites| or
+// |SSL_set_ciphersuites|. Otherwise, they select from the allowed ciphers in
+// client order, preferring ChaCha20-Poly1305 if there is no AES hardware
+// support. System crypto policy, where enabled, supplies defaults and does not
+// count as an explicit configuration. The option does not affect clients.
 //
 // An |SSL| uses the cipher suites of its current |SSL_CTX|, which
 // |SSL_set_SSL_CTX| may change, until any of the functions below configures
@@ -1826,7 +1834,9 @@ OPENSSL_EXPORT int SSL_set_strict_cipher_list(SSL *ssl, const char *str);
 // SSL_CTX_set_ciphersuites configures the available TLSv1.3 ciphersuites on
 // |ctx|, evaluating |str| as a cipher string. It updates |ctx->cipher_list|
 // with any values in |ctx->tls13_cipher_list|. It returns one on success and
-// zero on failure.
+// zero on failure. A server with |SSL_OP_CIPHER_SERVER_PREFERENCE| set uses
+// this order, breaking ties within equal-preference groups by client order.
+// Otherwise this list filters, but does not prioritize, the client's offers.
 //
 // An empty |str| succeeds and configures no TLS 1.3 suites. Any failure,
 // including a non-empty |str| that matches none, leaves the configuration
@@ -1846,6 +1856,7 @@ OPENSSL_EXPORT int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *str);
 // its own, it first takes a copy of |ssl->ctx|'s, so later changes to the
 // |SSL_CTX|'s, or a switch to another |SSL_CTX| with |SSL_set_SSL_CTX|, no
 // longer apply to |ssl|. It returns one on success and zero on failure.
+// Server ordering is the same as for |SSL_CTX_set_ciphersuites|.
 //
 // An empty |str| succeeds and configures no TLS 1.3 suites. Any failure,
 // including a non-empty |str| that matches none, leaves the configuration
@@ -1864,8 +1875,6 @@ OPENSSL_EXPORT int SSL_set_ciphersuites(SSL *ssl, const char *str);
 // If |ssl| has no TLS 1.3 suites of its own, it first takes a copy of
 // |ssl->ctx|'s, so later changes to the |SSL_CTX|'s, or a switch to another
 // |SSL_CTX| with |SSL_set_SSL_CTX|, no longer apply to |ssl|.
-//
-// Equal-preference groups cannot be configured for TLS 1.3 through these APIs.
 //
 // It returns one on success and zero on failure.
 //
