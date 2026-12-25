@@ -298,7 +298,10 @@ static int aead_aes_ccm_init(EVP_AEAD_CTX *ctx, const uint8_t *key,
   struct aead_aes_ccm_ctx *ccm_ctx = (struct aead_aes_ccm_ctx *)&ctx->state;
 
   block128_f block;
-  ctr128_f ctr = aes_ctr_set_key(&ccm_ctx->ks.ks, NULL, &block, key, key_len);
+  ctr128_f ctr;
+  if (!aes_ctr_set_key(&ccm_ctx->ks.ks, NULL, &block, &ctr, key, key_len)) {
+    return 0;
+  }
   ctx->tag_len = tag_len;
   if (!CRYPTO_ccm128_init(&ccm_ctx->ccm, block, ctr, M, L)) {
     OPENSSL_PUT_ERROR(CIPHER, ERR_R_INTERNAL_ERROR);
@@ -488,8 +491,12 @@ static int cipher_aes_ccm_init(EVP_CIPHER_CTX *ctx, const uint8_t *key,
   }
   if (key) {
     block128_f block;
-    ctr128_f ctr = aes_ctr_set_key(&cipher_ctx->ks.ks, NULL, &block, key,
-                                   ctx->key_len);
+    ctr128_f ctr;
+    if (!aes_ctr_set_key(&cipher_ctx->ks.ks, NULL, &block, &ctr, key,
+                         ctx->key_len)) {
+      cipher_ctx->key_set = 0;
+      return 0;
+    }
     if (!CRYPTO_ccm128_init(&cipher_ctx->ccm, block, ctr, cipher_ctx->M,
                        cipher_ctx->L)) {
       return 0;

@@ -597,8 +597,12 @@ static int aead_aes_gcm_siv_init(EVP_AEAD_CTX *ctx, const uint8_t *key,
       (struct aead_aes_gcm_siv_ctx *)&ctx->state;
   OPENSSL_memset(gcm_siv_ctx, 0, sizeof(struct aead_aes_gcm_siv_ctx));
 
-  aes_ctr_set_key(&gcm_siv_ctx->ks.ks, NULL, &gcm_siv_ctx->kgk_block, key,
-                  key_len);
+  // AES-GCM-SIV only uses |block128_f|. See |gcm_siv_keys|.
+  ctr128_f unused_ctr;
+  if (!aes_ctr_set_key(&gcm_siv_ctx->ks.ks, NULL, &gcm_siv_ctx->kgk_block,
+                       &unused_ctr, key, key_len)) {
+    return 0;
+  }
   gcm_siv_ctx->is_256 = (key_len == 32);
   ctx->tag_len = tag_len;
 
@@ -690,9 +694,9 @@ struct gcm_siv_record_keys {
 
 // gcm_siv_keys calculates the keys for a specific GCM-SIV record with the
 // given nonce and writes them to |*out_keys|.
-static void gcm_siv_keys(const struct aead_aes_gcm_siv_ctx *gcm_siv_ctx,
-                         struct gcm_siv_record_keys *out_keys,
-                         const uint8_t nonce[EVP_AEAD_AES_GCM_SIV_NONCE_LEN]) {
+static int gcm_siv_keys(const struct aead_aes_gcm_siv_ctx *gcm_siv_ctx,
+                        struct gcm_siv_record_keys *out_keys,
+                        const uint8_t nonce[EVP_AEAD_AES_GCM_SIV_NONCE_LEN]) {
   const AES_KEY *const key = &gcm_siv_ctx->ks.ks;
   uint8_t key_material[(128 /* POLYVAL key */ + 256 /* max AES key */) / 8];
   const size_t blocks_needed = gcm_siv_ctx->is_256 ? 6 : 4;
@@ -711,15 +715,17 @@ static void gcm_siv_keys(const struct aead_aes_gcm_siv_ctx *gcm_siv_ctx,
 
   OPENSSL_memcpy(out_keys->auth_key, key_material, 16);
   // Note the |ctr128_f| function uses a big-endian couner, while AES-GCM-SIV
-  // uses a little-endian counter. We ignore the return value and only use
+  // uses a little-endian counter. We ignore |unused_ctr| and only use
   // |block128_f|. This has a significant performance cost for the fallback
   // bitsliced AES implementations (bsaes and aes_nohw).
   //
   // We currently do not consider AES-GCM-SIV to be performance-sensitive on
   // client hardware. If this changes, we can write little-endian |ctr128_f|
   // functions.
-  aes_ctr_set_key(&out_keys->enc_key.ks, NULL, &out_keys->enc_block,
-                  key_material + 16, gcm_siv_ctx->is_256 ? 32 : 16);
+  ctr128_f unused_ctr;
+  return aes_ctr_set_key(&out_keys->enc_key.ks, NULL, &out_keys->enc_block,
+                         &unused_ctr, key_material + 16,
+                         gcm_siv_ctx->is_256 ? 32 : 16);
 }
 
 static int aead_aes_gcm_siv_seal_scatter(
@@ -749,7 +755,9 @@ static int aead_aes_gcm_siv_seal_scatter(
   }
 
   struct gcm_siv_record_keys keys;
-  gcm_siv_keys(gcm_siv_ctx, &keys, nonce);
+  if (!gcm_siv_keys(gcm_siv_ctx, &keys, nonce)) {
+    return 0;
+  }
 
   uint8_t tag[16];
   gcm_siv_polyval(tag, in, in_len, ad, ad_len, keys.auth_key, nonce);
@@ -791,7 +799,9 @@ static int aead_aes_gcm_siv_open_gather(const EVP_AEAD_CTX *ctx, uint8_t *out,
       (struct aead_aes_gcm_siv_ctx *)&ctx->state;
 
   struct gcm_siv_record_keys keys;
-  gcm_siv_keys(gcm_siv_ctx, &keys, nonce);
+  if (!gcm_siv_keys(gcm_siv_ctx, &keys, nonce)) {
+    return 0;
+  }
 
   gcm_siv_crypt(out, in, in_len, in_tag, keys.enc_block, &keys.enc_key.ks);
 

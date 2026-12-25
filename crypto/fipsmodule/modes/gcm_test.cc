@@ -108,7 +108,9 @@ TEST(GCMTest, ContextNeedsNoZeroing) {
       SCOPED_TRACE(iv_len);
 
       // Set up the key as AES-GCM seal and open do.
-      ctr128_f ctr = aes_ctr_set_key(&aes_key, &gcm_key, NULL, kKey, key_len);
+      ctr128_f ctr;
+      ASSERT_TRUE(
+          aes_ctr_set_key(&aes_key, &gcm_key, NULL, &ctr, kKey, key_len));
       if (ctr == NULL) {
         // Only 32-bit x86 using vpaes (no AES-NI) has no CTR-mode function.
         GTEST_SKIP() << "No CTR-mode AES function on this CPU";
