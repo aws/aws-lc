@@ -30,9 +30,14 @@ jobs:
               envPath: C:\Program Files (x86)\Microsoft Visual Studio\2019\BuildTools\VC\Auxiliary\Build\vcvarsall.bat
             - image: ltsc2022_vs2022
               envPath: C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvarsall.bat
+            # Release only: the per-CPU assembly dispatch and Win64 ABI that SDE
+            # checks are the same in Debug, which took ~100 of this job's ~125
+            # minutes. Linux sde-tests and asan-sde-tests still run Debug under
+            # SDE, and the jobs above run Debug natively on Windows.
             - image: ltsc2022_sde
               envPath: C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvarsall.bat
               runSDE: true
+              sdeBuildType: Release
       steps:
         - uses: actions/checkout@v7
         - name: Login to Amazon ECR
@@ -43,5 +48,6 @@ jobs:
             docker run
             -v ${{ github.workspace }}:${{ github.workspace }}
             -w ${{ github.workspace }}
+            -e AWS_LC_SDE_BUILD_TYPE=${{ matrix.sdeBuildType }}
             ${{ steps.login-ecr.outputs.registry }}/aws-lc/windows:${{ matrix.image }}
             cmd /S /C call .\tests\ci\run_windows_tests.bat "${{ matrix.envPath }}" x64 ${{ matrix.runSDE || false }}
