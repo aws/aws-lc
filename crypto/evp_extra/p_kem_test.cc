@@ -1174,28 +1174,27 @@ TEST(KEMTest, SetParamsWrongContextType) {
   }
 }
 
-// EVP_PKEY_CTX_pqdsa_set_params must reject a KEM context. Deterministic key
-// generation on that context must then report that no KEM is set.
-TEST(KEMTest, PQDSASetParamsOnKEMContext) {
-  for (int nid : {NID_MLDSA44, NID_MLDSA65, NID_MLDSA87}) {
+// EVP_PKEY_CTX_kem_set_params must reject a PQDSA context. Key generation on
+// that context must then fail because no PQDSA is set.
+TEST(KEMTest, SetParamsOnPQDSAContext) {
+  for (int nid : {NID_MLKEM512, NID_MLKEM768, NID_MLKEM1024}) {
     SCOPED_TRACE(nid);
     bssl::UniquePtr<EVP_PKEY_CTX> ctx(
-        EVP_PKEY_CTX_new_id(EVP_PKEY_KEM, nullptr));
+        EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, nullptr));
     ASSERT_TRUE(ctx);
 
     ERR_clear_error();
-    EXPECT_FALSE(EVP_PKEY_CTX_pqdsa_set_params(ctx.get(), nid));
+    EXPECT_FALSE(EVP_PKEY_CTX_kem_set_params(ctx.get(), nid));
     EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EVP,
                             EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE));
 
-    // Callers query the seed length before generating. With no KEM set, the
-    // query must fail.
     ASSERT_TRUE(EVP_PKEY_keygen_init(ctx.get()));
-    size_t seed_len = 0;
-    EXPECT_FALSE(
-        EVP_PKEY_keygen_deterministic(ctx.get(), nullptr, nullptr, &seed_len));
+    EVP_PKEY *raw = nullptr;
+    EXPECT_FALSE(EVP_PKEY_keygen(ctx.get(), &raw));
     EXPECT_TRUE(
         ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_NO_PARAMETERS_SET));
+    EXPECT_FALSE(raw);
+    EVP_PKEY_free(raw);
   }
 }
 
