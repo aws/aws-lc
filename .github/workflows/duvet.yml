@@ -1,7 +1,7 @@
 name: Duvet Annotation Coverage
 on:
   push:
-    branches: [ '*' ]
+    branches: [ '**' ]
     paths:
       - '.duvet/**'
       - '.github/workflows/duvet.yml'
@@ -9,7 +9,7 @@ on:
       - 'crypto/evp/**'
       - 'include/openssl/evp.h'
   pull_request:
-    branches: [ '*' ]
+    branches: [ '**' ]
     paths:
       - '.duvet/**'
       - '.github/workflows/duvet.yml'

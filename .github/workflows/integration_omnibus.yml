@@ -3,7 +3,7 @@ on:
   push:
     branches: ['main', 'fips-*']
   pull_request:
-    branches: [ '*' ]
+    branches: [ '**' ]
   schedule:
     - cron: "0 16 * * *"
 concurrency:
