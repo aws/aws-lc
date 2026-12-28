@@ -447,11 +447,14 @@ OPENSSL_EXPORT int EVP_DecryptFinal(EVP_CIPHER_CTX *ctx, uint8_t *out,
 // |in_len| bytes to |out|. It returns one on success and zero on error.
 // |in_len| must be a multiple of the cipher's block size; otherwise it fails
 // with |CIPHER_R_DATA_NOT_MULTIPLE_OF_BLOCK_LENGTH|.
+// |in| and |out| may be equal, and must not otherwise overlap. Otherwise the
+// output is undefined.
 //
 // If |ctx|'s cipher has the |EVP_CIPH_FLAG_CUSTOM_CIPHER| flag, it runs in one
-// of two modes: If |in| is non-NULL, it behaves like |EVP_CipherUpdate|. If
-// |in| is NULL, it behaves like |EVP_CipherFinal_ex|. In both cases, it returns
-// |*out_len| on success and -1 on error.
+// of two modes: If |in| is non-NULL, it behaves like |EVP_CipherUpdate|,
+// including its rule on overlapping |in| and |out|. If |in| is NULL, it behaves
+// like |EVP_CipherFinal_ex|. In both cases, it returns |*out_len| on success
+// and -1 on error.
 //
 // WARNING: The two possible calling conventions of this function signal errors
 // incompatibly. In the first, zero indicates an error. In the second, zero
