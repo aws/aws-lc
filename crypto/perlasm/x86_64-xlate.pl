@@ -774,6 +774,10 @@ my %globals;
 	die "Missing .seh_startproc directive" unless %info;
     }
 
+    sub in_proc {
+	return %info ? 1 : 0;
+    }
+
     sub _check_not_in_proc {
 	die "Missing .seh_endproc directive" if %info;
     }
@@ -787,6 +791,8 @@ my %globals;
 	my $info_label = _new_unwind_label("info");
 	my $start_label = _new_unwind_label("begin");
 	%info = (
+	    # conds are the preprocessor conditionals open at .seh_startproc.
+	    conds => [@::preproc_conds],
 	    # info_label is the label of the function's entry in .xdata.
 	    info_label => $info_label,
 	    # start_label is the start of the function.
@@ -876,20 +882,25 @@ ____
 	}
 
 	my $end_label = _new_unwind_label("end");
+	# .pdata and .xdata are emitted at the end of the file, so repeat the
+	# conditionals enclosing this function there. Otherwise they reference
+	# labels that a guard removed.
+	my $cond_open = join("", map("$_\n", @{$info{conds}}));
+	my $cond_close = "#endif\n" x scalar(@{$info{conds}});
 	# Encode a RUNTIME_FUNCTION. See
 	# https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170#struct-runtime_function
 	$pdata .= <<____;
-	.rva	$info{start_label}
+$cond_open	.rva	$info{start_label}
 	.rva	$end_label
 	.rva	$info{info_label}
-
+$cond_close
 ____
 
 	# Encode an UNWIND_INFO. See
 	# https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64?view=msvc-170#struct-unwind_info
 	my $frame_encoded = $info{frame_reg} | (($info{frame_offset} / 16) << 4);
 	$xdata .= <<____;
-.align	4
+$cond_open.align	4
 $info{info_label}:
 	.byte	1	# version 1, no flags
 	.byte	$info{endprolog}-$info{start_label}
@@ -897,6 +908,7 @@ $info{info_label}:
 	.byte	$frame_encoded
 $info{unwind_codes}
 ____
+	$xdata .= $cond_close;
 
 	%info = ();
 	return $end_label;
@@ -1523,9 +1535,28 @@ if ($gas) {
 ___
 }
 
+# Preprocessor conditionals currently open, so the SEH tables written at the
+# end of the file can repeat them.
+our @preproc_conds;
+
 sub process_line {
     my $line = shift;
     $line =~ s|\R$||;           # Better chomp
+
+    # The NASM translation below only handles #ifdef, #ifndef and #endif.
+    die "unsupported preprocessor conditional: $line"
+	if ($line =~ /^#(if|else|elif)\b/);
+    if ($line =~ /^#(ifn?def |endif)/) {
+	# Unwind data for a function is emitted as a unit, so it can only
+	# carry conditionals that enclose the whole function.
+	die "preprocessor conditional between .seh_startproc and .seh_endproc"
+	    if (seh_directive::in_proc());
+	if ($line =~ /^#endif/) {
+	    pop(@preproc_conds);
+	} else {
+	    push(@preproc_conds, $line);
+	}
+    }
 
     if ($nasm) {
 	$line =~ s|^#ifdef |%ifdef |;

@@ -785,6 +785,49 @@ TEST(SSLTest, SSLGetSignatureData) {
   ASSERT_EQ(server_digest, NID_sha256);
 }
 
+TEST(SSLTest, SSLGetSignatureDataRSAPSS) {
+  bssl::UniquePtr<SSL_CTX> ctx(SSL_CTX_new(TLS_method()));
+  ASSERT_TRUE(ctx);
+  bssl::UniquePtr<X509> cert = GetTestCertificate();
+  ASSERT_TRUE(cert);
+  bssl::UniquePtr<EVP_PKEY> key = GetTestKey();
+  ASSERT_TRUE(key);
+  ASSERT_TRUE(SSL_CTX_use_certificate(ctx.get(), cert.get()));
+  ASSERT_TRUE(SSL_CTX_use_PrivateKey(ctx.get(), key.get()));
+
+  // Explicitly configure |SSL_VERIFY_PEER| so both the client and server
+  // verify each other
+  SSL_CTX_set_custom_verify(
+      ctx.get(), SSL_VERIFY_PEER,
+      [](SSL *ssl, uint8_t *out_alert) { return ssl_verify_ok; });
+
+  ASSERT_TRUE(SSL_CTX_set_min_proto_version(ctx.get(), TLS1_3_VERSION));
+  ASSERT_TRUE(SSL_CTX_set_max_proto_version(ctx.get(), TLS1_3_VERSION));
+  ASSERT_TRUE(SSL_CTX_set1_sigalgs_list(ctx.get(), "rsa_pss_rsae_sha256"));
+
+  bssl::UniquePtr<SSL> client, server;
+  ASSERT_TRUE(CreateClientAndServer(&client, &server, ctx.get(), ctx.get()));
+  ASSERT_TRUE(CompleteHandshakes(client.get(), server.get()));
+
+  // RSA-PSS signature schemes report |EVP_PKEY_RSA_PSS| rather than the RSA
+  // key type, matching OpenSSL.
+  EXPECT_EQ(SSL_get_peer_signature_algorithm(server.get()),
+            SSL_SIGN_RSA_PSS_RSAE_SHA256);
+  int client_digest = 0, client_sigtype = 0;
+  ASSERT_TRUE(SSL_get_peer_signature_nid(server.get(), &client_digest));
+  ASSERT_TRUE(SSL_get_peer_signature_type_nid(server.get(), &client_sigtype));
+  EXPECT_EQ(client_sigtype, EVP_PKEY_RSA_PSS);
+  EXPECT_EQ(client_digest, NID_sha256);
+
+  EXPECT_EQ(SSL_get_peer_signature_algorithm(client.get()),
+            SSL_SIGN_RSA_PSS_RSAE_SHA256);
+  int server_digest = 0, server_sigtype = 0;
+  ASSERT_TRUE(SSL_get_peer_signature_nid(client.get(), &server_digest));
+  ASSERT_TRUE(SSL_get_peer_signature_type_nid(client.get(), &server_sigtype));
+  EXPECT_EQ(server_sigtype, EVP_PKEY_RSA_PSS);
+  EXPECT_EQ(server_digest, NID_sha256);
+}
+
 TEST(SSLTest, CopyWithoutEarlyData) {
   bssl::UniquePtr<SSL_CTX> client_ctx(SSL_CTX_new(TLS_method()));
   bssl::UniquePtr<SSL_CTX> server_ctx(

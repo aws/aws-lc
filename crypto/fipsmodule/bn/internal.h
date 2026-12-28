@@ -181,20 +181,58 @@ OPENSSL_INLINE void bn_declassify(BIGNUM *bn) {
 // the result in |rp|. |ap| and |rp| must both be |num| words long. It returns
 // the carry word of the operation. |ap| and |rp| may be equal but otherwise may
 // not alias.
-BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
-                          BN_ULONG w);
-
+//
 // bn_mul_words multiples |ap| by |w| and places the result in |rp|. |ap| and
 // |rp| must both be |num| words long. It returns the carry word of the
 // operation. |ap| and |rp| may be equal but otherwise may not alias.
-BN_ULONG bn_mul_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num, BN_ULONG w);
-
+//
 // bn_sqr_words sets |rp[2*i]| and |rp[2*i+1]| to |ap[i]|'s square, for all |i|
 // up to |num|. |ap| is an array of |num| words and |rp| an array of |2*num|
-// words. |ap| and |rp| may not alias.
-//
-// This gives the contribution of the |ap[i]*ap[i]| terms when squaring |ap|.
+// words. |ap| and |rp| may not alias. This gives the contribution of the
+// |ap[i]*ap[i]| terms when squaring |ap|.
+#if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86)
+// On 32-bit x86 each of the three has an SSE2 and a non-SSE2 implementation in
+// bn/asm/bn-586.pl, dispatched here.
+BN_ULONG bn_mul_add_words_nohw(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                               BN_ULONG w);
+BN_ULONG bn_mul_add_words_sse2(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                               BN_ULONG w);
+BN_ULONG bn_mul_words_nohw(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                           BN_ULONG w);
+BN_ULONG bn_mul_words_sse2(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                           BN_ULONG w);
+void bn_sqr_words_nohw(BN_ULONG *rp, const BN_ULONG *ap, size_t num);
+void bn_sqr_words_sse2(BN_ULONG *rp, const BN_ULONG *ap, size_t num);
+
+OPENSSL_INLINE BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap,
+                                         size_t num, BN_ULONG w) {
+  if (CRYPTO_is_SSE2_capable()) {
+    return bn_mul_add_words_sse2(rp, ap, num, w);
+  }
+  return bn_mul_add_words_nohw(rp, ap, num, w);
+}
+
+OPENSSL_INLINE BN_ULONG bn_mul_words(BN_ULONG *rp, const BN_ULONG *ap,
+                                     size_t num, BN_ULONG w) {
+  if (CRYPTO_is_SSE2_capable()) {
+    return bn_mul_words_sse2(rp, ap, num, w);
+  }
+  return bn_mul_words_nohw(rp, ap, num, w);
+}
+
+OPENSSL_INLINE void bn_sqr_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num) {
+  if (CRYPTO_is_SSE2_capable()) {
+    bn_sqr_words_sse2(rp, ap, num);
+    return;
+  }
+  bn_sqr_words_nohw(rp, ap, num);
+}
+#else
+BN_ULONG bn_mul_add_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num,
+                          BN_ULONG w);
+BN_ULONG bn_mul_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num, BN_ULONG w);
 void bn_sqr_words(BN_ULONG *rp, const BN_ULONG *ap, size_t num);
+#endif
 
 // bn_add_words adds |ap| to |bp| and places the result in |rp|, each of which
 // are |num| words long. It returns the carry bit, which is one if the operation
@@ -319,6 +357,12 @@ OPENSSL_INLINE int bn_sqr8x_mont_capable(size_t num) {
 int bn_sqr8x_mont(BN_ULONG *rp, const BN_ULONG *ap, BN_ULONG mulx_adx_capable,
                   const BN_ULONG *np, const BN_ULONG *n0, size_t num);
 #endif // !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+#elif defined(OPENSSL_X86)
+// See bn/asm/x86-mont.pl.
+int bn_mul_mont_nohw(BN_ULONG *rp, const BN_ULONG *ap, const BN_ULONG *bp,
+                     const BN_ULONG *np, const BN_ULONG *n0, size_t num);
+int bn_mul_mont_sse2(BN_ULONG *rp, const BN_ULONG *ap, const BN_ULONG *bp,
+                     const BN_ULONG *np, const BN_ULONG *n0, size_t num);
 #elif defined(OPENSSL_ARM)
   OPENSSL_INLINE int bn_mul8x_mont_neon_capable(size_t num) {
     return (num & 7) == 0 && CRYPTO_is_NEON_capable();

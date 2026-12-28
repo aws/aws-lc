@@ -10,6 +10,7 @@
 #include <openssl/mem.h>
 
 #include "../internal.h"
+#include "internal.h"
 
 
 struct stack_st {
@@ -383,6 +384,35 @@ void OPENSSL_sk_sort(OPENSSL_STACK *sk,
 #endif
   }
   sk->sorted = 1;
+}
+
+size_t OPENSSL_sk_insert_sorted(OPENSSL_STACK *sk, void *p,
+                                OPENSSL_sk_call_cmp_func call_cmp_func) {
+  if (sk == NULL) {
+    return 0;
+  }
+  if (sk->comp == NULL || !OPENSSL_sk_is_sorted(sk)) {
+    return OPENSSL_sk_push(sk, p);
+  }
+
+  // Find the first element greater than |p|. |lo| and |hi| maintain a
+  // half-open interval of where the answer may be.
+  size_t lo = 0, hi = sk->num;
+  while (lo < hi) {
+    size_t mid = lo + (hi - lo) / 2;
+    if (call_cmp_func(sk->comp, p, sk->data[mid]) < 0) {
+      hi = mid;
+    } else {
+      lo = mid + 1;
+    }
+  }
+
+  size_t ret = OPENSSL_sk_insert(sk, p, lo);
+  if (ret != 0) {
+    // |OPENSSL_sk_insert| clears the flag, but |p| was inserted in order.
+    sk->sorted = 1;
+  }
+  return ret;
 }
 
 int OPENSSL_sk_is_sorted(const OPENSSL_STACK *sk) {

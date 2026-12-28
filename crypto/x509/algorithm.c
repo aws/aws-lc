@@ -86,15 +86,20 @@ int x509_digest_verify_init(EVP_MD_CTX *ctx, const X509_ALGOR *sigalg,
   // One special case is |EVP_PKEY_id(pkey)| may be |EVP_PKEY_RSA_PSS|.
   // This case happens when |OBJ_find_sigid_algs| returns |NID_rsaEncryption|
   // when |sigalg_nid| is |NID_rsassaPss|.
+  // For ML-DSA, the key's parameter set must also match the signature
+  // algorithm (RFC 9881), as all three parameter sets share |EVP_PKEY_PQDSA|.
   if (pkey_nid != EVP_PKEY_id(pkey) &&
       !(sigalg_nid == NID_rsassaPss && pkey_nid == NID_rsaEncryption &&
         EVP_PKEY_id(pkey) == EVP_PKEY_RSA_PSS) &&
       !(sigalg_nid == NID_MLDSA44 && pkey_nid == NID_MLDSA44 &&
-        EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA) &&
+        EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA &&
+        EVP_PKEY_pqdsa_get_type(pkey) == NID_MLDSA44) &&
       !(sigalg_nid == NID_MLDSA65 && pkey_nid == NID_MLDSA65 &&
-        EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA) &&
+        EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA &&
+        EVP_PKEY_pqdsa_get_type(pkey) == NID_MLDSA65) &&
       !(sigalg_nid == NID_MLDSA87 && pkey_nid == NID_MLDSA87 &&
-        EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA)) {
+        EVP_PKEY_id(pkey) == EVP_PKEY_PQDSA &&
+        EVP_PKEY_pqdsa_get_type(pkey) == NID_MLDSA87)) {
     OPENSSL_PUT_ERROR(ASN1, ASN1_R_WRONG_PUBLIC_KEY_TYPE);
     return 0;
   }

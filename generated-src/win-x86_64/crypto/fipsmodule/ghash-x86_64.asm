@@ -655,6 +655,7 @@ ALIGN	32
 gcm_init_avx:
 
 _CET_ENDBR
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 $L$SEH_begin_gcm_init_avx_1:
 	sub	rsp,0x18
 $L$SEH_prolog_gcm_init_avx_2:
@@ -767,6 +768,12 @@ $L$init_start_avx:
 $L$SEH_end_gcm_init_avx_4:
 
 
+%endif
+%ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+	jmp	NEAR $L$_init_clmul
+
+
+%endif
 global	gcm_gmult_avx
 
 ALIGN	32
@@ -782,6 +789,7 @@ ALIGN	32
 gcm_ghash_avx:
 
 _CET_ENDBR
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 $L$SEH_begin_gcm_ghash_avx_1:
 	lea	rax,[((-136))+rsp]
 	lea	rsp,[((-32))+rax]
@@ -1191,6 +1199,12 @@ $L$tail_no_xor_avx:
 
 $L$SEH_end_gcm_ghash_avx_13:
 
+%endif
+%ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+	jmp	NEAR $L$_ghash_clmul
+
+
+%endif
 section	.rdata rdata align=8
 ALIGN	64
 $L$bswap_mask:
@@ -1218,13 +1232,17 @@ ALIGN	4
 	DD	$L$SEH_end_gcm_ghash_clmul_13 wrt ..imagebase
 	DD	$L$SEH_info_gcm_ghash_clmul_0 wrt ..imagebase
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_gcm_init_avx_1 wrt ..imagebase
 	DD	$L$SEH_end_gcm_init_avx_4 wrt ..imagebase
 	DD	$L$SEH_info_gcm_init_avx_0 wrt ..imagebase
+%endif
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_gcm_ghash_avx_1 wrt ..imagebase
 	DD	$L$SEH_end_gcm_ghash_avx_13 wrt ..imagebase
 	DD	$L$SEH_info_gcm_ghash_avx_0 wrt ..imagebase
+%endif
 
 
 section	.xdata rdata align=4
@@ -1280,6 +1298,7 @@ $L$SEH_info_gcm_ghash_clmul_0:
 	DB	1
 	DW	21
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_gcm_init_avx_0:
 	DB	1
@@ -1292,6 +1311,8 @@ $L$SEH_info_gcm_init_avx_0:
 	DB	$L$SEH_prolog_gcm_init_avx_2-$L$SEH_begin_gcm_init_avx_1
 	DB	34
 
+%endif
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_gcm_ghash_avx_0:
 	DB	1
@@ -1331,6 +1352,8 @@ $L$SEH_info_gcm_ghash_avx_0:
 	DB	$L$SEH_prolog_gcm_ghash_avx_2-$L$SEH_begin_gcm_ghash_avx_1
 	DB	1
 	DW	21
+
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

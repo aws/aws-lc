@@ -5,6 +5,7 @@
 
 #if !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86_64) && defined(__ELF__)
 .text	
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 .type	beeu_mod_inverse_vartime,@function
 .hidden	beeu_mod_inverse_vartime
@@ -333,4 +334,5 @@ _CET_ENDBR
 .cfi_endproc	
 
 .size	beeu_mod_inverse_vartime, .-beeu_mod_inverse_vartime
+#endif
 #endif

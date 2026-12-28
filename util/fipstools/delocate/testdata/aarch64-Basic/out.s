@@ -1,7 +1,6 @@
 .text
 .file 1 "inserted_by_delocate.c"
 .loc 1 1 0
-.global BORINGSSL_bcm_text_hash
 .type BORINGSSL_bcm_text_hash, @function
 BORINGSSL_bcm_text_hash:
 .byte 0xae
@@ -36,7 +35,6 @@ BORINGSSL_bcm_text_hash:
 .byte 0xff
 .byte 0x31
 .byte 0x80
-.global BORINGSSL_bcm_text_start
 .type BORINGSSL_bcm_text_start, @function
 BORINGSSL_bcm_text_start:
 	.type foo, %function
@@ -192,7 +190,7 @@ foo:
 	add x22, sp, #(13*32)+96
 	add x22, sp, #(13*32)+96*32
 
-	// Ensure BORINGSSL_bcm_text_[end,start] are loaded through GOT
+	// Ensure BORINGSSL_bcm_text_[end,start] are loaded through helper functions
 // WAS adrp x4, :got:BORINGSSL_bcm_text_start
 	sub sp, sp, 128
 	stp x0, x30, [sp, #-16]!
@@ -239,7 +237,6 @@ bss_symbol:
 .size bss_symbol, 4
 .text
 .loc 1 2 0
-.global BORINGSSL_bcm_text_end
 .type BORINGSSL_bcm_text_end, @function
 BORINGSSL_bcm_text_end:
 .p2align 2
@@ -286,8 +283,8 @@ bss_symbol_bss_get:
 .Lboringssl_loadgot_BORINGSSL_bcm_text_end:
 .cfi_startproc
 	hint #34 // bti c
-	adrp x0, :got:BORINGSSL_bcm_text_end
-	ldr x0, [x0, :got_lo12:BORINGSSL_bcm_text_end]
+	adrp x0, BORINGSSL_bcm_text_end
+	add x0, x0, :lo12:BORINGSSL_bcm_text_end
 	ret
 .cfi_endproc
 .size .Lboringssl_loadgot_BORINGSSL_bcm_text_end, .-.Lboringssl_loadgot_BORINGSSL_bcm_text_end
@@ -297,8 +294,8 @@ bss_symbol_bss_get:
 .Lboringssl_loadgot_BORINGSSL_bcm_text_start:
 .cfi_startproc
 	hint #34 // bti c
-	adrp x0, :got:BORINGSSL_bcm_text_start
-	ldr x0, [x0, :got_lo12:BORINGSSL_bcm_text_start]
+	adrp x0, BORINGSSL_bcm_text_start
+	add x0, x0, :lo12:BORINGSSL_bcm_text_start
 	ret
 .cfi_endproc
 .size .Lboringssl_loadgot_BORINGSSL_bcm_text_start, .-.Lboringssl_loadgot_BORINGSSL_bcm_text_start

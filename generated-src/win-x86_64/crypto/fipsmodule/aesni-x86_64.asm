@@ -886,12 +886,14 @@ $L$ecb_ret:
 	xorps	xmm0,xmm0
 	pxor	xmm1,xmm1
 	movaps	xmm6,XMMWORD[rsp]
-	movaps	XMMWORD[rsp],xmm0
 	movaps	xmm7,XMMWORD[16+rsp]
-	movaps	XMMWORD[16+rsp],xmm0
 	movaps	xmm8,XMMWORD[32+rsp]
-	movaps	XMMWORD[32+rsp],xmm0
 	movaps	xmm9,XMMWORD[48+rsp]
+$L$ecb_xmm_restored:
+
+	movaps	XMMWORD[rsp],xmm0
+	movaps	XMMWORD[16+rsp],xmm0
+	movaps	XMMWORD[32+rsp],xmm0
 	movaps	XMMWORD[48+rsp],xmm0
 	lea	rsp,[88+rsp]
 $L$ecb_enc_ret:
@@ -1383,24 +1385,26 @@ $L$ctr32_done:
 	pxor	xmm4,xmm4
 	pxor	xmm5,xmm5
 	movaps	xmm6,XMMWORD[((-168))+r11]
-	movaps	XMMWORD[(-168)+r11],xmm0
 	movaps	xmm7,XMMWORD[((-152))+r11]
-	movaps	XMMWORD[(-152)+r11],xmm0
 	movaps	xmm8,XMMWORD[((-136))+r11]
-	movaps	XMMWORD[(-136)+r11],xmm0
 	movaps	xmm9,XMMWORD[((-120))+r11]
-	movaps	XMMWORD[(-120)+r11],xmm0
 	movaps	xmm10,XMMWORD[((-104))+r11]
-	movaps	XMMWORD[(-104)+r11],xmm0
 	movaps	xmm11,XMMWORD[((-88))+r11]
-	movaps	XMMWORD[(-88)+r11],xmm0
 	movaps	xmm12,XMMWORD[((-72))+r11]
-	movaps	XMMWORD[(-72)+r11],xmm0
 	movaps	xmm13,XMMWORD[((-56))+r11]
-	movaps	XMMWORD[(-56)+r11],xmm0
 	movaps	xmm14,XMMWORD[((-40))+r11]
-	movaps	XMMWORD[(-40)+r11],xmm0
 	movaps	xmm15,XMMWORD[((-24))+r11]
+$L$ctr32_xmm_restored:
+
+	movaps	XMMWORD[(-168)+r11],xmm0
+	movaps	XMMWORD[(-152)+r11],xmm0
+	movaps	XMMWORD[(-136)+r11],xmm0
+	movaps	XMMWORD[(-120)+r11],xmm0
+	movaps	XMMWORD[(-104)+r11],xmm0
+	movaps	XMMWORD[(-88)+r11],xmm0
+	movaps	XMMWORD[(-72)+r11],xmm0
+	movaps	XMMWORD[(-56)+r11],xmm0
+	movaps	XMMWORD[(-40)+r11],xmm0
 	movaps	XMMWORD[(-24)+r11],xmm0
 	movaps	XMMWORD[rsp],xmm0
 	movaps	XMMWORD[16+rsp],xmm0
@@ -1890,24 +1894,26 @@ $L$xts_enc_ret:
 	pxor	xmm4,xmm4
 	pxor	xmm5,xmm5
 	movaps	xmm6,XMMWORD[((-168))+r11]
-	movaps	XMMWORD[(-168)+r11],xmm0
 	movaps	xmm7,XMMWORD[((-152))+r11]
-	movaps	XMMWORD[(-152)+r11],xmm0
 	movaps	xmm8,XMMWORD[((-136))+r11]
-	movaps	XMMWORD[(-136)+r11],xmm0
 	movaps	xmm9,XMMWORD[((-120))+r11]
-	movaps	XMMWORD[(-120)+r11],xmm0
 	movaps	xmm10,XMMWORD[((-104))+r11]
-	movaps	XMMWORD[(-104)+r11],xmm0
 	movaps	xmm11,XMMWORD[((-88))+r11]
-	movaps	XMMWORD[(-88)+r11],xmm0
 	movaps	xmm12,XMMWORD[((-72))+r11]
-	movaps	XMMWORD[(-72)+r11],xmm0
 	movaps	xmm13,XMMWORD[((-56))+r11]
-	movaps	XMMWORD[(-56)+r11],xmm0
 	movaps	xmm14,XMMWORD[((-40))+r11]
-	movaps	XMMWORD[(-40)+r11],xmm0
 	movaps	xmm15,XMMWORD[((-24))+r11]
+$L$xts_enc_xmm_restored:
+
+	movaps	XMMWORD[(-168)+r11],xmm0
+	movaps	XMMWORD[(-152)+r11],xmm0
+	movaps	XMMWORD[(-136)+r11],xmm0
+	movaps	XMMWORD[(-120)+r11],xmm0
+	movaps	XMMWORD[(-104)+r11],xmm0
+	movaps	XMMWORD[(-88)+r11],xmm0
+	movaps	XMMWORD[(-72)+r11],xmm0
+	movaps	XMMWORD[(-56)+r11],xmm0
+	movaps	XMMWORD[(-40)+r11],xmm0
 	movaps	XMMWORD[(-24)+r11],xmm0
 	movaps	XMMWORD[rsp],xmm0
 	movaps	XMMWORD[16+rsp],xmm0
@@ -2433,24 +2439,26 @@ $L$xts_dec_ret:
 	pxor	xmm4,xmm4
 	pxor	xmm5,xmm5
 	movaps	xmm6,XMMWORD[((-168))+r11]
-	movaps	XMMWORD[(-168)+r11],xmm0
 	movaps	xmm7,XMMWORD[((-152))+r11]
-	movaps	XMMWORD[(-152)+r11],xmm0
 	movaps	xmm8,XMMWORD[((-136))+r11]
-	movaps	XMMWORD[(-136)+r11],xmm0
 	movaps	xmm9,XMMWORD[((-120))+r11]
-	movaps	XMMWORD[(-120)+r11],xmm0
 	movaps	xmm10,XMMWORD[((-104))+r11]
-	movaps	XMMWORD[(-104)+r11],xmm0
 	movaps	xmm11,XMMWORD[((-88))+r11]
-	movaps	XMMWORD[(-88)+r11],xmm0
 	movaps	xmm12,XMMWORD[((-72))+r11]
-	movaps	XMMWORD[(-72)+r11],xmm0
 	movaps	xmm13,XMMWORD[((-56))+r11]
-	movaps	XMMWORD[(-56)+r11],xmm0
 	movaps	xmm14,XMMWORD[((-40))+r11]
-	movaps	XMMWORD[(-40)+r11],xmm0
 	movaps	xmm15,XMMWORD[((-24))+r11]
+$L$xts_dec_xmm_restored:
+
+	movaps	XMMWORD[(-168)+r11],xmm0
+	movaps	XMMWORD[(-152)+r11],xmm0
+	movaps	XMMWORD[(-136)+r11],xmm0
+	movaps	XMMWORD[(-120)+r11],xmm0
+	movaps	XMMWORD[(-104)+r11],xmm0
+	movaps	XMMWORD[(-88)+r11],xmm0
+	movaps	XMMWORD[(-72)+r11],xmm0
+	movaps	XMMWORD[(-56)+r11],xmm0
+	movaps	XMMWORD[(-40)+r11],xmm0
 	movaps	XMMWORD[(-24)+r11],xmm0
 	movaps	XMMWORD[rsp],xmm0
 	movaps	XMMWORD[16+rsp],xmm0
@@ -3023,24 +3031,26 @@ $L$cbc_dec_ret:
 	xorps	xmm0,xmm0
 	pxor	xmm1,xmm1
 	movaps	xmm6,XMMWORD[16+rsp]
-	movaps	XMMWORD[16+rsp],xmm0
 	movaps	xmm7,XMMWORD[32+rsp]
-	movaps	XMMWORD[32+rsp],xmm0
 	movaps	xmm8,XMMWORD[48+rsp]
-	movaps	XMMWORD[48+rsp],xmm0
 	movaps	xmm9,XMMWORD[64+rsp]
-	movaps	XMMWORD[64+rsp],xmm0
 	movaps	xmm10,XMMWORD[80+rsp]
-	movaps	XMMWORD[80+rsp],xmm0
 	movaps	xmm11,XMMWORD[96+rsp]
-	movaps	XMMWORD[96+rsp],xmm0
 	movaps	xmm12,XMMWORD[112+rsp]
-	movaps	XMMWORD[112+rsp],xmm0
 	movaps	xmm13,XMMWORD[128+rsp]
-	movaps	XMMWORD[128+rsp],xmm0
 	movaps	xmm14,XMMWORD[144+rsp]
-	movaps	XMMWORD[144+rsp],xmm0
 	movaps	xmm15,XMMWORD[160+rsp]
+$L$cbc_dec_xmm_restored:
+
+	movaps	XMMWORD[16+rsp],xmm0
+	movaps	XMMWORD[32+rsp],xmm0
+	movaps	XMMWORD[48+rsp],xmm0
+	movaps	XMMWORD[64+rsp],xmm0
+	movaps	XMMWORD[80+rsp],xmm0
+	movaps	XMMWORD[96+rsp],xmm0
+	movaps	XMMWORD[112+rsp],xmm0
+	movaps	XMMWORD[128+rsp],xmm0
+	movaps	XMMWORD[144+rsp],xmm0
 	movaps	XMMWORD[160+rsp],xmm0
 	mov	rbp,QWORD[((-8))+r11]
 
@@ -3531,8 +3541,11 @@ section	.text
 
 EXTERN	__imp_RtlVirtualUnwind
 
+
+
+
 ALIGN	16
-ecb_ccm64_se_handler:
+ecb_se_handler:
 	push	rsi
 	push	rdi
 	push	rbx
@@ -3557,18 +3570,28 @@ ecb_ccm64_se_handler:
 
 	mov	rax,QWORD[152+r8]
 
-	mov	r10d,DWORD[4+r11]
+	mov	r10d,DWORD[8+r11]
 	lea	r10,[r10*1+rsi]
 	cmp	rbx,r10
 	jae	NEAR $L$common_seh_tail
+
+	mov	r10d,DWORD[4+r11]
+	lea	r10,[r10*1+rsi]
+	cmp	rbx,r10
+	jae	NEAR $L$ecb_seh_no_xmm
 
 	lea	rsi,[rax]
 	lea	rdi,[512+r8]
 	mov	ecx,8
 	DD	0xa548f3fc
+
+$L$ecb_seh_no_xmm:
 	lea	rax,[88+rax]
 
 	jmp	NEAR $L$common_seh_tail
+
+
+
 
 
 
@@ -3587,29 +3610,31 @@ ctr_xts_se_handler:
 
 	mov	rax,QWORD[120+r8]
 	mov	rbx,QWORD[248+r8]
-
 	mov	rsi,QWORD[8+r9]
 	mov	r11,QWORD[56+r9]
-
 	mov	r10d,DWORD[r11]
 	lea	r10,[r10*1+rsi]
 	cmp	rbx,r10
 	jb	NEAR $L$common_seh_tail
 
 	mov	rax,QWORD[152+r8]
-
-	mov	r10d,DWORD[4+r11]
+	mov	r10d,DWORD[8+r11]
 	lea	r10,[r10*1+rsi]
 	cmp	rbx,r10
 	jae	NEAR $L$common_seh_tail
 
+	mov	r10d,DWORD[4+r11]
+	lea	r10,[r10*1+rsi]
 	mov	rax,QWORD[208+r8]
+	cmp	rbx,r10
+	jae	NEAR $L$ctr_xts_seh_no_xmm
 
 	lea	rsi,[((-168))+rax]
 	lea	rdi,[512+r8]
 	mov	ecx,20
 	DD	0xa548f3fc
 
+$L$ctr_xts_seh_no_xmm:
 	mov	rbp,QWORD[((-8))+rax]
 	mov	QWORD[160+r8],rbp
 	jmp	NEAR $L$common_seh_tail
@@ -3648,11 +3673,18 @@ cbc_se_handler:
 	cmp	rbx,r10
 	jae	NEAR $L$common_seh_tail
 
+
+
+	lea	r10,[$L$cbc_dec_xmm_restored]
+	cmp	rbx,r10
+	jae	NEAR $L$cbc_seh_no_xmm
+
 	lea	rsi,[16+rax]
 	lea	rdi,[512+r8]
 	mov	ecx,20
 	DD	0xa548f3fc
 
+$L$cbc_seh_no_xmm:
 	mov	rax,QWORD[208+r8]
 
 	mov	rbp,QWORD[((-8))+rax]
@@ -3707,6 +3739,14 @@ ALIGN	4
 	DD	$L$SEH_begin_aes_hw_ctr32_encrypt_blocks wrt ..imagebase
 	DD	$L$SEH_end_aes_hw_ctr32_encrypt_blocks wrt ..imagebase
 	DD	$L$SEH_info_ctr32 wrt ..imagebase
+
+	DD	$L$SEH_begin_aes_hw_xts_encrypt wrt ..imagebase
+	DD	$L$SEH_end_aes_hw_xts_encrypt wrt ..imagebase
+	DD	$L$SEH_info_xts_enc wrt ..imagebase
+
+	DD	$L$SEH_begin_aes_hw_xts_decrypt wrt ..imagebase
+	DD	$L$SEH_end_aes_hw_xts_decrypt wrt ..imagebase
+	DD	$L$SEH_info_xts_dec wrt ..imagebase
 	DD	$L$SEH_begin_aes_hw_cbc_encrypt wrt ..imagebase
 	DD	$L$SEH_end_aes_hw_cbc_encrypt wrt ..imagebase
 	DD	$L$SEH_info_cbc wrt ..imagebase
@@ -3718,13 +3758,23 @@ section	.xdata rdata align=4
 ALIGN	4
 $L$SEH_info_ecb:
 	DB	9,0,0,0
-	DD	ecb_ccm64_se_handler wrt ..imagebase
-	DD	$L$ecb_enc_body wrt ..imagebase,$L$ecb_enc_ret wrt ..imagebase
+	DD	ecb_se_handler wrt ..imagebase
+	DD	$L$ecb_enc_body wrt ..imagebase,$L$ecb_xmm_restored wrt ..imagebase,$L$ecb_enc_ret wrt ..imagebase
 ALIGN	4
 $L$SEH_info_ctr32:
 	DB	9,0,0,0
 	DD	ctr_xts_se_handler wrt ..imagebase
-	DD	$L$ctr32_body wrt ..imagebase,$L$ctr32_epilogue wrt ..imagebase
+	DD	$L$ctr32_body wrt ..imagebase,$L$ctr32_xmm_restored wrt ..imagebase,$L$ctr32_epilogue wrt ..imagebase
+ALIGN	4
+$L$SEH_info_xts_enc:
+	DB	9,0,0,0
+	DD	ctr_xts_se_handler wrt ..imagebase
+	DD	$L$xts_enc_body wrt ..imagebase,$L$xts_enc_xmm_restored wrt ..imagebase,$L$xts_enc_epilogue wrt ..imagebase
+ALIGN	4
+$L$SEH_info_xts_dec:
+	DB	9,0,0,0
+	DD	ctr_xts_se_handler wrt ..imagebase
+	DD	$L$xts_dec_body wrt ..imagebase,$L$xts_dec_xmm_restored wrt ..imagebase,$L$xts_dec_epilogue wrt ..imagebase
 ALIGN	4
 $L$SEH_info_cbc:
 	DB	9,0,0,0

@@ -132,6 +132,7 @@ $xmm = 1;
 # versions, but BoringSSL is intended to be used with pre-generated perlasm
 # output, so this isn't useful anyway.
 $ymm = 1;
+for (@ARGV) { $ymm = 0 if (/-DMY_ASSEMBLER_IS_TOO_OLD_FOR_AVX/); }
 
 $shaext=$xmm;	### set to zero if compiling for 1.0.1
 
@@ -1061,6 +1062,7 @@ sub bodyx_40_59 () {	# ((b^c)&(c^d))^c
 $rx=0;	# reset
 
 if ($ymm) {
+&preprocessor_ifndef("MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX");
 my $Xi=4;			# 4xSIMD Xupdate round, start pre-seeded
 my @X=map("xmm$_",(4..7,0..3));	# pre-seeded for $Xi=4
 my @V=($A,$B,$C,$D,$E);
@@ -1429,6 +1431,7 @@ sub Xtail_avx()
 	&mov	(&DWP(12,@T[1]),$D);
 	&mov	(&DWP(16,@T[1]),$E);
 &function_end("sha1_block_data_order_avx");
+&preprocessor_endif();
 }
 &set_label("K_XX_XX",64);
 &data_word(0x5a827999,0x5a827999,0x5a827999,0x5a827999);	# K_00_19

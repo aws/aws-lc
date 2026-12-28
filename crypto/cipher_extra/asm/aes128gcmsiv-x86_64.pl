@@ -27,6 +27,7 @@ open OUT,"| \"$^X\" \"$xlate\" $flavour \"$output\"";
 *STDOUT=*OUT;
 
 $code.=<<___ if ($avx);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .section .rodata
 
 .align 16
@@ -61,6 +62,7 @@ con3:
 .byte -1,-1,-1,-1,-1,-1,-1,-1,4,5,6,7,4,5,6,7
 and_mask:
 .long 0,0xffffffff, 0xffffffff, 0xffffffff
+#endif
 ___
 
 # Emit .text unconditionally; NASM rejects objects with no sections
@@ -70,6 +72,8 @@ $code.=<<___;
 ___
 
 if ($avx) {
+
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 
 sub gfmul {
   #########################
@@ -2267,6 +2271,8 @@ aes256gcmsiv_kdf:
 ___
 }
 aes256gcmsiv_kdf();
+
+$code.="#endif\n";
 
 }  # if ($avx)
 

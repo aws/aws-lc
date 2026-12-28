@@ -19,6 +19,7 @@
 #include <openssl/bn.h>
 
 #include "../bn/internal.h"
+#include "../cpucap/internal.h"
 
 #if defined(__cplusplus)
 extern "C" {
@@ -43,13 +44,54 @@ extern "C" {
 void ecp_nistz256_neg(BN_ULONG res[P256_LIMBS], const BN_ULONG a[P256_LIMBS]);
 
 // ecp_nistz256_mul_mont sets |res| to |a| * |b| * 2^-256 mod P.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_mul_mont_nohw(BN_ULONG res[P256_LIMBS],
+                                const BN_ULONG a[P256_LIMBS],
+                                const BN_ULONG b[P256_LIMBS]);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_mul_mont_adx(BN_ULONG res[P256_LIMBS],
+                               const BN_ULONG a[P256_LIMBS],
+                               const BN_ULONG b[P256_LIMBS]);
+#endif
+static inline void ecp_nistz256_mul_mont(BN_ULONG res[P256_LIMBS],
+                                         const BN_ULONG a[P256_LIMBS],
+                                         const BN_ULONG b[P256_LIMBS]) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (bn_mulx_adx_capable()) {
+    ecp_nistz256_mul_mont_adx(res, a, b);
+    return;
+  }
+#endif
+  ecp_nistz256_mul_mont_nohw(res, a, b);
+}
+#else
 void ecp_nistz256_mul_mont(BN_ULONG res[P256_LIMBS],
                            const BN_ULONG a[P256_LIMBS],
                            const BN_ULONG b[P256_LIMBS]);
+#endif
 
 // ecp_nistz256_sqr_mont sets |res| to |a| * |a| * 2^-256 mod P.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_sqr_mont_nohw(BN_ULONG res[P256_LIMBS],
+                                const BN_ULONG a[P256_LIMBS]);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_sqr_mont_adx(BN_ULONG res[P256_LIMBS],
+                               const BN_ULONG a[P256_LIMBS]);
+#endif
+static inline void ecp_nistz256_sqr_mont(BN_ULONG res[P256_LIMBS],
+                                         const BN_ULONG a[P256_LIMBS]) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (bn_mulx_adx_capable()) {
+    ecp_nistz256_sqr_mont_adx(res, a);
+    return;
+  }
+#endif
+  ecp_nistz256_sqr_mont_nohw(res, a);
+}
+#else
 void ecp_nistz256_sqr_mont(BN_ULONG res[P256_LIMBS],
                            const BN_ULONG a[P256_LIMBS]);
+#endif
 
 // ecp_nistz256_from_mont sets |res| to |in|, converted from Montgomery domain
 // by multiplying with 1.
@@ -67,15 +109,58 @@ static inline void ecp_nistz256_from_mont(BN_ULONG res[P256_LIMBS],
 
 // ecp_nistz256_ord_mul_mont sets |res| to |a| * |b| where inputs and outputs
 // are in Montgomery form. That is, |res| is |a| * |b| * 2^-256 mod N.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_ord_mul_mont_nohw(BN_ULONG res[P256_LIMBS],
+                                    const BN_ULONG a[P256_LIMBS],
+                                    const BN_ULONG b[P256_LIMBS]);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_ord_mul_mont_adx(BN_ULONG res[P256_LIMBS],
+                                   const BN_ULONG a[P256_LIMBS],
+                                   const BN_ULONG b[P256_LIMBS]);
+#endif
+static inline void ecp_nistz256_ord_mul_mont(BN_ULONG res[P256_LIMBS],
+                                             const BN_ULONG a[P256_LIMBS],
+                                             const BN_ULONG b[P256_LIMBS]) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (bn_mulx_adx_capable()) {
+    ecp_nistz256_ord_mul_mont_adx(res, a, b);
+    return;
+  }
+#endif
+  ecp_nistz256_ord_mul_mont_nohw(res, a, b);
+}
+#else
 void ecp_nistz256_ord_mul_mont(BN_ULONG res[P256_LIMBS],
                                const BN_ULONG a[P256_LIMBS],
                                const BN_ULONG b[P256_LIMBS]);
+#endif
 
 // ecp_nistz256_ord_sqr_mont sets |res| to |a|^(2*|rep|) where inputs and
 // outputs are in Montgomery form. That is, |res| is
 // (|a| * 2^-256)^(2*|rep|) * 2^256 mod N.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_ord_sqr_mont_nohw(BN_ULONG res[P256_LIMBS],
+                                    const BN_ULONG a[P256_LIMBS],
+                                    BN_ULONG rep);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_ord_sqr_mont_adx(BN_ULONG res[P256_LIMBS],
+                                   const BN_ULONG a[P256_LIMBS], BN_ULONG rep);
+#endif
+static inline void ecp_nistz256_ord_sqr_mont(BN_ULONG res[P256_LIMBS],
+                                             const BN_ULONG a[P256_LIMBS],
+                                             BN_ULONG rep) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (bn_mulx_adx_capable()) {
+    ecp_nistz256_ord_sqr_mont_adx(res, a, rep);
+    return;
+  }
+#endif
+  ecp_nistz256_ord_sqr_mont_nohw(res, a, rep);
+}
+#else
 void ecp_nistz256_ord_sqr_mont(BN_ULONG res[P256_LIMBS],
                                const BN_ULONG a[P256_LIMBS], BN_ULONG rep);
+#endif
 
 // beeu_mod_inverse_vartime sets out = a^-1 mod p using a Euclidean algorithm.
 // Assumption: 0 < a < p < 2^(256) and p is odd.
@@ -106,27 +191,123 @@ typedef struct {
 // ecp_nistz256_select_w5 sets |*val| to |in_t[index-1]| if 1 <= |index| <= 16
 // and all zeros (the point at infinity) if |index| is 0. This is done in
 // constant time.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_select_w5_nohw(P256_POINT *val, const P256_POINT in_t[16],
+                                 int index);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_select_w5_avx2(P256_POINT *val, const P256_POINT in_t[16],
+                                 int index);
+#endif
+static inline void ecp_nistz256_select_w5(P256_POINT *val,
+                                          const P256_POINT in_t[16],
+                                          int index) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (CRYPTO_is_AVX2_capable()) {
+    ecp_nistz256_select_w5_avx2(val, in_t, index);
+    return;
+  }
+#endif
+  ecp_nistz256_select_w5_nohw(val, in_t, index);
+}
+#else
 void ecp_nistz256_select_w5(P256_POINT *val, const P256_POINT in_t[16],
                             int index);
+#endif
 
 // ecp_nistz256_select_w7 sets |*val| to |in_t[index-1]| if 1 <= |index| <= 64
 // and all zeros (the point at infinity) if |index| is 0. This is done in
 // constant time.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_select_w7_nohw(P256_POINT_AFFINE *val,
+                                 const P256_POINT_AFFINE in_t[64], int index);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_select_w7_avx2(P256_POINT_AFFINE *val,
+                                 const P256_POINT_AFFINE in_t[64], int index);
+#endif
+static inline void ecp_nistz256_select_w7(P256_POINT_AFFINE *val,
+                                          const P256_POINT_AFFINE in_t[64],
+                                          int index) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (CRYPTO_is_AVX2_capable()) {
+    ecp_nistz256_select_w7_avx2(val, in_t, index);
+    return;
+  }
+#endif
+  ecp_nistz256_select_w7_nohw(val, in_t, index);
+}
+#else
 void ecp_nistz256_select_w7(P256_POINT_AFFINE *val,
                             const P256_POINT_AFFINE in_t[64], int index);
+#endif
 
 // ecp_nistz256_point_double sets |r| to |a| doubled.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_point_double_nohw(P256_POINT *r, const P256_POINT *a);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_point_double_adx(P256_POINT *r, const P256_POINT *a);
+#endif
+static inline void ecp_nistz256_point_double(P256_POINT *r,
+                                             const P256_POINT *a) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (bn_mulx_adx_capable()) {
+    ecp_nistz256_point_double_adx(r, a);
+    return;
+  }
+#endif
+  ecp_nistz256_point_double_nohw(r, a);
+}
+#else
 void ecp_nistz256_point_double(P256_POINT *r, const P256_POINT *a);
+#endif
 
 // ecp_nistz256_point_add adds |a| to |b| and places the result in |r|.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_point_add_nohw(P256_POINT *r, const P256_POINT *a,
+                                 const P256_POINT *b);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_point_add_adx(P256_POINT *r, const P256_POINT *a,
+                                const P256_POINT *b);
+#endif
+static inline void ecp_nistz256_point_add(P256_POINT *r, const P256_POINT *a,
+                                          const P256_POINT *b) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (bn_mulx_adx_capable()) {
+    ecp_nistz256_point_add_adx(r, a, b);
+    return;
+  }
+#endif
+  ecp_nistz256_point_add_nohw(r, a, b);
+}
+#else
 void ecp_nistz256_point_add(P256_POINT *r, const P256_POINT *a,
                             const P256_POINT *b);
+#endif
 
 // ecp_nistz256_point_add_affine adds |a| to |b| and places the result in
 // |r|. |a| and |b| must not represent the same point unless they are both
 // infinity.
+#if defined(OPENSSL_X86_64)
+void ecp_nistz256_point_add_affine_nohw(P256_POINT *r, const P256_POINT *a,
+                                        const P256_POINT_AFFINE *b);
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+void ecp_nistz256_point_add_affine_adx(P256_POINT *r, const P256_POINT *a,
+                                       const P256_POINT_AFFINE *b);
+#endif
+static inline void ecp_nistz256_point_add_affine(P256_POINT *r,
+                                                 const P256_POINT *a,
+                                                 const P256_POINT_AFFINE *b) {
+#if !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+  if (bn_mulx_adx_capable()) {
+    ecp_nistz256_point_add_affine_adx(r, a, b);
+    return;
+  }
+#endif
+  ecp_nistz256_point_add_affine_nohw(r, a, b);
+}
+#else
 void ecp_nistz256_point_add_affine(P256_POINT *r, const P256_POINT *a,
                                    const P256_POINT_AFFINE *b);
+#endif
 
 #endif /* !defined(OPENSSL_NO_ASM) && \
           (defined(OPENSSL_X86_64) || defined(OPENSSL_AARCH64)) &&   \

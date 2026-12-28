@@ -90,7 +90,7 @@ let equiv_output_states = new_definition
    definitions of its parameters. *)
 
 let equiv_goal1 = mk_equiv_statement_simple
-    `T` (* assumption such as nonoverlapping; nothing here, so simply T. *)
+    `true` (* assumption such as nonoverlapping; nothing here, so simply true. *)
     equiv_input_states
     equiv_output_states
     veceq_mc
