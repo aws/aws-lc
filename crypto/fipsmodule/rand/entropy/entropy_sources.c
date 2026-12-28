@@ -2,13 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0 OR ISC
 
 #include <openssl/base.h>
+#include <openssl/crypto.h>
 #include <openssl/target.h>
 
 #include "internal.h"
 #include "../internal.h"
 #include "../../delocate.h"
 #include "../../../rand_extra/internal.h"
-#include "../../../ube/vm_ube_detect.h"
 
 DEFINE_BSS_GET(const struct entropy_source_methods *, entropy_source_methods_override)
 DEFINE_BSS_GET(int, allow_entropy_source_methods_override)
@@ -33,16 +33,17 @@ static int entropy_cpu_get_prediction_resistance(
   return entropy_cpu_get_entropy_multiple8(pred_resistance, RAND_PRED_RESISTANCE_LEN);
 }
 
-static int entropy_cpu_get_extra_entropy(
-  const struct entropy_source_t *entropy_source,
-  uint8_t extra_entropy[CTR_DRBG_ENTROPY_LEN]) {
-  return entropy_cpu_get_entropy_multiple8(extra_entropy, CTR_DRBG_ENTROPY_LEN);
-}
-
 static int entropy_os_get_extra_entropy(
   const struct entropy_source_t *entropy_source,
   uint8_t extra_entropy[CTR_DRBG_ENTROPY_LEN]) {
   CRYPTO_sysrand(extra_entropy, CTR_DRBG_ENTROPY_LEN);
+  return 1;
+}
+
+static int entropy_os_get_seed(
+  const struct entropy_source_t *entropy_source,
+  uint8_t seed[CTR_DRBG_ENTROPY_LEN]) {
+  CRYPTO_sysrand(seed, CTR_DRBG_ENTROPY_LEN);
   return 1;
 }
 
@@ -67,59 +68,53 @@ DEFINE_LOCAL_DATA(struct entropy_source_methods, tree_jitter_entropy_source_meth
   out->id = TREE_DRBG_JITTER_ENTROPY_SOURCE;
 }
 
-static int opt_out_cpu_jitter_initialize(
+static int operating_system_initialize(
   struct entropy_source_t *entropy_source) {
   return 1;
 }
 
-static void opt_out_cpu_jitter_zeroize_thread(struct entropy_source_t *entropy_source) {}
+static void operating_system_zeroize_thread(struct entropy_source_t *entropy_source) {}
 
-static void opt_out_cpu_jitter_free_thread(struct entropy_source_t *entropy_source) {}
+static void operating_system_free_thread(struct entropy_source_t *entropy_source) {}
 
-static int opt_out_cpu_jitter_get_seed_wrap(
-  const struct entropy_source_t *entropy_source, uint8_t seed[CTR_DRBG_ENTROPY_LEN]) {
-  return vm_ube_fallback_get_seed(seed);
-}
-
-// Define conditions for not using CPU Jitter
-static int is_vm_ube_environment(void) {
-  return CRYPTO_get_vm_ube_supported();
-}
-
-static int has_explicitly_opted_out_of_cpu_jitter(void) {
+static int has_explicitly_opted_in_cpu_jitter(void) {
+// CPU Jitter Entropy used to be opt-out but is now opt-in for non-FIPS builds,
+// which is the reason for |DISABLE_CPU_JITTER_ENTROPY| naming below.
 #if defined(DISABLE_CPU_JITTER_ENTROPY)
-  return 1;
-#else
   return 0;
+#else
+  return 1;
 #endif
 }
 
-static int use_opt_out_cpu_jitter_entropy(void) {
-  if (has_explicitly_opted_out_of_cpu_jitter() == 1 ||
-      is_vm_ube_environment() == 1) {
+static int use_cpu_jitter_entropy(void) {
+  if (has_explicitly_opted_in_cpu_jitter() == 1) {
     return 1;
   }
   return 0;
 }
 
-// Out-out CPU Jitter configurations. CPU source required for rule-of-two.
-// - OS as seed source source.
-// - Uses rdrand or rndr, if supported, for personalization string. Otherwise
-// falls back to OS source.
-DEFINE_LOCAL_DATA(struct entropy_source_methods, opt_out_cpu_jitter_entropy_source_methods) {
-  out->initialize = opt_out_cpu_jitter_initialize;
-  out->zeroize_thread = opt_out_cpu_jitter_zeroize_thread;
-  out->free_thread = opt_out_cpu_jitter_free_thread;
-  out->get_seed = opt_out_cpu_jitter_get_seed_wrap;
+// Operating system entropy source configuration, used when CPU Jitter Entropy
+// is not opted in to.
+// - OS as seed source.
+// - OS as personalization string source.
+// - If run-time is on an x86_64 or Arm64 CPU and it supports rdrand
+//   or rndr respectively, use it as a source for prediction resistance.
+//   Otherwise, no source; randomness generation is then sourced from the
+//   operating system alone and the rule-of-two does not hold.
+DEFINE_LOCAL_DATA(struct entropy_source_methods, operating_system_source_methods) {
+  out->initialize = operating_system_initialize;
+  out->zeroize_thread = operating_system_zeroize_thread;
+  out->free_thread = operating_system_free_thread;
+  out->get_seed = entropy_os_get_seed;
+  out->get_extra_entropy = entropy_os_get_extra_entropy;
   if (have_hw_rng_x86_64() == 1 ||
       have_hw_rng_aarch64() == 1) {
-    out->get_extra_entropy = entropy_cpu_get_extra_entropy;
+    out->get_prediction_resistance = entropy_cpu_get_prediction_resistance;
   } else {
-    // Fall back to seed source because a second source must always be present.
-    out->get_extra_entropy = opt_out_cpu_jitter_get_seed_wrap;
+    out->get_prediction_resistance = NULL;
   }
-  out->get_prediction_resistance = NULL;
-  out->id = OPT_OUT_CPU_JITTER_ENTROPY_SOURCE;
+  out->id = OPERATING_SYSTEM_ENTROPY_SOURCE;
 }
 
 static const struct entropy_source_methods * get_entropy_source_methods(void) {
@@ -127,11 +122,11 @@ static const struct entropy_source_methods * get_entropy_source_methods(void) {
     return *entropy_source_methods_override_bss_get();
   }
 
-  if (use_opt_out_cpu_jitter_entropy()) {
-    return opt_out_cpu_jitter_entropy_source_methods();
+  if (use_cpu_jitter_entropy()) {
+    return tree_jitter_entropy_source_methods();
   }
 
-  return tree_jitter_entropy_source_methods();
+  return operating_system_source_methods();
 }
 
 struct entropy_source_t * get_entropy_source(void) {

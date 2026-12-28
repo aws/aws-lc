@@ -343,12 +343,11 @@ if(DISABLE_CPU_JITTER_ENTROPY)
     message(FATAL_ERROR "Cannot opt-out of CPU Jitter for the FIPS build")
   endif()
   add_definitions(-DDISABLE_CPU_JITTER_ENTROPY)
-  message(STATUS "Entropy source configuration: CPU Jitter opt-out")
-  message(STATUS "Entropy source configured: Dynamic (default: Operating system)")
+  message(STATUS "Entropy source configured: Operating system")
 else()
   # The validated entropy source will always be configured to be CPU Jitter
-  # Entropy by default; because it's the root of the Tree DRBG.
-  message(STATUS "Entropy source configured: Dynamic (default: CPU Jitter)")
+  # Entropy; because it's the root of the Tree DRBG.
+  message(STATUS "Entropy source configured: CPU Jitter")
 endif()
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "SunOS" AND NOT CMAKE_CROSSCOMPILING)
