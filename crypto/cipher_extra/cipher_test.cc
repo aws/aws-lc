@@ -1016,7 +1016,7 @@ static bool CipherUpdateAll(EVP_CIPHER_CTX *ctx, std::vector<uint8_t> *out,
                             const std::vector<uint8_t> &in) {
   // Key wrap writes eight bytes more than its input.
   out->resize(in.size() + 8);
-  int len;
+  int len = 0;
   if (!EVP_CIPHER_CTX_set_padding(ctx, 0) ||
       !EVP_CipherUpdate(ctx, out->data(), &len, in.data(),
                         static_cast<int>(in.size()))) {
@@ -1125,7 +1125,7 @@ TEST(CipherTest, InPlaceUpdate) {
   // Encrypt, with padding, in two calls of whole blocks.
   std::vector<uint8_t> expected(plaintext.size() + 16), in_place = plaintext;
   in_place.resize(expected.size());
-  int len1, len2, len3;
+  int len1 = 0, len2 = 0, len3 = 0;
   bssl::ScopedEVP_CIPHER_CTX ctx;
   ASSERT_TRUE(
       EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_cbc(), nullptr, kKey, kIV));
