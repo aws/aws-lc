@@ -33,11 +33,15 @@ struct s2n_bignum_aes_key_st {
 typedef struct s2n_bignum_aes_key_st s2n_bignum_AES_KEY;
 
 /* AES_XTS_DECRYPT (256-bit) */
+/* The length must be from 16 through 2^24 bytes (one data unit). Lengths below 16 return without writing; lengths above 2^24 are not rejected, so the caller must enforce the upper limit. */
+/* The buffers in and out must not overlap key1, key2 or iv, which must not overlap each other; out must either be in (in-place operation) or not overlap it. */
 /* Inputs in[length], length, key1[244], key2[244], iv[16]; output out[length] */
 extern void aes_xts_decrypt(const uint8_t *in, uint8_t *out, size_t length,
         const s2n_bignum_AES_KEY *key1, const s2n_bignum_AES_KEY *key2, const uint8_t iv[16]);
 
 /* AES_XTS_ENCRYPT (256-bit) */
+/* The length must be from 16 through 2^24 bytes (one data unit). Lengths below 16 return without writing; lengths above 2^24 are not rejected, so the caller must enforce the upper limit. */
+/* The buffers in and out must not overlap key1, key2 or iv, which must not overlap each other; out must either be in (in-place operation) or not overlap it. */
 /* Inputs in[length], length, key1[244], key2[244], iv[16]; output out[length] */
 extern void aes_xts_encrypt(const uint8_t *in, uint8_t *out, size_t length,
         const s2n_bignum_AES_KEY *key1, const s2n_bignum_AES_KEY *key2, const uint8_t iv[16]);

@@ -788,6 +788,9 @@ Lsha3_keccak4_f1600_loop:
    vmovq %xmm1, 0x250(%rdi)
    vpextrq $0x1, %xmm1, 0x318(%rdi)
 
+   // Clear upper YMM state so that legacy SSE code in the caller, and the
+   // Windows ABI register restores below, avoid SSE/AVX transition costs
+   vzeroupper
    movq   %rcx, %rsp
    .cfi_same_value %rcx
    .cfi_same_value %rsp

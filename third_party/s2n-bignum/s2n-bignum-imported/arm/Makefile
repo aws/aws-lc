@@ -634,7 +634,8 @@ tutorial/safety.native: tutorial/safety.ml proofs/bignum_mux_4.ml \
 # The AES-GCM proofs share the specification and lemmas in
 # arm/proofs/utils/aes_gcm_{spec,common}.ml, which load the GHASH, POLYVAL,
 # AES and GCM theories in common/.
-AES_GCM_SPEC = ../common/aes.ml ../common/fips197.ml ../common/gcm.ml \
+AES_GCM_SPEC = ../common/aes.ml ../common/fips197.ml ../common/fips197_lane_order.ml \
+               ../common/gcm.ml \
                ../common/ghash.ml ../common/ghash_nist_defs.ml \
                ../common/ghash_nist_bridge.ml ../common/karatsuba_pmul.ml \
                ../common/polyval.ml ../common/polyval_ghash.ml
@@ -653,9 +654,22 @@ aes_gcm/aes256_gcm_enc_alt.native: $(AES_GCM_PROOF_UTILS)
 AES_GCM_DEC_ALT_UTILS = proofs/utils/aes_gcm_dec_alt_common.ml \
                         proofs/utils/aes_encrypt_spec.ml proofs/utils/aes_decrypt_spec.ml \
                         proofs/utils/aes_xts_common.ml proofs/utils/aes_xts_common_spec.ml \
-                        proofs/utils/aes_xts_encrypt_spec.ml proofs/utils/aes_xts_decrypt_spec.ml
+                        proofs/utils/aes_xts_encrypt_spec.ml proofs/utils/aes_xts_decrypt_spec.ml \
+                        ../common/fips197_bridge.ml
 aes_gcm/aes128_gcm_dec_alt.native: $(AES_GCM_DEC_ALT_UTILS)
 aes_gcm/aes256_gcm_dec_alt.native: $(AES_GCM_DEC_ALT_UTILS)
+
+# The AES-XTS proofs share the specification and lemmas in arm/proofs/utils/,
+# stated over the FIPS 197 cipher and inverse cipher of common/fips197.ml.
+AES_XTS_PROOF_UTILS = proofs/utils/aes_xts_common.ml proofs/utils/aes_xts_safety.ml \
+                      proofs/utils/aes_xts_common_spec.ml \
+                      proofs/utils/aes_xts_encrypt_spec.ml proofs/utils/aes_xts_decrypt_spec.ml \
+                      proofs/utils/aes_encrypt_spec.ml proofs/utils/aes_decrypt_spec.ml \
+                      ../common/aes.ml ../common/fips197.ml ../common/fips197_lane_order.ml \
+                      ../common/fips197_bridge.ml \
+                      proofs/consttime.ml ../common/consttime.ml
+aes-xts/aes_xts_encrypt.native: $(AES_XTS_PROOF_UTILS)
+aes-xts/aes_xts_decrypt.native: $(AES_XTS_PROOF_UTILS)
 # The two 8-way encrypt proofs are one proof for both key sizes,
 # arm/proofs/utils/aes_gcm_enc_alt_proof.ml, on the layer in
 # arm/proofs/utils/aes_gcm_enc_alt_common.ml.
@@ -666,15 +680,24 @@ aes_gcm/aes256_gcm_enc_alt.native: $(AES_GCM_ENC_ALT_UTILS)
 
 # Checks of the AES-GCM specification files that no proof
 # depends on, run once here rather than at every load by the AES-GCM proofs.
-SPEC_CHECK_PROOFS = proofs/aes_gcm_spec_checks.ml
+SPEC_CHECK_PROOFS = proofs/aes_gcm_spec_checks.ml proofs/aes_xts_spec_checks.ml
 proofs/aes_gcm_spec_checks.native: proofs/aes_gcm_spec_checks.ml $(BASE_ML) \
                                    $(AES_GCM_PROOF_UTILS) ../common/gf128_irreducible.ml \
                                    ../common/fips197_kats.ml ../common/gcm_kats.ml ; \
   ../tools/build-proof.sh "$<" "$(HOLLIGHT)" "$@"
+proofs/aes_xts_spec_checks.native: proofs/aes_xts_spec_checks.ml $(BASE_ML) \
+                                   $(AES_XTS_PROOF_UTILS) ../common/fips197_kats.ml \
+                                   ../common/fips197_inverse_kats.ml \
+                                   ../common/fips197_inverse.ml ; \
+  ../tools/build-proof.sh "$<" "$(HOLLIGHT)" "$@"
 
-# aes_encrypt_decrypt tutorial concatenates proofs for both aes_encrypt.S and aes_decrypt.S
+# aes_encrypt_decrypt tutorial concatenates proofs for both aes_encrypt.S and aes_decrypt.S,
+# over the AES specifications in arm/proofs/utils/aes_{en,de}crypt_spec.ml.
 tutorial/aes_encrypt_decrypt.native: tutorial/aes_encrypt_decrypt.ml \
-                                     tutorial/aes_encrypt.o tutorial/aes_decrypt.o ; \
+                                     tutorial/aes_encrypt.o tutorial/aes_decrypt.o \
+                                     proofs/utils/aes_encrypt_spec.ml proofs/utils/aes_decrypt_spec.ml \
+                                     ../common/aes.ml ../common/fips197.ml ../common/fips197_lane_order.ml \
+                                     ../common/fips197_bridge.ml ; \
   ../tools/build-proof.sh "$<" "$(HOLLIGHT)" "$@"
 
 # other tutorials have their .o files

@@ -169,12 +169,19 @@ void aes_hw_ecb_encrypt(const uint8_t *in, uint8_t *out, size_t length,
 #endif  // HWAES_ECB
 
 #if defined(HWAES_XTS)
+#if defined(OPENSSL_AARCH64)
+// On AArch64, AES-256-XTS uses s2n-bignum's formally verified |aes_xts_encrypt|
+// and |aes_xts_decrypt|. They take each |AES_KEY| as an |s2n_bignum_AES_KEY|
+// and read its 15 round keys and its |rounds| field; see |aes_hw_xts_cipher|.
+#include "../../../third_party/s2n-bignum/s2n-bignum_aws-lc.h"
+#else
 void aes_hw_xts_encrypt(const uint8_t *in, uint8_t *out, size_t length,
                   const AES_KEY *key1, const AES_KEY *key2,
                   const uint8_t iv[16]);
 void aes_hw_xts_decrypt(const uint8_t *in, uint8_t *out, size_t length,
                   const AES_KEY *key1, const AES_KEY *key2,
                   const uint8_t iv[16]);
+#endif
 OPENSSL_EXPORT int aes_hw_xts_cipher(const uint8_t *in, uint8_t *out, size_t length,
                                       const AES_KEY *key1, const AES_KEY *key2,
                                       const uint8_t iv[16], int enc);
