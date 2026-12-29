@@ -2196,8 +2196,9 @@ static bssl::UniquePtr<GENERAL_NAME> MakeURIGeneralName(const char *uri) {
   return name;
 }
 
-// Helper to create a DIST_POINT_NAME from a URI. Caller takes ownership.
-static DIST_POINT_NAME *MakeDistPointName(const char *uri) {
+// Helper to create a DIST_POINT_NAME from URIs. Caller takes ownership.
+static DIST_POINT_NAME *MakeDistPointName(
+    const std::vector<std::string> &uris) {
   DIST_POINT_NAME *dpn = DIST_POINT_NAME_new();
   if (!dpn) {
     return nullptr;
@@ -2208,12 +2209,19 @@ static DIST_POINT_NAME *MakeDistPointName(const char *uri) {
     DIST_POINT_NAME_free(dpn);
     return nullptr;
   }
-  auto gn = MakeURIGeneralName(uri);
-  if (!gn || !bssl::PushToStack(dpn->name.fullname, std::move(gn))) {
-    DIST_POINT_NAME_free(dpn);
-    return nullptr;
+  for (const std::string &uri : uris) {
+    auto gn = MakeURIGeneralName(uri.c_str());
+    if (!gn || !bssl::PushToStack(dpn->name.fullname, std::move(gn))) {
+      DIST_POINT_NAME_free(dpn);
+      return nullptr;
+    }
   }
   return dpn;
+}
+
+// Helper to create a DIST_POINT_NAME from a URI. Caller takes ownership.
+static DIST_POINT_NAME *MakeDistPointName(const char *uri) {
+  return MakeDistPointName(std::vector<std::string>{uri});
 }
 
 // Helper to create a leaf cert with a CRLDP extension and sign it.
@@ -2257,11 +2265,10 @@ static bssl::UniquePtr<X509> MakeCRLDPLeaf(
   return leaf;
 }
 
-// Helper to create a CRL, optionally with an IDP extension and revoked serials.
-static bssl::UniquePtr<X509_CRL> MakeTestCRL(
-    X509 *issuer_cert, EVP_PKEY *key, const char *idp_uri,
-    const std::vector<int> &revoked_serials,
-    int crl_age = 0) {
+// Helper to create a CRL with |revoked_serials| and an optional |idp|.
+static bssl::UniquePtr<X509_CRL> MakeTestCRLWithIDP(
+    X509 *issuer_cert, EVP_PKEY *key, ISSUING_DIST_POINT *idp,
+    const std::vector<int> &revoked_serials, int crl_age = 0) {
   bssl::UniquePtr<X509_CRL> crl(X509_CRL_new());
   if (!crl) {
     return nullptr;
@@ -2298,29 +2305,10 @@ static bssl::UniquePtr<X509_CRL> MakeTestCRL(
     }
     rev.release();  // Ownership transferred to crl.
   }
-  if (idp_uri && idp_uri[0] == '\0') {
-    // Empty IDP: extension present but no distribution point.
-    ISSUING_DIST_POINT *idp = ISSUING_DIST_POINT_new();
-    if (!idp ||
-        !X509_CRL_add1_ext_i2d(crl.get(), NID_issuing_distribution_point,
-                                idp, /*crit=*/1, /*flags=*/0)) {
-      ISSUING_DIST_POINT_free(idp);
-      return nullptr;
-    }
-    ISSUING_DIST_POINT_free(idp);
-  } else if (idp_uri) {
-    ISSUING_DIST_POINT *idp = ISSUING_DIST_POINT_new();
-    if (!idp) {
-      return nullptr;
-    }
-    idp->distpoint = MakeDistPointName(idp_uri);
-    if (!idp->distpoint ||
-        !X509_CRL_add1_ext_i2d(crl.get(), NID_issuing_distribution_point,
-                                idp, /*crit=*/1, /*flags=*/0)) {
-      ISSUING_DIST_POINT_free(idp);
-      return nullptr;
-    }
-    ISSUING_DIST_POINT_free(idp);
+  if (idp != nullptr &&
+      !X509_CRL_add1_ext_i2d(crl.get(), NID_issuing_distribution_point, idp,
+                             /*crit=*/1, /*flags=*/0)) {
+    return nullptr;
   }
   if (!X509_CRL_sign(crl.get(), key, EVP_sha256())) {
     return nullptr;
@@ -2337,6 +2325,43 @@ static bssl::UniquePtr<X509_CRL> MakeTestCRL(
   crl.reset(d2i_X509_CRL(nullptr, &inp, der_len));
   OPENSSL_free(der);
   return crl;
+}
+
+// Helper to create a CRL whose IDP has |idp_uris|, or no distribution point if
+// |idp_uris| is empty.
+static bssl::UniquePtr<X509_CRL> MakeTestCRL(
+    X509 *issuer_cert, EVP_PKEY *key, const std::vector<std::string> &idp_uris,
+    const std::vector<int> &revoked_serials, int crl_age = 0) {
+  ISSUING_DIST_POINT *idp = ISSUING_DIST_POINT_new();
+  if (!idp) {
+    return nullptr;
+  }
+  if (!idp_uris.empty()) {
+    idp->distpoint = MakeDistPointName(idp_uris);
+    if (!idp->distpoint) {
+      ISSUING_DIST_POINT_free(idp);
+      return nullptr;
+    }
+  }
+  auto crl =
+      MakeTestCRLWithIDP(issuer_cert, key, idp, revoked_serials, crl_age);
+  ISSUING_DIST_POINT_free(idp);
+  return crl;
+}
+
+// Helper to create a CRL, optionally with an IDP extension and revoked serials.
+static bssl::UniquePtr<X509_CRL> MakeTestCRL(
+    X509 *issuer_cert, EVP_PKEY *key, const char *idp_uri,
+    const std::vector<int> &revoked_serials, int crl_age = 0) {
+  if (!idp_uri) {
+    return MakeTestCRLWithIDP(issuer_cert, key, nullptr, revoked_serials,
+                              crl_age);
+  }
+  std::vector<std::string> idp_uris;
+  if (idp_uri[0] != '\0') {
+    idp_uris.push_back(idp_uri);
+  }
+  return MakeTestCRL(issuer_cert, key, idp_uris, revoked_serials, crl_age);
 }
 
 // Test that CRL distribution point scope checking (crl_crldp_check) correctly
@@ -2420,7 +2445,104 @@ TEST(X509Test, CRLDistributionPointScope) {
     EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
               Verify(leaf.get(), {root.get()}, {root.get()},
                      {crl_a.get(), crl_b.get()}, X509_V_FLAG_CRL_CHECK));
+    // CRL-B matches only DP1. Without the skip, it would be in scope.
+    EXPECT_EQ(X509_V_ERR_DIFFERENT_CRL_SCOPE,
+              Verify(leaf.get(), {root.get()}, {root.get()}, {crl_b.get()},
+                     X509_V_FLAG_CRL_CHECK));
   }
+
+  // Scenario 3: Leaf with two clean DPs, kCRLURI and kOtherURI. Check one CRL
+  // with an IDP that matches only the first DP. Then check a second CRL with an
+  // IDP that matches only the second DP. Each CRL must be in scope.
+  {
+    bssl::UniquePtr<CRL_DIST_POINTS> crldp(sk_DIST_POINT_new_null());
+    ASSERT_TRUE(crldp);
+    for (const char *uri : {kCRLURI, kOtherURI}) {
+      bssl::UniquePtr<DIST_POINT> dp(DIST_POINT_new());
+      ASSERT_TRUE(dp);
+      dp->distpoint = MakeDistPointName(uri);
+      ASSERT_TRUE(dp->distpoint);
+      ASSERT_TRUE(bssl::PushToStack(crldp.get(), std::move(dp)));
+    }
+
+    bssl::UniquePtr<X509> leaf =
+        MakeCRLDPLeaf(root.get(), key.get(), kLeafSerial, crldp.get());
+    ASSERT_TRUE(leaf);
+    for (const char *uri : {kCRLURI, kOtherURI}) {
+      SCOPED_TRACE(uri);
+      bssl::UniquePtr<X509_CRL> crl =
+          MakeTestCRL(root.get(), key.get(), uri, {kLeafSerial});
+      ASSERT_TRUE(crl);
+      EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
+                Verify(leaf.get(), {root.get()}, {root.get()}, {crl.get()},
+                       X509_V_FLAG_CRL_CHECK));
+    }
+  }
+
+  // Scenario 4: Leaf with an empty DP. The DP has no distributionPoint and no
+  // cRLIssuer. RFC 5280 section 4.2.1.13 forbids this. We accept it as legacy
+  // behavior. The empty DP matches a CRL with any IDP.
+  {
+    bssl::UniquePtr<CRL_DIST_POINTS> crldp(sk_DIST_POINT_new_null());
+    ASSERT_TRUE(crldp);
+    bssl::UniquePtr<DIST_POINT> dp(DIST_POINT_new());
+    ASSERT_TRUE(dp);
+    ASSERT_TRUE(bssl::PushToStack(crldp.get(), std::move(dp)));
+
+    bssl::UniquePtr<X509> leaf =
+        MakeCRLDPLeaf(root.get(), key.get(), kLeafSerial, crldp.get());
+    ASSERT_TRUE(leaf);
+    bssl::UniquePtr<X509_CRL> crl =
+        MakeTestCRL(root.get(), key.get(), kOtherURI, {kLeafSerial});
+    ASSERT_TRUE(crl);
+    EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
+              Verify(leaf.get(), {root.get()}, {root.get()}, {crl.get()},
+                     X509_V_FLAG_CRL_CHECK));
+  }
+}
+
+// Matching large name lists in a CRLDP and an IDP must not be quadratic.
+TEST(X509Test, CRLScopeLargeDistributionPoints) {
+  bssl::UniquePtr<X509> root(CertFromPEM(kCRLTestRoot));
+  bssl::UniquePtr<EVP_PKEY> key(PrivateKeyFromPEM(kCRLTestRootKey));
+  ASSERT_TRUE(root);
+  ASSERT_TRUE(key);
+
+  const int kLeafSerial = 0x1000;
+  const int kNumURIs = 50000;
+  std::vector<std::string> cert_uris, crl_uris;
+  for (int i = 0; i < kNumURIs; i++) {
+    cert_uris.push_back("http://crl.example.com/cert-only-" +
+                        std::to_string(i));
+    crl_uris.push_back("http://crl.example.com/crl-only-" + std::to_string(i));
+  }
+  std::vector<std::string> crl_uris_match = crl_uris;
+  cert_uris.push_back("http://crl.example.com/match");
+  crl_uris_match.push_back("http://crl.example.com/match");
+
+  bssl::UniquePtr<CRL_DIST_POINTS> crldp(sk_DIST_POINT_new_null());
+  ASSERT_TRUE(crldp);
+  bssl::UniquePtr<DIST_POINT> dp(DIST_POINT_new());
+  ASSERT_TRUE(dp);
+  dp->distpoint = MakeDistPointName(cert_uris);
+  ASSERT_TRUE(dp->distpoint);
+  ASSERT_TRUE(bssl::PushToStack(crldp.get(), std::move(dp)));
+  auto leaf = MakeCRLDPLeaf(root.get(), key.get(), kLeafSerial, crldp.get());
+  ASSERT_TRUE(leaf);
+
+  auto crl_match =
+      MakeTestCRL(root.get(), key.get(), crl_uris_match, {kLeafSerial});
+  ASSERT_TRUE(crl_match);
+  EXPECT_EQ(X509_V_ERR_CERT_REVOKED,
+            Verify(leaf.get(), {root.get()}, {root.get()}, {crl_match.get()},
+                   X509_V_FLAG_CRL_CHECK));
+
+  auto crl_mismatch =
+      MakeTestCRL(root.get(), key.get(), crl_uris, {kLeafSerial});
+  ASSERT_TRUE(crl_mismatch);
+  EXPECT_EQ(X509_V_ERR_DIFFERENT_CRL_SCOPE,
+            Verify(leaf.get(), {root.get()}, {root.get()}, {crl_mismatch.get()},
+                   X509_V_FLAG_CRL_CHECK));
 }
 
 // A critical CRL distribution points extension is only handled when CRL
@@ -7659,6 +7781,14 @@ TEST(X509Test, GeneralName)  {
       // }
       {0xa0, 0x14, 0x06, 0x0d, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x04,
        0x01, 0x84, 0xb7, 0x09, 0x02, 0x01, 0xa0, 0x03, 0x01, 0x01, 0x00},
+      // [0] {
+      //   OBJECT_IDENTIFIER { 1.2.840.113554.4.1.72585.2.1 }
+      //   [0] {
+      //     INTEGER { 1 }
+      //   }
+      // }
+      {0xa0, 0x14, 0x06, 0x0d, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x12, 0x04,
+       0x01, 0x84, 0xb7, 0x09, 0x02, 0x01, 0xa0, 0x03, 0x02, 0x01, 0x01},
       // [1 PRIMITIVE] { "a" }
       {0x81, 0x01, 0x61},
       // [1 PRIMITIVE] { "b" }
@@ -7788,6 +7918,67 @@ TEST(X509Test, GeneralName)  {
       }
     }
   }
+
+  auto fill_names = [&](std::vector<bssl::UniquePtr<GENERAL_NAME>> &names) {
+    for (const auto &der : kNames) {
+      const uint8_t *ptr = der.data();
+      names.emplace_back(d2i_GENERAL_NAME(nullptr, &ptr, der.size()));
+      ASSERT_TRUE(names.back());
+    }
+  };
+  std::vector<bssl::UniquePtr<GENERAL_NAME>> a, b;
+  ASSERT_NO_FATAL_FAILURE(fill_names(a));
+  ASSERT_NO_FATAL_FAILURE(fill_names(b));
+  ExpectTotalOrder(a, b,
+                   [](const bssl::UniquePtr<GENERAL_NAME> &x,
+                      const bssl::UniquePtr<GENERAL_NAME> &y) {
+                     return GENERAL_NAME_cmp(x.get(), y.get());
+                   });
+}
+
+TEST(X509Test, AlgorCmpTotalOrder) {
+  const std::vector<uint8_t> kAlgors[] = {
+      // SEQUENCE { sha256WithRSAEncryption }
+      {0x30, 0x0b, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+       0x0b},
+      // SEQUENCE { sha256WithRSAEncryption, NULL }
+      {0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+       0x0b, 0x05, 0x00},
+      // SEQUENCE { sha256WithRSAEncryption, OCTET STRING {} }
+      {0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+       0x0b, 0x04, 0x00},
+      // SEQUENCE { sha384WithRSAEncryption, NULL }
+      {0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01,
+       0x0c, 0x05, 0x00},
+      // SEQUENCE { id-ecPublicKey, prime256v1 }
+      {0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+       0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07},
+      // SEQUENCE { id-ecPublicKey, secp384r1 }
+      {0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06,
+       0x05, 0x2b, 0x81, 0x04, 0x00, 0x22},
+      // SEQUENCE { ecdsa-with-SHA256 }
+      {0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02},
+  };
+
+  auto parse_all = [&](std::vector<bssl::UniquePtr<X509_ALGOR>> &out) {
+    for (const auto &der : kAlgors) {
+      SCOPED_TRACE(Bytes(der));
+      const uint8_t *ptr = der.data();
+      bssl::UniquePtr<X509_ALGOR> algor(
+          d2i_X509_ALGOR(nullptr, &ptr, der.size()));
+      ASSERT_TRUE(algor);
+      ASSERT_EQ(ptr, der.data() + der.size());
+      out.push_back(std::move(algor));
+    }
+  };
+  std::vector<bssl::UniquePtr<X509_ALGOR>> a, b;
+  ASSERT_NO_FATAL_FAILURE(parse_all(a));
+  ASSERT_NO_FATAL_FAILURE(parse_all(b));
+  ExpectTotalOrder(a, b,
+                   [](const bssl::UniquePtr<X509_ALGOR> &x,
+                      const bssl::UniquePtr<X509_ALGOR> &y) {
+                     return X509_ALGOR_cmp(x.get(), y.get());
+                   });
 }
 
 // Test that extracting fields of an |X509_ALGOR| works correctly.

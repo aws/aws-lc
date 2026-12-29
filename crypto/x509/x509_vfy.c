@@ -81,13 +81,23 @@ static int check_cert(X509_STORE_CTX *ctx);
 static int check_blocked_spki(X509_STORE_CTX *ctx);
 static int check_policy(X509_STORE_CTX *ctx);
 
+// CRLDP_NAMES holds the names of a certificate's usable distribution points.
+typedef struct {
+  // match_any is one if a usable distribution point has no name.
+  int match_any;
+  // names contains the fullName entries of the usable distribution points,
+  // sorted with |GENERAL_NAME_cmp|. It does not own its elements.
+  STACK_OF(GENERAL_NAME) *names;
+} CRLDP_NAMES;
+
 static int get_issuer(X509 **issuer, X509_STORE_CTX *ctx, X509 *x);
 static int get_crl_score(X509_STORE_CTX *ctx, X509 **pissuer, X509_CRL *crl,
-                         X509 *x);
+                         X509 *x, const CRLDP_NAMES *dp_names);
 static int get_crl(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509 *x);
 static int crl_akid_check(X509_STORE_CTX *ctx, X509_CRL *crl, X509 **pissuer,
                           int *pcrl_score);
-static int crl_crldp_check(X509 *x, X509_CRL *crl, int crl_score, int *idp_match);
+static int crl_crldp_check(X509 *x, X509_CRL *crl, const CRLDP_NAMES *dp_names,
+                           int *idp_match);
 static int cert_crl(X509_STORE_CTX *ctx, X509_CRL *crl, X509 *x);
 
 static int internal_verify(X509_STORE_CTX *ctx);
@@ -958,6 +968,9 @@ static int check_cert(X509_STORE_CTX *ctx) {
   ok = ctx->get_crl(ctx, &crl, x);
   // If error looking up CRL, nothing we can do except notify callback
   if (!ok) {
+    if (ctx->error == X509_V_ERR_OUT_OF_MEM) {
+      goto err;
+    }
     ctx->error = X509_V_ERR_UNABLE_TO_GET_CRL;
     ok = call_verify_cb(0, ctx);
     goto err;
@@ -1146,7 +1159,8 @@ static int check_crl_time(X509_STORE_CTX *ctx, X509_CRL *crl, int notify) {
 }
 
 static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509 **pissuer,
-                      int *pscore, STACK_OF(X509_CRL) *crls) {
+                      int *pscore, STACK_OF(X509_CRL) *crls,
+                      const CRLDP_NAMES *dp_names) {
   int crl_score, best_score = *pscore;
   X509 *x = ctx->current_cert;
   X509_CRL *best_crl = NULL;
@@ -1154,7 +1168,7 @@ static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509 **pissuer,
 
   for (size_t i = 0; i < sk_X509_CRL_num(crls); i++) {
     X509_CRL *crl = sk_X509_CRL_value(crls, i);
-    crl_score = get_crl_score(ctx, &crl_issuer, crl, x);
+    crl_score = get_crl_score(ctx, &crl_issuer, crl, x, dp_names);
     if (crl_score < best_score || crl_score == 0) {
       continue;
     }
@@ -1197,7 +1211,7 @@ static int get_crl_sk(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509 **pissuer,
 // 'x'. The return value is a mask of several criteria. If the issuer is not
 // the certificate issuer this is returned in *pissuer.
 static int get_crl_score(X509_STORE_CTX *ctx, X509 **pissuer, X509_CRL *crl,
-                         X509 *x) {
+                         X509 *x, const CRLDP_NAMES *dp_names) {
   int crl_score = 0;
 
   // First see if we can reject CRL straight away
@@ -1232,7 +1246,7 @@ static int get_crl_score(X509_STORE_CTX *ctx, X509 **pissuer, X509_CRL *crl,
   }
 
   int idp_match = 0;
-  if (crl_crldp_check(x, crl, crl_score, &idp_match)) {
+  if (crl_crldp_check(x, crl, dp_names, &idp_match)) {
     crl_score |= CRL_SCORE_SCOPE;
     if (idp_match) {
       crl_score |= CRL_SCORE_IDP_MATCH;
@@ -1274,39 +1288,82 @@ static int crl_akid_check(X509_STORE_CTX *ctx, X509_CRL *crl, X509 **pissuer,
   return 0;
 }
 
-// Check for a match between two distribution point names. A NULL name matches
-// anything.
-static int idp_check_dp(DIST_POINT_NAME *a, DIST_POINT_NAME *b) {
-  GENERAL_NAME *gena, *genb;
-  size_t i, j;
-  if (!a || !b) {
+static int general_name_cmp_ptr(const GENERAL_NAME *const *a,
+                                const GENERAL_NAME *const *b) {
+  return GENERAL_NAME_cmp(*a, *b);
+}
+
+// crldp_names_init collects the names of |x|'s usable CRL distribution points
+// into |out|. It returns one on success and zero on allocation failure. On
+// success, the caller must free |out->names| with |sk_GENERAL_NAME_free|.
+static int crldp_names_init(CRLDP_NAMES *out, const X509 *x) {
+  out->match_any = 0;
+  out->names = sk_GENERAL_NAME_new(general_name_cmp_ptr);
+  if (out->names == NULL) {
+    return 0;
+  }
+  for (size_t i = 0; i < sk_DIST_POINT_num(x->crldp); i++) {
+    const DIST_POINT *dp = sk_DIST_POINT_value(x->crldp, i);
+    // Skip distribution points with a reasons field or a CRL issuer:
+    //
+    // We do not support CRLs partitioned by reason code. RFC 5280 requires CAs
+    // include at least one DistributionPoint that covers all reasons.
+    //
+    // We also do not support indirect CRLs, and a CRL issuer can only match
+    // indirect CRLs (RFC 5280, section 6.3.3, step b.1).
+    if (dp->reasons != NULL || dp->CRLissuer != NULL) {
+      continue;
+    }
+    if (dp->distpoint == NULL) {
+      out->match_any = 1;
+      continue;
+    }
+    // We only support fullName, not nameRelativeToCRLIssuer. The latter is
+    // discouraged by RFC 5280, and expanding it eagerly allowed excessive
+    // memory use.
+    if (dp->distpoint->type != 0) {
+      continue;
+    }
+    const GENERAL_NAMES *fullname = dp->distpoint->name.fullname;
+    for (size_t j = 0; j < sk_GENERAL_NAME_num(fullname); j++) {
+      if (!sk_GENERAL_NAME_push(out->names,
+                                sk_GENERAL_NAME_value(fullname, j))) {
+        sk_GENERAL_NAME_free(out->names);
+        out->names = NULL;
+        return 0;
+      }
+    }
+  }
+  sk_GENERAL_NAME_sort(out->names);
+  return 1;
+}
+
+// crldp_names_match returns one if |idp| matches |dp_names| and zero otherwise.
+static int crldp_names_match(const CRLDP_NAMES *dp_names,
+                             const DIST_POINT_NAME *idp) {
+  if (dp_names->match_any) {
     return 1;
   }
-  // We only support fullName, not nameRelativeToCRLIssuer. The latter is
-  // discouraged by RFC 5280, and expanding it eagerly allowed excessive memory
-  // use.
-  if (a->type != 0 || b->type != 0) {
+  if (idp->type != 0) {
     return 0;
   }
   // Check that the CRL's distributionPoint has some name in common with the
   // certificate's. A CA might shard across multiple CRLs. This check ensures we
   // are looking at the right shard.
-  for (i = 0; i < sk_GENERAL_NAME_num(a->name.fullname); i++) {
-    gena = sk_GENERAL_NAME_value(a->name.fullname, i);
-    for (j = 0; j < sk_GENERAL_NAME_num(b->name.fullname); j++) {
-      genb = sk_GENERAL_NAME_value(b->name.fullname, j);
-      if (!GENERAL_NAME_cmp(gena, genb)) {
-        return 1;
-      }
+  for (size_t i = 0; i < sk_GENERAL_NAME_num(idp->name.fullname); i++) {
+    if (sk_GENERAL_NAME_find_awslc(
+            dp_names->names, NULL,
+            sk_GENERAL_NAME_value(idp->name.fullname, i))) {
+      return 1;
     }
   }
-
   return 0;
 }
 
 // Check CRLDP and IDP. Return true when the CRL is a good
 // candidate CRL from which to check revocation of the certificate.
-static int crl_crldp_check(X509 *x, X509_CRL *crl, int crl_score, int *idp_match) {
+static int crl_crldp_check(X509 *x, X509_CRL *crl, const CRLDP_NAMES *dp_names,
+                           int *idp_match) {
   if (crl->idp_flags & IDP_ONLYATTR) {
     return 0;
   }
@@ -1319,32 +1376,6 @@ static int crl_crldp_check(X509 *x, X509_CRL *crl, int crl_score, int *idp_match
       return 0;
     }
   }
-  for (size_t i = 0; i < sk_DIST_POINT_num(x->crldp); i++) {
-    DIST_POINT *dp = sk_DIST_POINT_value(x->crldp, i);
-    // Skip distribution points with a reasons field or a CRL issuer:
-    //
-    // We do not support CRLs partitioned by reason code. RFC 5280 requires CAs
-    // include at least one DistributionPoint that covers all reasons.
-    //
-    // We also do not support indirect CRLs, and a CRL issuer can only match
-    // indirect CRLs (RFC 5280, section 6.3.3, step b.1).
-    if (dp->reasons != NULL || dp->CRLissuer != NULL) {
-      continue;
-    }
-    // At this point we have already checked that the CRL issuer matches
-    // the certificate issuer (and set CRL_SCORE_ISSUER_NAME);
-
-    // RFC 5280 Section 6.3.3 step b.2
-
-    // A CRL with a specific IDP match will be preferred
-    // over a broad no-IDP/empty-IDP match.
-    if (crl->idp && crl->idp->distpoint &&
-        idp_check_dp(dp->distpoint, crl->idp->distpoint)) {
-      *idp_match = 1;
-      return 1;
-    }
-  }
-
   // If the CRL does not specify an issuing distribution point, allow it to
   // match anything.
   // RFC5280 section 6.3.3 check (b).(2) does not prescribe what to do if the
@@ -1355,7 +1386,19 @@ static int crl_crldp_check(X509 *x, X509_CRL *crl, int crl_score, int *idp_match
   // specific IDP match receives (CRL_SCORE_SCOPE | CRL_SCORE_IDP_MATCH), so it will be preferred
   // over a broad match. Among CRLs with the same scope class, get_crl_sk()
   // will pick the freshest one.
-  return !crl->idp || !crl->idp->distpoint;
+  if (crl->idp == NULL || crl->idp->distpoint == NULL) {
+    return 1;
+  }
+
+  // At this point we have already checked that the CRL issuer matches
+  // the certificate issuer (and set CRL_SCORE_ISSUER_NAME);
+
+  // RFC 5280 Section 6.3.3 step b.2
+  if (crldp_names_match(dp_names, crl->idp->distpoint)) {
+    *idp_match = 1;
+    return 1;
+  }
+  return 0;
 }
 
 // Retrieve CRL corresponding to current certificate.
@@ -1366,7 +1409,12 @@ static int get_crl(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509 *x) {
   X509_CRL *crl = NULL;
   STACK_OF(X509_CRL) *skcrl;
   X509_NAME *nm = X509_get_issuer_name(x);
-  ok = get_crl_sk(ctx, &crl, &issuer, &crl_score, ctx->crls);
+  CRLDP_NAMES dp_names;
+  if (!crldp_names_init(&dp_names, x)) {
+    ctx->error = X509_V_ERR_OUT_OF_MEM;
+    return 0;
+  }
+  ok = get_crl_sk(ctx, &crl, &issuer, &crl_score, ctx->crls, &dp_names);
   if (ok) {
     goto done;
   }
@@ -1379,11 +1427,12 @@ static int get_crl(X509_STORE_CTX *ctx, X509_CRL **pcrl, X509 *x) {
     goto done;
   }
 
-  get_crl_sk(ctx, &crl, &issuer, &crl_score, skcrl);
+  get_crl_sk(ctx, &crl, &issuer, &crl_score, skcrl, &dp_names);
 
   sk_X509_CRL_pop_free(skcrl, X509_CRL_free);
 
 done:
+  sk_GENERAL_NAME_free(dp_names.names);
 
   // If we got any kind of CRL use it and return success
   if (crl) {
