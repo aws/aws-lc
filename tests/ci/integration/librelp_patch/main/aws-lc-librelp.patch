@@ -101,3 +101,17 @@ index f1ca785..8d2c1a4 100755
 +check_output "send: authentication error.*self[- ]signed certificate in certificate chain\|send: authentication error.*unable to get local issuer certificate" \
  	$TESTDIR/sender.log -z
  terminate
+diff --git a/tests/tls-dns-bad-handshake.sh b/tests/tls-dns-bad-handshake.sh
+--- a/tests/tls-dns-bad-handshake.sh
++++ b/tests/tls-dns-bad-handshake.sh
+@@ -49,6 +49,10 @@ actual_test() {
+ 		printf "\nSKIP: openssl reported 'no shared cipher'\n"
+ 		terminate
+ 		exit 77
++	elif check_output_only "AWS-LC does not support anonymous ciphersuites"; then
++		printf "\nSKIP: AWS-LC does not support anonymous ciphersuites.\n"
++		terminate
++		exit 77
+ 	fi
+ 	check_output "before-garbage"
+ 	check_output "after-garbage"
