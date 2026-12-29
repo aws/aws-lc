@@ -184,6 +184,7 @@ int randTool(const args_list_t &args);
 int RehashTool(const args_list_t &args);
 int reqTool(const args_list_t &args);
 int rsaTool(const args_list_t &args);
+int smimeTool(const args_list_t &args);
 int sha1Tool(const args_list_t &args);
 int sha224Tool(const args_list_t &args);
 int sha256Tool(const args_list_t &args);

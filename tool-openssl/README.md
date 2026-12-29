@@ -38,6 +38,10 @@ Exit status follows OpenSSL: 1 for option or trust store setup errors (including
 
 Differences from OpenSSL: there is no HTTP responder (`-port`) and no outgoing request over a URL or host — input and output are files only. The client does not add a nonce, and the responder neither verifies request signatures nor prints responses. Responses are signed with SHA-256. A revoked entry reports the reason stored in its index field (`date,reason`), defaulting to `unspecified` when the index carries none, since AWS-LC's `OCSP_basic_add1_status` requires a concrete reason code. An expired (`E`) index entry is reported as `good`, whereas OpenSSL's responder emits no response for such entries. For a revoked entry, the reason's argument — the `invalidityDate` for `keyTime`/`CAkeyTime` or the `holdInstructionCode` for `holdInstruction` — is not attached as a singleExtension, unlike OpenSSL.
 
+### smime
+
+`smime` supports only `-encrypt -binary -aes256 -outform DER -in <input> -out <output>` with one PEM recipient certificate. It produces RSA-recipient PKCS#7 EnvelopedData encrypted with AES-256-CBC. Signing, verification, decryption, S/MIME framing, other ciphers, other output formats, stdin/stdout, and repeated options are not implemented.
+
 ### x509
 
 `-subject` prints names in modern OpenSSL's `CN=value` form (no spaces around `=`). `-nameopt oneline` restores the previous `CN = value` form.
