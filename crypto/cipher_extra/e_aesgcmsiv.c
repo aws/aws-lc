@@ -598,7 +598,7 @@ static int aead_aes_gcm_siv_init(EVP_AEAD_CTX *ctx, const uint8_t *key,
   OPENSSL_memset(gcm_siv_ctx, 0, sizeof(struct aead_aes_gcm_siv_ctx));
 
   // AES-GCM-SIV only uses |block128_f|. See |gcm_siv_keys|.
-  ctr128_f unused_ctr;
+  ctr128_f unused_ctr = NULL;
   if (!aes_ctr_set_key(&gcm_siv_ctx->ks.ks, NULL, &gcm_siv_ctx->kgk_block,
                        &unused_ctr, key, key_len)) {
     return 0;
@@ -722,7 +722,7 @@ static int gcm_siv_keys(const struct aead_aes_gcm_siv_ctx *gcm_siv_ctx,
   // We currently do not consider AES-GCM-SIV to be performance-sensitive on
   // client hardware. If this changes, we can write little-endian |ctr128_f|
   // functions.
-  ctr128_f unused_ctr;
+  ctr128_f unused_ctr = NULL;
   return aes_ctr_set_key(&out_keys->enc_key.ks, NULL, &out_keys->enc_block,
                          &unused_ctr, key_material + 16,
                          gcm_siv_ctx->is_256 ? 32 : 16);

@@ -298,7 +298,7 @@ static int aead_aes_ccm_init(EVP_AEAD_CTX *ctx, const uint8_t *key,
   struct aead_aes_ccm_ctx *ccm_ctx = (struct aead_aes_ccm_ctx *)&ctx->state;
 
   block128_f block;
-  ctr128_f ctr;
+  ctr128_f ctr = NULL;
   if (!aes_ctr_set_key(&ccm_ctx->ks.ks, NULL, &block, &ctr, key, key_len)) {
     return 0;
   }
@@ -491,7 +491,7 @@ static int cipher_aes_ccm_init(EVP_CIPHER_CTX *ctx, const uint8_t *key,
   }
   if (key) {
     block128_f block;
-    ctr128_f ctr;
+    ctr128_f ctr = NULL;
     if (!aes_ctr_set_key(&cipher_ctx->ks.ks, NULL, &block, &ctr, key,
                          ctx->key_len)) {
       cipher_ctx->key_set = 0;

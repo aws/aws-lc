@@ -1270,7 +1270,7 @@ TEST_P(PerAEADTest, SealScatterExtraInAliasesTag) {
   std::vector<uint8_t> out_tag(EVP_AEAD_max_overhead(aead()) + kExtraInLen);
   for (size_t offset : {0, 1, 4}) {
     SCOPED_TRACE(offset);
-    size_t out_tag_len;
+    size_t out_tag_len = 0;
     ERR_clear_error();
     EXPECT_FALSE(EVP_AEAD_CTX_seal_scatter(
         ctx.get(), out, out_tag.data(), &out_tag_len, out_tag.size(),
@@ -1281,7 +1281,7 @@ TEST_P(PerAEADTest, SealScatterExtraInAliasesTag) {
   }
 
   // An empty |extra_in| is not checked, wherever it points.
-  size_t out_tag_len;
+  size_t out_tag_len = 0;
   EXPECT_TRUE(EVP_AEAD_CTX_seal_scatter(
       ctx.get(), out, out_tag.data(), &out_tag_len, out_tag.size(),
       nonce.data(), nonce.size(), kIn, sizeof(kIn), out_tag.data() + 1, 0,
