@@ -216,6 +216,23 @@ function verify_dist_pkg_structure() {
     echo "Installation structure verified successfully!"
 }
 
+# The installed wrapper must find the cohabitant openssl tool, not require an
+# unprefixed OpenSSL executable from another installation.
+function test_installed_c_rehash() {
+    local INSTALL_NAME=$1
+    local INSTALL_DIR=${SCRATCH_DIR}/${INSTALL_NAME}
+    local LIB_DIR
+    LIB_DIR=$(get_lib_dir "${INSTALL_DIR}")
+
+    local OUTPUT
+    if ! OUTPUT=$(run_with_library_path "${INSTALL_DIR}/${LIB_DIR}" \
+        "${INSTALL_DIR}/bin/aws-lc-c_rehash" -help 2>&1) ||
+        [[ "${OUTPUT}" != *"Usage: openssl rehash"* ]]; then
+        echo "${OUTPUT}"
+        fail "aws-lc-c_rehash failed for ${INSTALL_NAME}"
+    fi
+}
+
 # Setup test application source
 function setup_test_app() {
     local MYAPP_SRC_DIR=${SCRATCH_DIR}/myapp-src
@@ -826,6 +843,7 @@ echo "# Test 1: ENABLE_DIST_PKG (shared libs)   #"
 echo "############################################"
 install_aws_lc_dist_pkg install-dist-pkg-shared ON OFF
 verify_dist_pkg_structure install-dist-pkg-shared .so OFF
+test_installed_c_rehash install-dist-pkg-shared
 test_cmake_find_package install-dist-pkg-shared ON
 test_pkg_config install-dist-pkg-shared aws-lc OFF
 
@@ -843,6 +861,7 @@ echo "# Test 2: ENABLE_DIST_PKG + SHIM (shared) #"
 echo "############################################"
 install_aws_lc_dist_pkg install-dist-pkg-shim-shared ON ON
 verify_dist_pkg_structure install-dist-pkg-shim-shared .so ON
+test_installed_c_rehash install-dist-pkg-shim-shared
 test_cmake_find_package install-dist-pkg-shim-shared ON
 test_pkg_config install-dist-pkg-shim-shared aws-lc OFF
 test_pkg_config install-dist-pkg-shim-shared openssl OFF
@@ -859,6 +878,7 @@ echo "# Test 3: ENABLE_DIST_PKG (static libs)   #"
 echo "############################################"
 install_aws_lc_dist_pkg install-dist-pkg-static OFF OFF
 verify_dist_pkg_structure install-dist-pkg-static .a OFF
+test_installed_c_rehash install-dist-pkg-static
 test_cmake_find_package install-dist-pkg-static OFF
 test_pkg_config install-dist-pkg-static aws-lc ON
 
@@ -869,6 +889,7 @@ echo "# Test 4: ENABLE_DIST_PKG + SHIM (static) #"
 echo "############################################"
 install_aws_lc_dist_pkg install-dist-pkg-shim-static OFF ON
 verify_dist_pkg_structure install-dist-pkg-shim-static .a ON
+test_installed_c_rehash install-dist-pkg-shim-static
 test_cmake_find_package install-dist-pkg-shim-static OFF
 test_pkg_config install-dist-pkg-shim-static aws-lc ON
 test_pkg_config install-dist-pkg-shim-static openssl ON
