@@ -72,7 +72,11 @@ int CTR_DRBG_init(CTR_DRBG_STATE *drbg,
     seed_material[i] ^= kInitMask[i];
   }
 
-  drbg->ctr = aes_ctr_set_key(&drbg->ks, NULL, &drbg->block, seed_material, 32);
+  if (!aes_ctr_set_key(&drbg->ks, NULL, &drbg->block, &drbg->ctr, seed_material,
+                       32)) {
+    OPENSSL_cleanse(seed_material, sizeof(seed_material));
+    return 0;
+  }
   OPENSSL_memcpy(drbg->counter, seed_material + 32, 16);
   drbg->reseed_counter = 1;
 
@@ -109,7 +113,10 @@ static int ctr_drbg_update(CTR_DRBG_STATE *drbg, const uint8_t *data,
     temp[i] ^= data[i];
   }
 
-  drbg->ctr = aes_ctr_set_key(&drbg->ks, NULL, &drbg->block, temp, 32);
+  if (!aes_ctr_set_key(&drbg->ks, NULL, &drbg->block, &drbg->ctr, temp, 32)) {
+    OPENSSL_cleanse(temp, sizeof(temp));
+    return 0;
+  }
   OPENSSL_memcpy(drbg->counter, temp + 32, 16);
 
   OPENSSL_cleanse(temp, sizeof(temp));
