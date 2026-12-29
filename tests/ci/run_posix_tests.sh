@@ -37,5 +37,5 @@ build_and_test -DDISABLE_PERL=ON
 echo "Testing building with AArch64 Data-Independent Timing (DIT) on."
 build_and_test -DENABLE_DATA_INDEPENDENT_TIMING=ON -DCMAKE_BUILD_TYPE=Release
 
-echo "Testing building with opt-out CPU Jitter Entropy."
-build_and_test -DDISABLE_CPU_JITTER_ENTROPY=ON
+echo "Testing building with CPU Jitter Entropy enabled."
+build_and_test -DDISABLE_CPU_JITTER_ENTROPY=OFF

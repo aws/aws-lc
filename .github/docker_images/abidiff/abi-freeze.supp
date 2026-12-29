@@ -40,3 +40,56 @@
 [suppress_function]
   symbol_name = SHAKE128_Init_x4
   change_kind = deleted-function
+
+# aws/aws-lc#3947 makes CPU Jitter Entropy opt-in for non-FIPS builds, so the
+# default build no longer compiles third_party/jitterentropy or the tree-DRBG
+# Jitter source, and removes the VM UBE fallback seed source. All of these are
+# registered as PRIVATE in crypto/libcrypto.txt.
+[suppress_function]
+  symbol_name = get_thread_and_global_tree_drbg_calls_FOR_TESTING
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_entropy_collector_alloc
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_entropy_collector_free
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_entropy_init
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_entropy_init_ex
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_entropy_switch_notime_impl
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_read_entropy
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_read_entropy_safe
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_set_fips_failure_callback
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = jent_version
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = set_thread_and_global_tree_drbg_reseed_counter_FOR_TESTING
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = tree_jitter_free_thread_drbg
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = tree_jitter_get_seed
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = tree_jitter_initialize
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = tree_jitter_zeroize_thread_drbg
+  change_kind = deleted-function
+[suppress_function]
+  symbol_name = vm_ube_fallback_get_seed
+  change_kind = deleted-function
