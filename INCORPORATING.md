@@ -117,6 +117,13 @@ cc $(pkg-config --cflags libssl) app.c \
    $(pkg-config --libs --static libssl libcrypto) -o app
 ```
 
+`aws-lc.pc` and the suffixed native modules (e.g. `libcrypto-awslc.pc`,
+`libssl-awslc.pc`) report the AWS-LC version, so a check such as
+`pkg-config --atleast-version=5.7 aws-lc` works. The modules installed under
+OpenSSL's names (`openssl.pc`, `libcrypto.pc`, `libssl.pc`) report `1.1.1`, the
+OpenSSL version AWS-LC is compatible with, so existing OpenSSL version checks
+keep working.
+
 ### Verifying the link
 
 After building, confirm your application actually resolved against AWS-LC (and

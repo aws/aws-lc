@@ -141,3 +141,21 @@ function assert_no_pkgconfig_token() {
     OUTPUT=$(pkg-config ${FLAG} "${PC_NAME}")
     assert_no_exact_token "${OUTPUT}" "${UNEXPECTED}" "pkg-config ${FLAG} ${PC_NAME}"
 }
+
+# Assert a module reports EXPECTED from pkg-config --modversion. The caller
+# must set PKG_CONFIG_PATH.
+function assert_pkgconfig_modversion() {
+    local PC_NAME=$1
+    local EXPECTED=$2
+    local OUTPUT
+    OUTPUT=$(pkg-config --modversion "${PC_NAME}")
+    if [[ "${OUTPUT}" != "${EXPECTED}" ]]; then
+        fail "pkg-config --modversion ${PC_NAME}: expected '${EXPECTED}', got '${OUTPUT}'"
+    fi
+}
+
+# The AWS-LC release version, as set by SOFTWARE_VERSION in CMakeLists.txt.
+function get_awslc_software_version() {
+    local AWS_LC_DIR=$1
+    sed -n 's/^set(SOFTWARE_VERSION "\(.*\)")$/\1/p' "${AWS_LC_DIR}/CMakeLists.txt"
+}
