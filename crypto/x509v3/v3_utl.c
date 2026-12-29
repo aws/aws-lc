@@ -997,7 +997,12 @@ static int do_x509_check(X509 *x, const char *chk, size_t chklen,
     equal = equal_case;
   }
 
-  GENERAL_NAMES *gens = X509_get_ext_d2i(x, NID_subject_alt_name, NULL, NULL);
+  int critical;
+  GENERAL_NAMES *gens =
+      X509_get_ext_d2i(x, NID_subject_alt_name, &critical, NULL);
+  if (gens == NULL && critical != -1) {
+    return 0;
+  }
   if (gens) {
     for (size_t i = 0; i < sk_GENERAL_NAME_num(gens); i++) {
       const GENERAL_NAME *gen = sk_GENERAL_NAME_value(gens, i);
