@@ -486,11 +486,11 @@ TEST(AESTest, InvalidKeySize) {
   EXPECT_LT(AES_set_decrypt_key(kZero, 42, &key), 0);
 }
 
-#if defined(HWAES) && defined(OPENSSL_X86_64) && \
+#if defined(HWAES) && (defined(OPENSSL_X86) || defined(OPENSSL_X86_64)) && \
     !defined(BORINGSSL_SHARED_LIBRARY)
-// The two x86-64 key expansions are selected by CPU capability, so each CPU
-// only ever runs one of them. Check they agree, and that the decryption key
-// conversion matches |aes_hw_set_decrypt_key|'s contract.
+// x86 and x86-64 each have two key expansions, selected by CPU capability, so
+// each CPU only ever runs one of them. Check they agree, and that the
+// decryption key conversion matches |aes_hw_set_decrypt_key|'s contract.
 TEST(AESTest, HWKeyExpansionVariantsAgree) {
   if (!hwaes_capable() || !CRYPTO_is_SSSE3_capable()) {
     GTEST_SKIP() << "AES-NI and SSSE3 are not available";
@@ -500,8 +500,8 @@ TEST(AESTest, HWKeyExpansionVariantsAgree) {
       0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
       0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
 
-  // The |aes_hw_*| schedules on x86-64 store rounds-1 in |rounds|, so the
-  // schedule itself is 4 * (rounds + 2) words long.
+  // The |aes_hw_*| schedules on x86 and x86-64 store rounds-1 in |rounds|, so
+  // the schedule itself is 4 * (rounds + 2) words long.
   auto schedule = [](const AES_KEY &key) {
     return Bytes(reinterpret_cast<const uint8_t *>(key.rd_key),
                  4 * (key.rounds + 2) * sizeof(uint32_t));
@@ -549,7 +549,8 @@ TEST(AESTest, HWKeyExpansionVariantsAgree) {
     }
   }
 }
-#endif  // HWAES && OPENSSL_X86_64 && !BORINGSSL_SHARED_LIBRARY
+#endif  // HWAES && (OPENSSL_X86 || OPENSSL_X86_64) &&
+        // !BORINGSSL_SHARED_LIBRARY
 
 #if defined(SUPPORTS_ABI_TEST)
 TEST(AESTest, ABI) {
@@ -654,7 +655,7 @@ TEST(AESTest, ABI) {
 #endif
       }
 
-#if defined(OPENSSL_X86_64)
+#if defined(OPENSSL_X86) || defined(OPENSSL_X86_64)
       // |aes_hw_set_encrypt_key| dispatches to one of these two on any given
       // CPU, so check the ABI of both.
       AES_KEY variant_key;

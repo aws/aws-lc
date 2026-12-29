@@ -51,9 +51,6 @@ typedef struct {
 void aesni_cbc_sha256_enc_shaext(const void *inp, void *out, size_t blocks,
                                  const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
                                  SHA256_CTX *ctx, const void *in0);
-void aesni_cbc_sha256_enc_xop(const void *inp, void *out, size_t blocks,
-                              const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
-                              SHA256_CTX *ctx, const void *in0);
 void aesni_cbc_sha256_enc_avx2(const void *inp, void *out, size_t blocks,
                                const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
                                SHA256_CTX *ctx, const void *in0);
@@ -70,16 +67,10 @@ static int aesni_cbc_sha256_enc_capable(void) {
   if (CRYPTO_is_SHAEXT_capable()) {
     return 1;
   }
-  // Assembly stitch handles AVX-capable processors, but its
-  // performance is not optimal on AMD Jaguar, ~40% worse, for
-  // unknown reasons. Incidentally processor in question supports
-  // AVX, but not AMD-specific XOP extension, which can be used
-  // to identify it and avoid stitch invocation. So that after we
-  // establish that current CPU supports AVX, we even see if it's
-  // either even XOP-capable Bulldozer-based or GenuineIntel one.
-  // But SHAEXT-capable go ahead...
-  return CRYPTO_is_AVX_capable() &&
-         (CRYPTO_is_AMD_XOP_support() | CRYPTO_is_intel_cpu());
+  // The stitch is ~40% slower than separate AES and SHA calls on AMD Jaguar,
+  // for unknown reasons. Without SHAEXT, which AMD has had since Zen, only use
+  // it on Intel.
+  return CRYPTO_is_AVX_capable() && CRYPTO_is_intel_cpu();
 }
 
 static void aesni_cbc_sha256_enc(const void *inp, void *out, size_t blocks,
@@ -87,8 +78,6 @@ static void aesni_cbc_sha256_enc(const void *inp, void *out, size_t blocks,
                                  SHA256_CTX *ctx, const void *in0) {
   if (CRYPTO_is_SHAEXT_capable()) {
     aesni_cbc_sha256_enc_shaext(inp, out, blocks, key, iv, ctx, in0);
-  } else if (CRYPTO_is_AMD_XOP_support()) {
-    aesni_cbc_sha256_enc_xop(inp, out, blocks, key, iv, ctx, in0);
   } else if (CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI1_capable() &&
              CRYPTO_is_BMI2_capable()) {
     aesni_cbc_sha256_enc_avx2(inp, out, blocks, key, iv, ctx, in0);

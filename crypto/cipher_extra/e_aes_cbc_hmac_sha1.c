@@ -65,16 +65,10 @@ static int aesni_cbc_sha1_enc_capable(void) {
     return 0;
   }
 
-  // Assembly stitch handles AVX-capable processors, but its
-  // performance is not optimal on AMD Jaguar, ~40% worse, for
-  // unknown reasons. Incidentally processor in question supports
-  // AVX, but not AMD-specific XOP extension, which can be used
-  // to identify it and avoid stitch invocation. So that after we
-  // establish that current CPU supports AVX, we even see if it's
-  // either even XOP-capable Bulldozer-based or GenuineIntel one.
-  // But SHAEXT-capable go ahead...
-  return CRYPTO_is_SHAEXT_capable() ||
-         (CRYPTO_is_AMD_XOP_support() | CRYPTO_is_intel_cpu());
+  // The stitch is ~40% slower than separate AES and SHA calls on AMD Jaguar,
+  // for unknown reasons. Without SHAEXT, which AMD has had since Zen, only use
+  // it on Intel.
+  return CRYPTO_is_SHAEXT_capable() || CRYPTO_is_intel_cpu();
 }
 
 static void aesni_cbc_sha1_enc(const void *inp, void *out, size_t blocks,
