@@ -15,6 +15,10 @@ source tests/ci/common_posix_setup.sh
 #    - AWS_LC_BUILD_FOLDER
 #    - AWS_LC_INSTALL_FOLDER
 
+# xmlsec master (since lsh123/xmlsec@5a9f4ed) requires libxml2 >= 2.13.5 and
+# libxslt >= 1.1.42, which are newer than what the ubuntu:22.04 CI image ships.
+XMLSEC_REF="${1:-xmlsec_1_3_14}"
+
 # Assumes script is executed from the root of aws-lc directory
 SCRATCH_FOLDER="${SYS_ROOT}/XMLSEC_BUILD_ROOT"
 XMLSEC_SRC_FOLDER="${SCRATCH_FOLDER}/xmlsec"
@@ -46,7 +50,7 @@ function xmlsec_run_tests() {
   make check XMLSEC_TEST_IGNORE_PERCENT_SUCCESS=y
 }
 
-git clone https://github.com/lsh123/xmlsec.git ${XMLSEC_SRC_FOLDER}
+git clone --depth 1 --branch "${XMLSEC_REF}" https://github.com/lsh123/xmlsec.git ${XMLSEC_SRC_FOLDER}
 record_repo_commit "${XMLSEC_SRC_FOLDER}"
 mkdir -p ${AWS_LC_BUILD_FOLDER} ${AWS_LC_INSTALL_FOLDER}
 ls
