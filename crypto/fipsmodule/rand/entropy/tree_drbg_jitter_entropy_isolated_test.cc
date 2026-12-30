@@ -240,6 +240,90 @@ static bool assertSeedOrReseed(const struct entropy_source_t *entropy_source,
     expect_reseed_thread, expect_reseed_global, error_text);
 }
 
+TEST_F(treeDrbgJitterentropyTest, TransientUbeReadFailure) {
+
+  if (runtimeEmulationIsIntelSde() && addressSanitizerIsEnabled()) {
+    GTEST_SKIP() << "Test not supported under Intel SDE + ASAN";
+  }
+
+  auto testFunc = [this]() {
+    allowMockedUbe();
+
+    struct entropy_source_t entropy_source = {0, 0};
+    TEST_IN_FORK_ASSERT_TRUE(tree_jitter_initialize(&entropy_source))
+
+    auto getSeed = [&entropy_source]() {
+      uint8_t seed_out[CTR_DRBG_ENTROPY_LEN];
+      return tree_jitter_get_seed(&entropy_source, seed_out) == 1;
+    };
+
+    TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source, 0, 0, getSeed, "before failure"))
+
+    // The thread-local and global tree-DRBG each read the generation number
+    // once. Fail both reads, repeatedly.
+    for (size_t i = 0; i < 2; i++) {
+      set_vm_ube_read_failures_FOR_TESTING(2);
+      TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source, 1, 1, getSeed, "failed reads"))
+    }
+
+    TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source, 0, 0, getSeed, "after recovery"))
+
+    // Only the thread-local read fails. The global tree-DRBG can then verify
+    // that no UBE occurred.
+    set_vm_ube_read_failures_FOR_TESTING(1);
+    TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source, 1, 0, getSeed, "failed thread read"))
+
+    // UBEs are still detected.
+    set_vm_ube_generation_number_FOR_TESTING(1);
+    TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source, 1, 1, getSeed, "UBE"))
+
+    tree_jitter_free_thread_drbg(&entropy_source);
+    exit(0);
+  };
+
+  EXPECT_EXIT(testFunc(), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(treeDrbgJitterentropyTest, UbeDetectionDisabled) {
+
+  if (runtimeEmulationIsIntelSde() && addressSanitizerIsEnabled()) {
+    GTEST_SKIP() << "Test not supported under Intel SDE + ASAN";
+  }
+
+  auto testFunc = [this]() {
+    allowMockedUbe();
+
+    struct entropy_source_t entropy_source = {0, 0};
+    struct entropy_source_t entropy_source_other = {0, 0};
+    TEST_IN_FORK_ASSERT_TRUE(tree_jitter_initialize(&entropy_source))
+    TEST_IN_FORK_ASSERT_TRUE(tree_jitter_initialize(&entropy_source_other))
+
+    auto getSeed = [&entropy_source]() {
+      uint8_t seed_out[CTR_DRBG_ENTROPY_LEN];
+      return tree_jitter_get_seed(&entropy_source, seed_out) == 1;
+    };
+    auto getSeedOther = [&entropy_source_other]() {
+      uint8_t seed_out[CTR_DRBG_ENTROPY_LEN];
+      return tree_jitter_get_seed(&entropy_source_other, seed_out) == 1;
+    };
+
+    TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source, 0, 0, getSeed, "before disabling"))
+
+    // Every tree-DRBG seeded before detection was disabled reseeds exactly
+    // once, including the global tree-DRBG.
+    CRYPTO_ube_detection_disable();
+    TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source, 1, 1, getSeed, "first after disabling"))
+    TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source, 0, 0, getSeed, "second after disabling"))
+    TEST_IN_FORK_ASSERT_TRUE(assertSeedOrReseed(&entropy_source_other, 1, 0, getSeedOther, "other thread-local"))
+
+    tree_jitter_free_thread_drbg(&entropy_source);
+    tree_jitter_free_thread_drbg(&entropy_source_other);
+    exit(0);
+  };
+
+  EXPECT_EXIT(testFunc(), ::testing::ExitedWithCode(0), "");
+}
+
 TEST_F(treeDrbgJitterentropyTest, BasicFork) {
 
   if (runtimeEmulationIsIntelSde() && addressSanitizerIsEnabled()) {
