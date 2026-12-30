@@ -5347,6 +5347,39 @@ static bssl::UniquePtr<X509_EXTENSION> MakeUnknownExtension(bool critical) {
   return MakeExtensionWithData(obj.get(), critical, kNull);
 }
 
+TEST(X509Test, DeleteLastExtensionRemovesExtensionList) {
+  bssl::UniquePtr<X509_EXTENSION> ext =
+      MakeUnknownExtension(/*critical=*/false);
+  ASSERT_TRUE(ext);
+
+  bssl::UniquePtr<X509> cert(X509_new());
+  ASSERT_TRUE(cert);
+  ASSERT_TRUE(X509_add_ext(cert.get(), ext.get(), /*loc=*/-1));
+  bssl::UniquePtr<X509_EXTENSION> deleted(X509_delete_ext(cert.get(), 0));
+  ASSERT_TRUE(deleted);
+  EXPECT_EQ(nullptr, cert->cert_info->extensions);
+
+  STACK_OF(X509_EXTENSION) *empty_extensions = sk_X509_EXTENSION_new_null();
+  ASSERT_TRUE(empty_extensions);
+  cert->cert_info->extensions = empty_extensions;
+  EXPECT_EQ(nullptr, X509_delete_ext(cert.get(), 0));
+  EXPECT_EQ(empty_extensions, cert->cert_info->extensions);
+
+  bssl::UniquePtr<X509_CRL> crl(X509_CRL_new());
+  ASSERT_TRUE(crl);
+  ASSERT_TRUE(X509_CRL_add_ext(crl.get(), ext.get(), /*loc=*/-1));
+  deleted.reset(X509_CRL_delete_ext(crl.get(), 0));
+  ASSERT_TRUE(deleted);
+  EXPECT_EQ(nullptr, crl->crl->extensions);
+
+  bssl::UniquePtr<X509_REVOKED> revoked(X509_REVOKED_new());
+  ASSERT_TRUE(revoked);
+  ASSERT_TRUE(X509_REVOKED_add_ext(revoked.get(), ext.get(), /*loc=*/-1));
+  deleted.reset(X509_REVOKED_delete_ext(revoked.get(), 0));
+  ASSERT_TRUE(deleted);
+  EXPECT_EQ(nullptr, revoked->extensions);
+}
+
 // Each extension |x509v3_cache_extensions| decodes must appear at most once,
 // decode successfully, and have no trailing data. Otherwise the certificate is
 // invalid.
