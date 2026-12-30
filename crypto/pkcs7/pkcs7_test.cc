@@ -1708,6 +1708,167 @@ TEST(PKCS7Test, DataInitFinal) {
   EXPECT_FALSE(PKCS7_dataFinal(p7.get(), bio.get()));
 }
 
+TEST(PKCS7Test, DataFinalSignedAttributes) {
+  static const uint8_t kContent[] = "PackageSigning catalog\n";
+
+  bssl::UniquePtr<RSA> rsa(RSA_new());
+  ASSERT_TRUE(rsa);
+  ASSERT_TRUE(RSA_generate_key_fips(rsa.get(), 2048, nullptr));
+  bssl::UniquePtr<EVP_PKEY> key(EVP_PKEY_new());
+  ASSERT_TRUE(key);
+  ASSERT_TRUE(EVP_PKEY_set1_RSA(key.get(), rsa.get()));
+  bssl::UniquePtr<X509> cert =
+      MakeTestCert("Signer", "Signer", key.get(), /*is_ca=*/false);
+  ASSERT_TRUE(cert);
+  ASSERT_TRUE(X509_sign(cert.get(), key.get(), EVP_sha256()));
+
+  auto push_content_type = [](PKCS7_SIGNER_INFO *si) {
+    ASN1_OBJECT *value = OBJ_dup(OBJ_nid2obj(NID_pkcs7_data));
+    X509_ATTRIBUTE *attr = value == nullptr
+                               ? nullptr
+                               : X509_ATTRIBUTE_create(NID_pkcs9_contentType,
+                                                       V_ASN1_OBJECT, value);
+    if (attr == nullptr) {
+      ASN1_OBJECT_free(value);
+      return false;
+    }
+    if (!sk_X509_ATTRIBUTE_push(si->auth_attr, attr)) {
+      X509_ATTRIBUTE_free(attr);
+      return false;
+    }
+    return true;
+  };
+  auto push_digest = [](PKCS7_SIGNER_INFO *si, uint8_t byte) {
+    bssl::UniquePtr<ASN1_OCTET_STRING> value(ASN1_OCTET_STRING_new());
+    if (!value || !ASN1_OCTET_STRING_set(value.get(), &byte, 1)) {
+      return false;
+    }
+    X509_ATTRIBUTE *attr = X509_ATTRIBUTE_create(
+        NID_pkcs9_messageDigest, V_ASN1_OCTET_STRING, value.get());
+    if (attr == nullptr) {
+      return false;
+    }
+    value.release();
+    if (!sk_X509_ATTRIBUTE_push(si->auth_attr, attr)) {
+      X509_ATTRIBUTE_free(attr);
+      return false;
+    }
+    return true;
+  };
+  auto count_attribute = [](PKCS7_SIGNER_INFO *si, int nid) {
+    size_t count = 0;
+    for (size_t i = 0; i < sk_X509_ATTRIBUTE_num(si->auth_attr); i++) {
+      X509_ATTRIBUTE *attr = sk_X509_ATTRIBUTE_value(si->auth_attr, i);
+      if (OBJ_obj2nid(X509_ATTRIBUTE_get0_object(attr)) == nid) {
+        count++;
+      }
+    }
+    return count;
+  };
+
+  for (bool supplied_signing_time : {false, true}) {
+    SCOPED_TRACE(supplied_signing_time);
+    bssl::UniquePtr<PKCS7> p7(PKCS7_new());
+    ASSERT_TRUE(p7);
+    ASSERT_TRUE(PKCS7_set_type(p7.get(), NID_pkcs7_signed));
+    ASSERT_TRUE(PKCS7_content_new(p7.get(), NID_pkcs7_data));
+    ASSERT_TRUE(PKCS7_set_detached(p7.get(), 1));
+
+    bssl::UniquePtr<PKCS7_SIGNER_INFO> signer(PKCS7_SIGNER_INFO_new());
+    ASSERT_TRUE(signer);
+    ASSERT_TRUE(PKCS7_SIGNER_INFO_set(signer.get(), cert.get(), key.get(),
+                                      EVP_sha256()));
+    signer->auth_attr = sk_X509_ATTRIBUTE_new_null();
+    ASSERT_TRUE(signer->auth_attr);
+    ASSERT_TRUE(push_content_type(signer.get()));
+    ASSERT_TRUE(push_digest(signer.get(), 1));
+    ASSERT_TRUE(push_digest(signer.get(), 2));
+
+    if (supplied_signing_time) {
+      bssl::UniquePtr<ASN1_TIME> value(ASN1_TIME_new());
+      ASSERT_TRUE(value);
+      ASSERT_TRUE(ASN1_TIME_set_string(value.get(), "261230123456Z"));
+      X509_ATTRIBUTE *attr = X509_ATTRIBUTE_create(
+          NID_pkcs9_signingTime, value->type, value.get());
+      ASSERT_TRUE(attr);
+      value.release();
+      ASSERT_TRUE(sk_X509_ATTRIBUTE_push(signer->auth_attr, attr));
+    }
+
+    ASSERT_TRUE(PKCS7_add_signer(p7.get(), signer.get()));
+    signer.release();
+    ASSERT_TRUE(PKCS7_add_certificate(p7.get(), cert.get()));
+
+    BIO *p7_bio = PKCS7_dataInit(p7.get(), nullptr);
+    ASSERT_TRUE(p7_bio);
+    const bool wrote_content =
+        BIO_write_all(p7_bio, kContent, sizeof(kContent) - 1);
+    const bool finalized =
+        wrote_content && PKCS7_dataFinal(p7.get(), p7_bio);
+    BIO_free_all(p7_bio);
+    ASSERT_TRUE(wrote_content);
+    ASSERT_TRUE(finalized);
+
+    STACK_OF(PKCS7_SIGNER_INFO) *signers = PKCS7_get_signer_info(p7.get());
+    ASSERT_EQ(1u, sk_PKCS7_SIGNER_INFO_num(signers));
+    PKCS7_SIGNER_INFO *final_signer =
+        sk_PKCS7_SIGNER_INFO_value(signers, 0);
+    ASSERT_EQ(1u,
+              count_attribute(final_signer, NID_pkcs9_messageDigest));
+    ASSERT_EQ(1u, count_attribute(final_signer, NID_pkcs9_signingTime));
+
+    uint8_t expected_digest[EVP_MAX_MD_SIZE];
+    unsigned int expected_digest_len;
+    ASSERT_TRUE(EVP_Digest(kContent, sizeof(kContent) - 1, expected_digest,
+                           &expected_digest_len, EVP_sha256(), nullptr));
+    ASN1_TYPE *digest = PKCS7_get_signed_attribute(
+        final_signer, NID_pkcs9_messageDigest);
+    ASSERT_TRUE(digest);
+    ASSERT_EQ(V_ASN1_OCTET_STRING, digest->type);
+    EXPECT_EQ(Bytes(expected_digest, expected_digest_len),
+              Bytes(digest->value.octet_string->data,
+                    digest->value.octet_string->length));
+
+    ASN1_TYPE *signing_time =
+        PKCS7_get_signed_attribute(final_signer, NID_pkcs9_signingTime);
+    ASSERT_TRUE(signing_time);
+    ASSERT_TRUE(ASN1_TIME_check(signing_time->value.asn1_string));
+    if (supplied_signing_time) {
+      EXPECT_EQ("261230123456Z",
+                std::string(reinterpret_cast<const char *>(
+                                signing_time->value.asn1_string->data),
+                            signing_time->value.asn1_string->length));
+    }
+
+    uint8_t *der = nullptr;
+    int der_len = i2d_PKCS7(p7.get(), &der);
+    ASSERT_GT(der_len, 0);
+    bssl::UniquePtr<uint8_t> free_der(der);
+    const uint8_t *der_ptr = der;
+    bssl::UniquePtr<PKCS7> parsed(
+        d2i_PKCS7(nullptr, &der_ptr, der_len));
+    ASSERT_TRUE(parsed);
+    ASSERT_EQ(der + der_len, der_ptr);
+
+    bssl::UniquePtr<X509_STORE> store(X509_STORE_new());
+    bssl::UniquePtr<BIO> verify_content(
+        BIO_new_mem_buf(kContent, sizeof(kContent) - 1));
+    bssl::UniquePtr<BIO> verified(BIO_new(BIO_s_mem()));
+    ASSERT_TRUE(store);
+    ASSERT_TRUE(verify_content);
+    ASSERT_TRUE(verified);
+    ASSERT_TRUE(PKCS7_verify(parsed.get(), /*certs=*/nullptr, store.get(),
+                             verify_content.get(), verified.get(),
+                             PKCS7_NOVERIFY));
+    const uint8_t *verified_data;
+    size_t verified_len;
+    ASSERT_TRUE(BIO_mem_contents(verified.get(), &verified_data,
+                                 &verified_len));
+    EXPECT_EQ(Bytes(kContent, sizeof(kContent) - 1),
+              Bytes(verified_data, verified_len));
+  }
+}
+
 TEST(PKCS7Test, TestEnveloped) {
   bssl::UniquePtr<PKCS7> p7;
   bssl::UniquePtr<BIO> bio;

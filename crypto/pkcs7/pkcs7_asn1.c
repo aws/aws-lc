@@ -141,6 +141,13 @@ ASN1_SEQUENCE(PKCS7_ENVELOPE) = {
 
 IMPLEMENT_ASN1_FUNCTIONS(PKCS7_ENVELOPE)
 
+// Signed attributes must be ordered by their DER encodings. AWS-LC's SET OF
+// encoder sorts without mutating the source stack, so the signing path reparses
+// this encoding to preserve the same order when the SignerInfo is serialized.
+ASN1_ITEM_TEMPLATE(PKCS7_ATTR_SIGN) = ASN1_EX_TEMPLATE_TYPE(
+    ASN1_TFLG_SET_OF, 0, PKCS7_ATTRIBUTES, X509_ATTRIBUTE)
+ASN1_ITEM_TEMPLATE_END(PKCS7_ATTR_SIGN)
+
 ASN1_ITEM_TEMPLATE(PKCS7_ATTR_VERIFY) = ASN1_EX_TEMPLATE_TYPE(
     ASN1_TFLG_SEQUENCE_OF | ASN1_TFLG_IMPTAG | ASN1_TFLG_UNIVERSAL, V_ASN1_SET,
     PKCS7_ATTRIBUTES, X509_ATTRIBUTE)

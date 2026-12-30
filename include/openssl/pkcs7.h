@@ -471,7 +471,9 @@ OPENSSL_EXPORT OPENSSL_DEPRECATED int PKCS7_get_detached(PKCS7 *p7);
 OPENSSL_EXPORT OPENSSL_DEPRECATED BIO *PKCS7_dataInit(PKCS7 *p7, BIO *bio);
 
 // PKCS7_dataFinal serializes data written to |bio|'s chain into |p7|. It should
-// only be called on BIO chains created by |PKCS7_dataInit|.
+// only be called on BIO chains created by |PKCS7_dataInit|. If a signer has
+// authenticated attributes, this function adds or replaces its messageDigest,
+// adds signingTime if absent, and signs the canonical DER attribute set.
 OPENSSL_EXPORT OPENSSL_DEPRECATED int PKCS7_dataFinal(PKCS7 *p7, BIO *bio);
 
 // PKCS7_set_digest sets |p7|'s digest to |md|. It returns 1 on success and 0 if
