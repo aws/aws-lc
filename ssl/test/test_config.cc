@@ -398,6 +398,7 @@ std::vector<Flag> SortedFlags() {
       BoolFlag("-server-preference", &TestConfig::server_preference),
       BoolFlag("-export-traffic-secrets", &TestConfig::export_traffic_secrets),
       BoolFlag("-key-update", &TestConfig::key_update),
+      BoolFlag("-key-update-before-read", &TestConfig::key_update_before_read),
       BoolFlag("-expect-delegated-credential-used",
                &TestConfig::expect_delegated_credential_used),
       StringFlag("-delegated-credential", &TestConfig::delegated_credential),
