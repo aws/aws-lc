@@ -1412,7 +1412,49 @@ static bool SpeedRandomChunk(RandomFunction function, std::string name, size_t c
   return true;
 }
 
-static bool SpeedRandom(RandomFunction function, const std::string &name, const std::string &selected) {
+#if defined(OPENSSL_IS_AWSLC)
+// Each thread's first call may set up per-thread state, such as the
+// thread-local DRBG of |RAND_bytes|, so enough calls are made per thread to
+// make that cost small.
+static bool SpeedRandomChunkThreads(RandomFunction function,
+                                    const std::string &name, size_t chunk_len,
+                                    size_t num_threads) {
+  static constexpr size_t kIterationsPerThread = 10000;
+  auto thread_func = [&function, chunk_len]() {
+    std::unique_ptr<uint8_t[]> output(new uint8_t[chunk_len]);
+    for (size_t i = 0; i < kIterationsPerThread; ++i) {
+      function(output.get(), chunk_len);
+    }
+  };
+
+  TimeResults results;
+  if (!TimeFunction(&results, [num_threads, &thread_func]() -> bool {
+        std::vector<std::thread> threads;
+        for (size_t i = 0; i < num_threads; i++) {
+          threads.emplace_back(thread_func);
+        }
+        for (auto &t : threads) {
+          t.join();
+        }
+        return true;
+      })) {
+    return false;
+  }
+  // Report calls summed over all threads.
+  results.num_calls *= num_threads * kIterationsPerThread;
+
+  std::stringstream ss;
+  ss << name << " with " << num_threads << " threads";
+  results.PrintWithBytes(ss.str(), chunk_len);
+  return true;
+}
+#endif
+
+// With |multithreaded|, |function| is also run from each thread count in
+// |g_threads| above one. The single-threaded results are printed as before.
+static bool SpeedRandom(RandomFunction function, const std::string &name,
+                        const std::string &selected,
+                        bool multithreaded = false) {
   if (!selected.empty() && name.find(selected) == std::string::npos) {
     return true;
   }
@@ -1422,6 +1464,23 @@ static bool SpeedRandom(RandomFunction function, const std::string &name, const 
       return false;
     }
   }
+
+#if defined(OPENSSL_IS_AWSLC)
+  if (multithreaded) {
+    for (size_t num_threads : g_threads) {
+      if (num_threads <= 1) {
+        continue;
+      }
+      for (size_t chunk_len : g_chunk_lengths) {
+        if (!SpeedRandomChunkThreads(function, name, chunk_len, num_threads)) {
+          return false;
+        }
+      }
+    }
+  }
+#else
+  (void)multithreaded;
+#endif
 
   return true;
 }
@@ -3010,7 +3069,7 @@ bool Speed(const std::vector<std::string> &args) {
        !SpeedCmac(EVP_aes_128_cbc(), "CMAC-AES-128-CBC", selected) ||
        !SpeedCmac(EVP_aes_256_cbc(), "CMAC-AES-256-CBC", selected) ||
 #endif
-       !SpeedRandom(RAND_bytes, "RNG", selected) ||
+       !SpeedRandom(RAND_bytes, "RNG", selected, true) ||
        !SpeedECDH(selected) ||
        !SpeedECDSA(selected) ||
        !SpeedECKeyGen(selected) ||
