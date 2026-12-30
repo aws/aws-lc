@@ -36,13 +36,23 @@ jobs:
       instance-size:medium
     outputs:
       ubuntu1004: ${{ steps.images.outputs.ubuntu1004 }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
       - name: Load dependency pins
         run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' .github/docker_images/dependencies.env >> "$GITHUB_ENV"
+      # Only a trusted ref may write to the staging repository. A pull request
+      # build loads its image into the local daemon instead.
+      - name: Retrieve Credentials
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: ./.github/actions/configure-aws-credentials
+        with:
+          roleName: AwsLcGitHubActionDockerImageBuildRole
       - name: Login to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
       - name: Get ECR Registry & Repository Details
         id: ecr
         run: |
@@ -67,7 +77,7 @@ jobs:
             | sha256sum -c -
           echo directory=${temp_dir} >> "$GITHUB_OUTPUT"
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
           driver: docker
       - name: Import ubuntu:10.04 OCI Image
@@ -75,7 +85,7 @@ jobs:
           temp_dir="$(mktemp -d)"
           curl -o container.tar --output-dir "${temp_dir}" https://d2yr98kym3baw0.cloudfront.net/ubuntu1004.tar
           docker load < "${temp_dir}/container.tar"
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           file: ./.github/docker_images/aws-lc/ubuntu/Dockerfile.1004
           context: ./.github/docker_images/aws-lc/ubuntu
@@ -85,7 +95,8 @@ jobs:
           build-args: |
             RUST_STANDALONE_TARBALL=${{ env.RUST_STANDALONE_TARBALL }}
           tags: ${{ steps.images.outputs.ubuntu1004 }}
-          push: true
+          push: ${{ github.event_name != 'pull_request' }}
+          load: ${{ github.event_name == 'pull_request' }}
       - uses: ./.github/actions/codebuild-docker-run
         name: Validate Container
         with:
@@ -110,10 +121,19 @@ jobs:
       instance-size:small
     needs:
       - x86_64_build
+    permissions:
+      id-token: write
+      contents: read
     steps:
+      - uses: actions/checkout@v7
+      - name: Retrieve Credentials
+        uses: ./.github/actions/configure-aws-credentials
+        with:
+          oidcRole: AwsLcGitHubActionsImagePromotionOidcRole
+          roleName: AwsLcGitHubActionDockerImagePromotionRole
       - name: Login to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
       - name: Get ECR Registry & Repository Details
         id: ecr
         run: |

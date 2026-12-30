@@ -3,6 +3,8 @@
 
 #if defined(OPENSSL_AARCH64) && !defined(OPENSSL_STATIC_ARMCAP)
 
+#include <openssl/arm_arch.h>
+
 #include "cpu_aarch64.h"
 
 void handle_cpu_env(uint32_t *out, const char *in) {
@@ -20,7 +22,7 @@ void handle_cpu_env(uint32_t *out, const char *in) {
     sscanf_result = sscanf(in + skip_first_byte, "%" PRIu32, &v);
   }
 
-  if (!sscanf_result) {
+  if (sscanf_result != 1) {
     return;
   }
 
@@ -46,6 +48,27 @@ void handle_cpu_env(uint32_t *out, const char *in) {
     out[0] |= v;
   } else {
     out[0] = v;
+  }
+}
+
+void armv8_set_neoverse_caps(uint32_t *out, uint64_t midr) {
+  if (MIDR_IS_CPU_MODEL(midr, ARM_CPU_IMP_ARM, ARM_CPU_PART_N1)) {
+    out[0] |= ARMV8_NEOVERSE_N1;
+  }
+  if (MIDR_IS_CPU_MODEL(midr, ARM_CPU_IMP_ARM, ARM_CPU_PART_V1)) {
+    out[0] |= ARMV8_NEOVERSE_V1;
+    // CPU capabilities of N1 are a subset of CPU capabilities of V1
+    out[0] |= ARMV8_NEOVERSE_N1;
+  }
+  if (MIDR_IS_CPU_MODEL(midr, ARM_CPU_IMP_ARM, ARM_CPU_PART_V2)) {
+    out[0] |= ARMV8_NEOVERSE_V2;
+    // CPU capabilities of N1 are a subset of CPU capabilities of V2
+    out[0] |= ARMV8_NEOVERSE_N1;
+  }
+  if (MIDR_IS_CPU_MODEL(midr, ARM_CPU_IMP_ARM, ARM_CPU_PART_V3)) {
+    out[0] |= ARMV8_NEOVERSE_V3;
+    // CPU capabilities of N1 are a subset of CPU capabilities of V3
+    out[0] |= ARMV8_NEOVERSE_N1;
   }
 }
 
@@ -78,8 +101,22 @@ uint64_t armv8_get_dit(void) {
 uint64_t armv8_set_dit(void) {
   if (CRYPTO_is_ARMv8_DIT_capable()) {
     uint64_t original_dit = armv8_get_dit();
+    // Avoid setting DIT again for nested scopes.
+    if (original_dit == 1) {
+      return original_dit;
+    }
     // Encoding of "msr dit, #1"
-    __asm__ volatile(".inst 0xd503415f");
+    __asm__ volatile(".inst 0xd503415f" ::: "memory");
+#if defined(OPENSSL_APPLE)
+    // Apple recommends a speculation barrier after enabling DIT. Follow the
+    // Darwin approach in https://go.dev/issue/77776, using SB when available.
+    if (CRYPTO_is_ARMv8_SB_capable()) {
+      // Encoding of "sb", for compatibility with older assemblers.
+      __asm__ volatile(".inst 0xd50330ff" ::: "memory");
+    } else {
+      __asm__ volatile("dsb nsh\n\tisb sy" ::: "memory");
+    }
+#endif
     return original_dit;
   } else {
     return 0;
@@ -89,7 +126,7 @@ uint64_t armv8_set_dit(void) {
 void armv8_restore_dit(volatile uint64_t *original_dit) {
   if (*original_dit != 1 && CRYPTO_is_ARMv8_DIT_capable()) {
     // Encoding of "msr dit, #0"
-    __asm__ volatile(".inst 0xd503405f");
+    __asm__ volatile(".inst 0xd503405f" ::: "memory");
   }
 }
 

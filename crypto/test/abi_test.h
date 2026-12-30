@@ -472,6 +472,107 @@ bool UnwindTestsEnabled();
                                  __VA_ARGS__)
 
 
+#if defined(SUPPORTS_ABI_TEST) && defined(OPENSSL_X86_64) && \
+    defined(OPENSSL_WINDOWS)
+// Forward-declare these, as <winnt.h> does, rather than include <windows.h>
+// here.
+struct _CONTEXT;
+struct _EXCEPTION_RECORD;
+
+namespace abi_test {
+
+// CallerStateFromContext returns the callee-saved registers in |context|.
+internal::CallerState CallerStateFromContext(const _CONTEXT &context);
+
+}  // namespace abi_test
+
+// Win64 SEH language handler tests.
+//
+// Much of the x86_64 perlasm does not describe its frames with unwind codes.
+// Instead, it registers an SEH language handler, which restores the caller's
+// non-volatile registers when an exception is dispatched through the function.
+// |CHECK_ABI_SEH| does not cover these handlers, because the unwind tester
+// calls |RtlVirtualUnwind| with |UNW_FLAG_NHANDLER| and never invokes language
+// handlers. The following invoke them as the exception dispatcher would.
+//
+// This is only enabled for MSVC and clang-cl.
+#if defined(_MSC_VER)
+#define SUPPORTS_SEH_HANDLER_TEST
+
+namespace abi_test {
+
+// UnwindWithSEHHandler looks up the SEH language handler of the function
+// containing |context|'s instruction pointer and invokes it for |record|, as
+// the exception dispatcher would. On success, it returns true and sets
+// |*out_unwound| to the context that the dispatcher would continue unwinding
+// from, i.e. that of the function's caller. It returns false if the function
+// has no language handler. |context| is not modified.
+//
+// This function does not allocate and may be called from a vectored exception
+// handler.
+bool UnwindWithSEHHandler(_EXCEPTION_RECORD *record, const _CONTEXT &context,
+                          _CONTEXT *out_unwound);
+
+namespace internal {
+
+// RunSEHHandlerTest runs |func| on |argv| and returns the result. If unwind
+// tests have been enabled, |func| is single-stepped and its SEH language
+// handler is checked at each instruction, with errors recorded in |out|. It
+// does not perform any type-checking.
+crypto_word_t RunSEHHandlerTest(Result *out, crypto_word_t func,
+                                const crypto_word_t *argv, size_t argc);
+
+// CheckSEHHandlerGTest runs |func| on |args| under |RunSEHHandlerTest|. It
+// returns the correct type and raises GTest assertions on failure. See
+// |CheckImpl| for why |args| is wrapped in a |DeductionGuard|.
+template <typename R, typename... Args>
+inline R CheckSEHHandlerGTest(const char *va_args_str, const char *file,
+                              int line, R (*func)(Args...),
+                              typename DeductionGuard<Args>::Type... args) {
+  static_assert(sizeof...(args) <= 8,
+                "too many arguments for abi_test_trampoline");
+
+  // Allocate one extra entry so MSVC does not complain about zero-size arrays.
+  crypto_word_t argv[sizeof...(args) + 1] = {
+      ToWord(args)...,
+  };
+  Result result;
+  crypto_word_t ret = RunSEHHandlerTest(
+      &result, reinterpret_cast<crypto_word_t>(func), argv, sizeof...(args));
+  if (!result.ok()) {
+    testing::Message msg;
+    msg << "SEH handler failures in " << FixVAArgsString(va_args_str) << ":\n";
+    for (const auto &error : result.errors) {
+      msg << "    " << error << "\n";
+    }
+    ADD_FAILURE_AT(file, line) << msg;
+  }
+  return (R)ret;
+}
+
+}  // namespace internal
+
+}  // namespace abi_test
+
+// CHECK_SEH_HANDLER calls the first argument on the remaining arguments and
+// returns the result, like |CHECK_ABI|. The function must register an SEH
+// language handler. If unwind tests are enabled, the function is single-stepped
+// and, at each of its instructions, its language handler is invoked as the
+// exception dispatcher would. This adds a non-fatal GTest failure if, at any
+// instruction, the handler did not recover the caller's callee-saved registers,
+// stack pointer and return address.
+//
+// If unwind tests are not enabled, e.g. under a debugger, the function is
+// called without checking anything. See |abi_test::UnwindTestsEnabled|.
+//
+// As with |CHECK_ABI|, this only requires branch coverage.
+#define CHECK_SEH_HANDLER(...)                                               \
+  abi_test::internal::CheckSEHHandlerGTest(#__VA_ARGS__, __FILE__, __LINE__, \
+                                           __VA_ARGS__)
+#endif  // _MSC_VER
+#endif  // SUPPORTS_ABI_TEST && X86_64 && WINDOWS
+
+
 // Internal functions.
 
 #if defined(SUPPORTS_ABI_TEST)

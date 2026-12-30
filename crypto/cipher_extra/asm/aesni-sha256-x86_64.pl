@@ -98,54 +98,6 @@ $framesz=16*$SZ+8*8;
 $code=<<___;
 .text
 
-.extern	OPENSSL_ia32cap_P
-.globl	$func
-.type	$func,\@abi-omnipotent
-.align	16
-$func:
-.cfi_startproc
-___
-						if ($avx) {
-$code.=<<___;
-	lea	OPENSSL_ia32cap_P(%rip),%r11
-	mov	\$1,%eax
-	cmp	\$0,`$win64?"%rcx":"%rdi"`
-	je	.Lprobe
-	mov	0(%r11),%eax
-	mov	4(%r11),%r10
-___
-$code.=<<___ if ($shaext);
-	bt	\$61,%r10			# check for SHA
-	jc	${func}_shaext
-___
-$code.=<<___;
-	mov	%r10,%r11
-	shr	\$32,%r11
-
-	test	\$`1<<11`,%r10d			# check for XOP
-	jnz	${func}_xop
-___
-$code.=<<___ if ($avx>1);
-	and	\$`1<<8|1<<5|1<<3`,%r11d	# check for BMI2+AVX2+BMI1
-	cmp	\$`1<<8|1<<5|1<<3`,%r11d
-	je	${func}_avx2
-___
-$code.=<<___;
-	and	\$`1<<28`,%r10d			# check for AVX
-	jnz	${func}_avx
-	ud2
-___
-						}
-$code.=<<___;
-	xor	%eax,%eax
-	cmp	\$0,`$win64?"%rcx":"%rdi"`
-	je	.Lprobe
-	ud2
-.Lprobe:
-	ret
-.cfi_endproc
-.size	$func,.-$func
-
 .section .rodata
 .align	64
 .type	$TABLE,\@object
@@ -323,6 +275,8 @@ if ($avx) {{
 # XOP code path
 #
 $code.=<<___;
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+.globl	${func}_xop
 .type	${func}_xop,\@function,6
 .align	64
 ${func}_xop:
@@ -639,6 +593,7 @@ ___
 local *ror = sub { &shrd(@_[0],@_) };
 
 $code.=<<___;
+.globl	${func}_avx
 .type	${func}_avx,\@function,6
 .align	64
 ${func}_avx:
@@ -953,6 +908,7 @@ sub bodyx_00_15 () {
 }
 
 $code.=<<___;
+.globl	${func}_avx2
 .type	${func}_avx2,\@function,6
 .align	64
 ${func}_avx2:
@@ -1286,6 +1242,7 @@ $code.=<<___;
 .size	${func}_avx2,.-${func}_avx2
 ___
 }}
+$code.="#endif\n";
 }}
 {{
 my ($in0,$out,$len,$key,$ivp,$ctx,$inp)=("%rdi","%rsi","%rdx","%rcx","%r8","%r9","%r10");
@@ -1348,6 +1305,7 @@ if ($shaext) {
 my $Tbl="%rax";
 
 $code.=<<___;
+.globl	${func}_shaext
 .type	${func}_shaext,\@function,6
 .align	32
 ${func}_shaext:
@@ -1583,6 +1541,7 @@ $context="%r8";
 $disp="%r9";
 
 $code.=<<___;
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .extern	__imp_RtlVirtualUnwind
 .type	se_handler,\@abi-omnipotent
 .align	16
@@ -1748,6 +1707,7 @@ $code.=<<___ if ($shaext);
 	.rva	se_handler
 	.rva	.Lprologue_shaext,.Lepilogue_shaext	# HandlerData[]
 ___
+$code.="#endif\n";
 }
 
 ####################################################################

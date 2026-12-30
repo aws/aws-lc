@@ -48,6 +48,7 @@
 #include "../../../../crypto/fipsmodule/curve25519/internal.h"
 #include "../../../../crypto/fipsmodule/ml_dsa/ml_dsa.h"
 #include "../../../../crypto/fipsmodule/ml_kem/ml_kem.h"
+#include "../../../../crypto/fipsmodule/slh_dsa/slh_dsa.h"
 #include "modulewrapper.h"
 
 
@@ -1611,6 +1612,51 @@ static bool GetConfig(const Span<const uint8_t> args[],
           "internal", 
           "external"
         ]
+      },)"
+      R"({
+        "algorithm": "SLH-DSA",
+        "mode": "keyGen",
+        "revision": "FIPS205-tr1",
+        "parameterSets": [
+          "SLH-DSA-SHAKE-128s",
+          "SLH-DSA-SHAKE-192s",
+          "SLH-DSA-SHAKE-256s"
+        ]
+      },{
+        "algorithm": "SLH-DSA",
+        "mode": "sigGen",
+        "revision": "FIPS205-tr1",
+        "capabilities": [{
+          "parameterSets": ["SLH-DSA-SHAKE-128s"],
+          "messageLength": [{"min": 8, "max": 65536, "increment": 8}],
+          "hashAlgs": ["SHAKE-128", "SHAKE-256"],
+          "contextLength": [{"min": 0, "max": 2040, "increment": 8}]
+        },{
+          "parameterSets": ["SLH-DSA-SHAKE-192s", "SLH-DSA-SHAKE-256s"],
+          "messageLength": [{"min": 8, "max": 65536, "increment": 8}],
+          "hashAlgs": ["SHAKE-256"],
+          "contextLength": [{"min": 0, "max": 2040, "increment": 8}]
+        }],
+        "deterministic": [true, false],
+        "signatureInterfaces": ["internal", "external"],
+        "preHash": ["pure", "preHash"]
+      },{
+        "algorithm": "SLH-DSA",
+        "mode": "sigVer",
+        "revision": "FIPS205-tr1",
+        "capabilities": [{
+          "parameterSets": ["SLH-DSA-SHAKE-128s"],
+          "messageLength": [{"min": 8, "max": 65536, "increment": 8}],
+          "hashAlgs": ["SHAKE-128", "SHAKE-256"],
+          "contextLength": [{"min": 0, "max": 2040, "increment": 8}]
+        },{
+          "parameterSets": ["SLH-DSA-SHAKE-192s", "SLH-DSA-SHAKE-256s"],
+          "messageLength": [{"min": 8, "max": 65536, "increment": 8}],
+          "hashAlgs": ["SHAKE-256"],
+          "contextLength": [{"min": 0, "max": 2040, "increment": 8}]
+        }],
+        "signatureInterfaces": ["internal", "external"],
+        "preHash": ["pure", "preHash"]
       },)"
       R"({
         "algorithm": "KTS-IFC",
@@ -4207,6 +4253,161 @@ static bool ML_DSA_SIGVER(const Span<const uint8_t> args[], ReplyCallback write_
   return write_reply({Span<const uint8_t>(reply)});
 }
 
+// SLHDSASignatureMode parses the signature interface and pre-hash arguments
+// sent by acvptool. |sig_interface| is "internal" or "external". |hash_alg| is
+// empty for the internal interface and for pure SLH-DSA, and otherwise names
+// the pre-hash function, whose NID is written to |*out_hash_nid|. For pure
+// SLH-DSA and the internal interface, |*out_hash_nid| is |NID_undef|. The
+// internal interface takes no context string.
+static bool SLHDSASignatureMode(Span<const uint8_t> sig_interface,
+                                Span<const uint8_t> hash_alg,
+                                Span<const uint8_t> context,
+                                bool *out_external, int *out_hash_nid) {
+  *out_hash_nid = NID_undef;
+  if (StringEq(sig_interface, "internal")) {
+    *out_external = false;
+    return hash_alg.empty() && context.empty();
+  }
+  if (!StringEq(sig_interface, "external")) {
+    return false;
+  }
+  *out_external = true;
+  if (hash_alg.empty()) {
+    return true;
+  }
+  // |slh_dsa_prehash_digest_bytes| rejects hashes SLH-DSA does not support.
+  const EVP_MD *md = HashFromName(hash_alg);
+  if (md == nullptr) {
+    return false;
+  }
+  *out_hash_nid = EVP_MD_type(md);
+  return true;
+}
+
+template <const SLHDSA_PARAMS *(*Params)()>
+static bool SLH_DSA_KEYGEN(const Span<const uint8_t> args[],
+                           ReplyCallback write_reply) {
+  const SLHDSA_PARAMS *params = Params();
+  const Span<const uint8_t> sk_seed = args[0];
+  const Span<const uint8_t> sk_prf = args[1];
+  const Span<const uint8_t> pk_seed = args[2];
+
+  // |slh_dsa_keypair_internal| takes SK.seed || SK.prf || PK.seed.
+  std::vector<uint8_t> seed;
+  seed.insert(seed.end(), sk_seed.begin(), sk_seed.end());
+  seed.insert(seed.end(), sk_prf.begin(), sk_prf.end());
+  seed.insert(seed.end(), pk_seed.begin(), pk_seed.end());
+
+  std::vector<uint8_t> public_key(slh_dsa_public_key_bytes(params));
+  std::vector<uint8_t> private_key(slh_dsa_private_key_bytes(params));
+  if (!slh_dsa_keypair_internal(params, public_key.data(), public_key.size(),
+                                private_key.data(), private_key.size(),
+                                seed.data(), seed.size())) {
+    return false;
+  }
+  return write_reply({Span<const uint8_t>(public_key),
+                      Span<const uint8_t>(private_key)});
+}
+
+template <const SLHDSA_PARAMS *(*Params)()>
+static bool SLH_DSA_SIGGEN(const Span<const uint8_t> args[],
+                           ReplyCallback write_reply) {
+  const SLHDSA_PARAMS *params = Params();
+  const Span<const uint8_t> sk = args[0];
+  const Span<const uint8_t> msg = args[1];
+  const Span<const uint8_t> context = args[2];
+  // Empty for the deterministic variant.
+  const Span<const uint8_t> addrnd = args[3];
+
+  bool external;
+  int hash_nid;
+  if (!SLHDSASignatureMode(args[4], args[5], context, &external, &hash_nid)) {
+    return false;
+  }
+
+  // The public signing functions draw their randomness from the RBG, so build
+  // M' here as they do (FIPS 205, Algorithms 22 and 23) and sign it with
+  // |slh_dsa_sign_internal|, which takes the randomness as an input. The
+  // public verification functions in |SLH_DSA_SIGVER| cover the module's own
+  // construction of M'.
+  std::vector<uint8_t> pre;
+  std::vector<uint8_t> digest;
+  Span<const uint8_t> to_sign = msg;
+  if (external) {
+    if (context.size() > SLHDSA_MAX_CONTEXT_BYTES) {
+      return false;
+    }
+    pre.push_back(hash_nid == NID_undef ? 0 : 1);
+    pre.push_back(static_cast<uint8_t>(context.size()));
+    pre.insert(pre.end(), context.begin(), context.end());
+    if (hash_nid != NID_undef) {
+      // The DER encoding of the pre-hash OID, 2.16.840.1.101.3.4.2.11 for
+      // SHAKE128 or 2.16.840.1.101.3.4.2.12 for SHAKE256 (FIPS 205,
+      // Algorithm 23, lines 16 and 19).
+      static const uint8_t kOIDPrefix[] = {0x06, 0x09, 0x60, 0x86, 0x48,
+                                           0x01, 0x65, 0x03, 0x04, 0x02};
+      pre.insert(pre.end(), std::begin(kOIDPrefix), std::end(kOIDPrefix));
+      pre.push_back(hash_nid == NID_shake128 ? 0x0b : 0x0c);
+
+      digest.resize(slh_dsa_prehash_digest_bytes(params, hash_nid));
+      bssl::ScopedEVP_MD_CTX ctx;
+      if (digest.empty() ||
+          !EVP_DigestInit_ex(ctx.get(), EVP_get_digestbynid(hash_nid),
+                             nullptr) ||
+          !EVP_DigestUpdate(ctx.get(), msg.data(), msg.size()) ||
+          !EVP_DigestFinalXOF(ctx.get(), digest.data(), digest.size())) {
+        return false;
+      }
+      to_sign = digest;
+    }
+  }
+
+  std::vector<uint8_t> signature(slh_dsa_signature_bytes(params));
+  if (!slh_dsa_sign_internal(params, signature.data(), signature.size(),
+                             sk.data(), sk.size(), pre.data(), pre.size(),
+                             to_sign.data(), to_sign.size(),
+                             addrnd.empty() ? nullptr : addrnd.data(),
+                             addrnd.size())) {
+    return false;
+  }
+  return write_reply({Span<const uint8_t>(signature)});
+}
+
+template <const SLHDSA_PARAMS *(*Params)()>
+static bool SLH_DSA_SIGVER(const Span<const uint8_t> args[],
+                           ReplyCallback write_reply) {
+  const SLHDSA_PARAMS *params = Params();
+  const Span<const uint8_t> sig = args[0];
+  const Span<const uint8_t> pk = args[1];
+  const Span<const uint8_t> msg = args[2];
+  const Span<const uint8_t> context = args[3];
+
+  bool external;
+  int hash_nid;
+  if (!SLHDSASignatureMode(args[4], args[5], context, &external, &hash_nid)) {
+    return false;
+  }
+
+  // The external interface uses the public verification functions, which
+  // build M' themselves (FIPS 205, Algorithms 24 and 25).
+  int ok;
+  if (!external) {
+    ok = slh_dsa_verify_internal(params, sig.data(), sig.size(), pk.data(),
+                                 pk.size(), nullptr, 0, msg.data(), msg.size());
+  } else if (hash_nid == NID_undef) {
+    ok = slh_dsa_verify(params, sig.data(), sig.size(), pk.data(), pk.size(),
+                        msg.data(), msg.size(), context.data(),
+                        context.size());
+  } else {
+    ok = slh_dsa_prehash_verify(params, sig.data(), sig.size(), pk.data(),
+                                pk.size(), hash_nid, msg.data(), msg.size(),
+                                context.data(), context.size());
+  }
+
+  uint8_t reply[1] = {static_cast<uint8_t>(ok ? 1 : 0)};
+  return write_reply({Span<const uint8_t>(reply)});
+}
+
 static struct {
   char name[kMaxNameLength + 1];
   uint8_t num_expected_args;
@@ -4525,7 +4726,16 @@ static struct {
     {"ML-DSA/ML-DSA-87/sigGen", 6, ML_DSA_SIGGEN<NID_MLDSA87>},
     {"ML-DSA/ML-DSA-44/sigVer", 6, ML_DSA_SIGVER<NID_MLDSA44>},
     {"ML-DSA/ML-DSA-65/sigVer", 6, ML_DSA_SIGVER<NID_MLDSA65>},
-    {"ML-DSA/ML-DSA-87/sigVer", 6, ML_DSA_SIGVER<NID_MLDSA87>}};
+    {"ML-DSA/ML-DSA-87/sigVer", 6, ML_DSA_SIGVER<NID_MLDSA87>},
+    {"SLH-DSA/SLH-DSA-SHAKE-128s/keyGen", 3, SLH_DSA_KEYGEN<slh_dsa_shake_128s_params>},
+    {"SLH-DSA/SLH-DSA-SHAKE-192s/keyGen", 3, SLH_DSA_KEYGEN<slh_dsa_shake_192s_params>},
+    {"SLH-DSA/SLH-DSA-SHAKE-256s/keyGen", 3, SLH_DSA_KEYGEN<slh_dsa_shake_256s_params>},
+    {"SLH-DSA/SLH-DSA-SHAKE-128s/sigGen", 6, SLH_DSA_SIGGEN<slh_dsa_shake_128s_params>},
+    {"SLH-DSA/SLH-DSA-SHAKE-192s/sigGen", 6, SLH_DSA_SIGGEN<slh_dsa_shake_192s_params>},
+    {"SLH-DSA/SLH-DSA-SHAKE-256s/sigGen", 6, SLH_DSA_SIGGEN<slh_dsa_shake_256s_params>},
+    {"SLH-DSA/SLH-DSA-SHAKE-128s/sigVer", 6, SLH_DSA_SIGVER<slh_dsa_shake_128s_params>},
+    {"SLH-DSA/SLH-DSA-SHAKE-192s/sigVer", 6, SLH_DSA_SIGVER<slh_dsa_shake_192s_params>},
+    {"SLH-DSA/SLH-DSA-SHAKE-256s/sigVer", 6, SLH_DSA_SIGVER<slh_dsa_shake_256s_params>}};
 
 Handler FindHandler(Span<const Span<const uint8_t>> args) {
   const bssl::Span<const uint8_t> algorithm = args[0];

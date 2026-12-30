@@ -122,8 +122,16 @@ exit /b 0
 
 :run_sde_tests
 @rem Run and test the same dimensions as our Linux SDE tests.
-call :build_and_test_with_sde Debug "" || goto error
-call :build_and_test_with_sde Release "" || goto error
+@rem AWS_LC_SDE_BUILD_TYPE=Debug or Release limits the run to one build type;
+@rem unset or empty runs both. To split the tests across jobs, also set
+@rem AWS_LC_TEST_SHARD_INDEX/AWS_LC_TEST_TOTAL_SHARDS, which util/all_tests.go
+@rem reads directly.
+if defined AWS_LC_SDE_BUILD_TYPE if /i not "%AWS_LC_SDE_BUILD_TYPE%"=="Debug" if /i not "%AWS_LC_SDE_BUILD_TYPE%"=="Release" (
+    echo Unknown AWS_LC_SDE_BUILD_TYPE "%AWS_LC_SDE_BUILD_TYPE%", expected Debug or Release.
+    goto error
+)
+if /i not "%AWS_LC_SDE_BUILD_TYPE%"=="Release" call :build_and_test_with_sde Debug "" || goto error
+if /i not "%AWS_LC_SDE_BUILD_TYPE%"=="Debug" call :build_and_test_with_sde Release "" || goto error
 exit /b 0
 
 @rem %1 is the build type (e.g. Release/Debug)

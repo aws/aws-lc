@@ -4390,6 +4390,7 @@ sha256_block_data_order_ssse3:
 	popl	%ebp
 	ret
 .size	sha256_block_data_order_ssse3,.-.L_sha256_block_data_order_ssse3_begin
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	sha256_block_data_order_avx
 .hidden	sha256_block_data_order_avx
 .type	sha256_block_data_order_avx,@function
@@ -5596,4 +5597,5 @@ sha256_block_data_order_avx:
 	popl	%ebp
 	ret
 .size	sha256_block_data_order_avx,.-.L_sha256_block_data_order_avx_begin
+#endif
 #endif  // !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86) && defined(__ELF__)

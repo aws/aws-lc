@@ -74,6 +74,12 @@ class AwsLcDeviceFarmCiStack(Stack):
                                                              "attribute": "AVAILABILITY",
                                                              "operator": "EQUALS",
                                                              "value": "\"HIGHLY_AVAILABLE\""
+                                                         },
+                                                         # This model is 32-bit; FIPS APKs require arm64-v8a.
+                                                         {
+                                                             "attribute": "MODEL",
+                                                             "operator": "NOT_IN",
+                                                             "value": "[\"Samsung Galaxy A13 5G\"]"
                                                          }
                                                      ],
                                                      max_devices=2)

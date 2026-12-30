@@ -99,7 +99,7 @@ foo:
 	add x22, sp, #(13*32)+96
 	add x22, sp, #(13*32)+96*32
 
-	// Ensure BORINGSSL_bcm_text_[end,start] are loaded through GOT
+	// Ensure BORINGSSL_bcm_text_[end,start] are loaded through helper functions
 	adrp x4, :got:BORINGSSL_bcm_text_start
 	adrp x5, :got:BORINGSSL_bcm_text_end
 
@@ -120,6 +120,12 @@ foo:
 	fmov v1.4s, #0.5
 	fmov d0, #2.0e+0
 	fmov d1, x0
+
+	// s2n-bignum's AES-XTS stack adjustment after preprocessing: a
+	// parenthesized sum inside the immediate, and the same sum as a CFI
+	// directive argument, on one line.
+	sub sp, sp, #((32 + 64)+0) ; .cfi_adjust_cfa_offset (32 + 64)
+	add sp, sp, #((32 + 64)+0) ; .cfi_adjust_cfa_offset -(32 + 64)
 
 local_function:
 

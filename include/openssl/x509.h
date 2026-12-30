@@ -1858,7 +1858,7 @@ OPENSSL_EXPORT STACK_OF(X509_EXTENSION) *X509v3_add_ext(
 // - |NID_crl_reason| with type |ASN1_ENUMERATED|
 // - |NID_delta_crl| with type |ASN1_INTEGER|
 // - |NID_ext_key_usage| with type |EXTENDED_KEY_USAGE|
-// - |NID_freshest_crl| with type |ISSUING_DIST_POINT|
+// - |NID_freshest_crl| with type |CRL_DIST_POINTS|
 // - |NID_id_pkix_OCSP_noCheck| with type |ASN1_NULL|
 // - |NID_info_access| with type |AUTHORITY_INFO_ACCESS|
 // - |NID_inhibit_any_policy| with type |ASN1_INTEGER|
@@ -2269,9 +2269,11 @@ OPENSSL_EXPORT void X509_ALGOR_get0(const ASN1_OBJECT **out_obj,
 // constructing PSS and move on.
 OPENSSL_EXPORT int X509_ALGOR_set_md(X509_ALGOR *alg, const EVP_MD *md);
 
-// X509_ALGOR_cmp returns zero if |a| and |b| are equal, and some non-zero value
-// otherwise. Note this function can only be used for equality checks, not an
-// ordering.
+// X509_ALGOR_cmp compares |a| and |b|. It returns a negative value if |a| sorts
+// before |b|, zero if they are equal, and a positive value if |a| sorts after
+// |b|. Values are ordered first by algorithm, then by parameter, with an absent
+// parameter sorting before a present one. The order is arbitrary but suitable
+// for sorting. Callers should not rely on the exact order.
 OPENSSL_EXPORT int X509_ALGOR_cmp(const X509_ALGOR *a, const X509_ALGOR *b);
 
 
@@ -2601,16 +2603,15 @@ OPENSSL_EXPORT int X509_STORE_CTX_init(X509_STORE_CTX *ctx, X509_STORE *store,
 // NOTE:
 //   1. Applications rarely call this function directly, but it is used
 //      internally for certificate validation.
-//   2. |X509_verify_cert| and other related functions call
-//      |sk_X509_OBJECT_sort| internally, which rearranges the certificate
-//      ordering. There will be cases where two certs have an identical
-//      |subject| and |X509_OBJECT_cmp| will return 0, but one is a valid cert
-//      and the other is invalid.
-//      Due to https://github.com/openssl/openssl/issues/18708, certificate
-//      verification could fail if an invalid cert is checked before the valid
-//      cert. What we do with sorting behavior when certs are identical is
-//      considered "unstable" and certain sorting expectations shouldn't be
-//      depended on.
+//   2. If several certificates in |ctx|'s |X509_STORE| have the subject name
+//      being looked up, they are tried in the order they were added to the
+//      store. The first that could have issued the certificate (see
+//      |X509_check_issued|) and is valid at the verification time is used. If
+//      none is valid at that time, the last one that could have issued it is
+//      used, and verification reports its time error. The chain does not
+//      backtrack: if the chosen certificate fails a later check, such as the
+//      signature, verification fails even if another candidate would have
+//      succeeded. See https://github.com/openssl/openssl/issues/18708.
 OPENSSL_EXPORT int X509_verify_cert(X509_STORE_CTX *ctx);
 
 // X509_STORE_CTX_get0_chain, after a successful |X509_verify_cert| call,
@@ -5063,32 +5064,33 @@ DEFINE_STACK_OF(X509_PURPOSE)
 // multiple threads, callers cannot safely inspect the result of this function,
 // because another thread may have concurrently added to it. In particular,
 // |X509_LOOKUP_add_dir| treats this list as a cache and may add to it in the
-// course of certificate verification. This API additionally prevents fixing
-// some quadratic worst-case behavior in |X509_STORE| and may be removed in the
-// future. Use |X509_STORE_get1_objects| instead.
+// course of certificate verification. |X509_STORE| keeps this list sorted, so
+// modifying it anyway makes the next lookup sort it again under the store's
+// write lock. This function may be removed in the future. Use
+// |X509_STORE_get1_objects| instead.
 OPENSSL_EXPORT STACK_OF(X509_OBJECT) *X509_STORE_get0_objects(
     X509_STORE *store);
 
-// X509_PURPOSE_get_by_sname returns the |X509_PURPOSE_*| constant corresponding
-// a short name |sname|, or -1 if |sname| was not recognized.
+// X509_PURPOSE_get_by_sname returns the zero-based index of the purpose with
+// short name |sname|, or -1 if |sname| was not recognized.
 //
 // Use |X509_PURPOSE_*| constants directly instead. The short names used by this
 // function look like "sslserver" or "smimeencrypt", so they do not make
 // especially good APIs.
 //
-// This function differs from OpenSSL, which returns an "index" to be passed to
-// |X509_PURPOSE_get0|, followed by |X509_PURPOSE_get_id|, to finally obtain an
+// The returned index is not an |X509_PURPOSE_*| ID. Pass a non-negative result
+// to |X509_PURPOSE_get0|, followed by |X509_PURPOSE_get_id|, to obtain the
 // |X509_PURPOSE_*| value suitable for use with |X509_VERIFY_PARAM_set_purpose|.
 OPENSSL_EXPORT int X509_PURPOSE_get_by_sname(const char *sname);
 
-// X509_PURPOSE_get0 returns the |X509_PURPOSE| object corresponding to |id|,
-// which should be one of the |X509_PURPOSE_*| constants, or NULL if none
-// exists.
+// X509_PURPOSE_get0 returns the |X509_PURPOSE| object at zero-based index
+// |idx|, or NULL if |idx| is negative or at least |X509_PURPOSE_get_count|.
 //
-// This function differs from OpenSSL, which takes an "index", returned from
-// |X509_PURPOSE_get_by_sname|. In BoringSSL, indices and |X509_PURPOSE_*| IDs
-// are the same.
-OPENSSL_EXPORT const X509_PURPOSE *X509_PURPOSE_get0(int id);
+// |idx| is an index, such as the result of |X509_PURPOSE_get_by_sname|, rather
+// than an |X509_PURPOSE_*| ID. Use |X509_PURPOSE_get_by_id| to convert an
+// |X509_PURPOSE_*| constant to an index, and |X509_PURPOSE_get_id| to obtain
+// the returned object's ID.
+OPENSSL_EXPORT const X509_PURPOSE *X509_PURPOSE_get0(int idx);
 
 // X509_PURPOSE_get_id returns |purpose|'s ID. This will be one of the
 // |X509_PURPOSE_*| constants.

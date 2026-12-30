@@ -333,13 +333,6 @@ $code.=<<___;
 .type	sha256_block_data_order_hw,%function
 .align	6
 sha256_block_data_order_hw:
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern        BORINGSSL_function_hit
-	adrp	x9,:pg_hi21:BORINGSSL_function_hit
-	add     x9, x9, :lo12:BORINGSSL_function_hit
-	mov     w10, #1
-	strb    w10, [x9,#6] // kFlag_sha256_hw
-#endif
 	// Armv8.3-A PAuth: even though x30 is pushed to stack it is not popped later.
 	AARCH64_VALID_CALL_TARGET
 	stp		x29,x30,[sp,#-16]!
@@ -427,13 +420,6 @@ $code.=<<___;
 .type	sha512_block_data_order_hw,%function
 .align	6
 sha512_block_data_order_hw:
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern        BORINGSSL_function_hit
-	adrp	x9,:pg_hi21:BORINGSSL_function_hit
-	add     x9, x9, :lo12:BORINGSSL_function_hit
-	mov     w10, #1
-	strb    w10, [x9,#8] // kFlag_sha512_hw
-#endif
 	// Armv8.3-A PAuth: even though x30 is pushed to stack it is not popped later.
 	AARCH64_VALID_CALL_TARGET
 	stp		x29,x30,[sp,#-16]!

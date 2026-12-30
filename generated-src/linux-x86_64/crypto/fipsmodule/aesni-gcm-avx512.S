@@ -3925,11 +3925,6 @@ skip_iv_len_12_init_IV:
 aes_gcm_encrypt_avx512:
 .cfi_startproc	
 .Lencrypt_seh_begin:
-#ifdef BORINGSSL_DISPATCH_TEST
-.extern	BORINGSSL_function_hit
-.hidden BORINGSSL_function_hit
-	movb	$1,BORINGSSL_function_hit+7(%rip)
-#endif
 .byte	243,15,30,250
 	pushq	%rbx
 .cfi_adjust_cfa_offset	8

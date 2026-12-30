@@ -5,7 +5,7 @@ cmake_policy(SET CMP0091 NEW)
 endif()
 
 set(SOFTWARE_NAME "awslc")
-set(SOFTWARE_VERSION "5.13.0")
+set(SOFTWARE_VERSION "5.19.0")
 set(AWSLC_FIPS_VERSION 5)
 set(ABI_VERSION 1)
 set(CRYPTO_LIB_NAME "crypto")
@@ -35,7 +35,12 @@ option(ENABLE_DATA_INDEPENDENT_TIMING "Enable automatic setting/resetting Data-I
 (DIT) flag in cryptographic functions. Currently only applicable to Arm64 (except on Windows)" OFF)
 option(ENABLE_PRE_SONAME_BUILD "Build AWS-LC without SONAME configuration for shared library builds" ON)
 option(ENABLE_SOURCE_MODIFICATION "Allow the build to update files in the source directory. This is typically done to update versioning." ON)
-option(DISABLE_CPU_JITTER_ENTROPY "Disable usage of CPU Jitter Entropy as an entropy source. This option cannot be used with the FIPS build. With this configuration, randomness generation might not use two independent entropy sources." OFF)
+if(FIPS)
+  set(DISABLE_CPU_JITTER_ENTROPY_DEFAULT OFF)
+else()
+  set(DISABLE_CPU_JITTER_ENTROPY_DEFAULT ON)
+endif()
+option(DISABLE_CPU_JITTER_ENTROPY "Disable usage of CPU Jitter Entropy as an entropy source. This option cannot be used with the FIPS build. With this configuration, randomness generation might not use two independent entropy sources." ${DISABLE_CPU_JITTER_ENTROPY_DEFAULT})
 option(GENERATE_RUST_BINDINGS "Generate Rust bindings using bindgen-cli" OFF)
 option(ENABLE_DIST_PKG "Enables a set of packaging that take highest precedence to any other packaging configuration i.e. ENABLE_PRE_SONAME_BUILD" OFF)
 option(ENABLE_DIST_PKG_OPENSSL_SHIM "Controls whether the OpenSSL shim components are installed when ENABLE_DIST_PKG is enabled" OFF)
@@ -278,7 +283,7 @@ function(target_add_awslc_include_paths)
     message(FATAL_ERROR "Missing value(s) for keyword(s) to target_add_awslc_include_paths: ${arg_KEYWORDS_MISSING_VALUES}")
   endif()
 
-  if(EXCLUDE_PREFIX_HEADERS)
+  if(arg_EXCLUDE_PREFIX_HEADERS)
     set(INCLUDE_PREFIX_HEADERS 0)
   else()
     set(INCLUDE_PREFIX_HEADERS 1)
@@ -338,12 +343,11 @@ if(DISABLE_CPU_JITTER_ENTROPY)
     message(FATAL_ERROR "Cannot opt-out of CPU Jitter for the FIPS build")
   endif()
   add_definitions(-DDISABLE_CPU_JITTER_ENTROPY)
-  message(STATUS "Entropy source configuration: CPU Jitter opt-out")
-  message(STATUS "Entropy source configured: Dynamic (default: Operating system)")
+  message(STATUS "Entropy source configured: Operating system")
 else()
   # The validated entropy source will always be configured to be CPU Jitter
-  # Entropy by default; because it's the root of the Tree DRBG.
-  message(STATUS "Entropy source configured: Dynamic (default: CPU Jitter)")
+  # Entropy; because it's the root of the Tree DRBG.
+  message(STATUS "Entropy source configured: CPU Jitter")
 endif()
 
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "SunOS" AND NOT CMAKE_CROSSCOMPILING)
@@ -456,7 +460,12 @@ endif()
 
 if("${CMAKE_SYSTEM_NAME}" STREQUAL "Linux" AND BUILD_TESTING AND NOT CMAKE_CROSSCOMPILING)
   find_package(PkgConfig QUIET)
-  if (PkgConfig_FOUND)
+  if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND
+     NOT CMAKE_C_COMPILER_VERSION VERSION_LESS "9" AND
+     CMAKE_C_COMPILER_VERSION VERSION_LESS "10")
+    # Clang 9 can emit the CFI for a pushed call argument one instruction late.
+    message("Clang 9 emits incorrect CFI. Disabling unwind tests.")
+  elseif (PkgConfig_FOUND)
     pkg_check_modules(LIBUNWIND libunwind-generic)
     if(LIBUNWIND_FOUND)
       add_definitions(-DBORINGSSL_HAVE_LIBUNWIND)
@@ -486,17 +495,6 @@ if(BORINGSSL_ALLOW_CXX_RUNTIME)
 endif()
 
 string(TOLOWER "${CMAKE_BUILD_TYPE}" CMAKE_BUILD_TYPE_LOWER)
-if(NOT FIPS)
-  if("${CMAKE_BUILD_TYPE_LOWER}" STREQUAL "relwithassert" OR
-     NOT CMAKE_BUILD_TYPE_LOWER MATCHES "rel")
-    add_definitions(-DBORINGSSL_DISPATCH_TEST)
-    # CMake automatically connects include_directories to the NASM
-    # command-line, but not add_definitions.
-    set(CMAKE_ASM_NASM_FLAGS "${CMAKE_ASM_NASM_FLAGS} -DBORINGSSL_DISPATCH_TEST")
-  elseif(CMAKE_BUILD_TYPE_LOWER MATCHES "rel")
-    add_definitions(-DBORINGSSL_RELEASE_BUILD)
-  endif()
-endif()
 
 # Add a RelWithAsserts build configuration. It is the same as Release, except it
 # does not define NDEBUG, so asserts run.
@@ -684,9 +682,7 @@ macro(check_run file_to_test flag_to_set compile_flags)
   endif()
 endmacro()
 
-# Without Perl, generated-src retains AVX code because it lacks corresponding
-# preprocessor guards. See BUILDING.md.
-option(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX "Exclude AVX code from the build (needs Perl to be fully effective)" OFF)
+option(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX "Exclude AVX code from the build" OFF)
 
 # Excludes ADX assembly and AVX2 code in the same sources, but not all AVX2 or
 # BMI1/BMI2. Implies MY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX, but not the reverse.
@@ -721,12 +717,6 @@ endif()
 if(MY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX)
   add_definitions(-DMY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX)
   message(STATUS "MY_ASSEMBLER_IS_TOO_OLD_FOR_512AVX selected, removing AVX512 optimisations")
-endif()
-
-if(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX AND NOT PERL_EXECUTABLE)
-  message(WARNING "MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX is only partially effective "
-                  "without Perl: the AVX/AVX2 code in generated-src/ has no "
-                  "#ifndef guard and is retained.")
 endif()
 
 if (GCC)
@@ -818,11 +808,20 @@ if(GCC OR CLANG)
     endif()
   endif()
 
-  if(MINGW AND NOT CLANG)
-    # Some MinGW compilers set _WIN32_WINNT to an older version (Windows Server 2003)
-    # See: https://learn.microsoft.com/en-us/cpp/porting/modifying-winver-and-win32-winnt?view=msvc-170
-    # Support Windows 7 and later.
-    add_definitions(-D_WIN32_WINNT=_WIN32_WINNT_WIN7)
+ if(MINGW AND NOT CLANG)
+    include(CheckCSourceCompiles)
+    check_c_source_compiles("
+      #ifndef WIN32_LEAN_AND_MEAN
+      #define WIN32_LEAN_AND_MEAN
+      #endif
+      #include <windows.h>
+      #if !defined(_WIN32_WINNT) || _WIN32_WINNT < _WIN32_WINNT_VISTA
+      #error _WIN32_WINNT below Vista
+      #endif
+      int main(void) { return 0; }" AWSLC_WIN32_WINNT_AT_LEAST_VISTA)
+    if(NOT AWSLC_WIN32_WINNT_AT_LEAST_VISTA)
+      add_definitions(-D_WIN32_WINNT=_WIN32_WINNT_WIN7)
+    endif()
   endif()
 
   if(CLANG)
@@ -1166,14 +1165,25 @@ if((GCC OR CLANG) AND NOT MSVC AND NOT FIPS)
   set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -ffunction-sections -fdata-sections")
 endif()
 
-# FIPS_SHARED's linker script does not collect per-symbol sections, which causes
-# `ld -r` to fail. Disable GNU-style section flags even when inherited from a
-# toolchain or CFLAGS.
+# Disable per-symbol sections even when the toolchain enables them (e.g. the
+# Android NDK). The ELF FIPS linker script does not collect arbitrary .text.*
+# sections. On MinGW, per-symbol sections are named .text$*/.rdata$*, and the
+# final link sorts those after every plain .text/.rdata, which would put them
+# outside the region that the marker objects bracket.
 if(FIPS_SHARED AND (GCC OR CLANG) AND NOT MSVC)
   set(CMAKE_C_FLAGS
       "${CMAKE_C_FLAGS} -fno-function-sections -fno-data-sections")
   set(CMAKE_CXX_FLAGS
       "${CMAKE_CXX_FLAGS} -fno-function-sections -fno-data-sections")
+endif()
+
+# The MinGW FIPS shared build depends on GNU ld's `ld -r` (lld does not support
+# it for COFF) and on GCC-specific flags to keep the module in the sections
+# bracketed by the integrity markers (see crypto/fipsmodule/CMakeLists.txt), and
+# it requires 64-bit RIP-relative addressing so the hashed module is free of
+# base relocations.
+if(FIPS_SHARED AND MINGW AND (NOT GCC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8))
+  message(FATAL_ERROR "FIPS shared builds on MinGW require GCC and a 64-bit target.")
 endif()
 
 if(OPENSSL_SMALL)
@@ -1465,6 +1475,7 @@ if(BUILD_TESTING)
   set(RWLOCK_STATIC_INIT_TEST_EXEC rwlock_static_init${TEST_EXECUTABLE_EXT})
   set(RANDOM_ISOLATED_EXEC rand_isolated_test${TEST_EXECUTABLE_EXT})
   set(TREE_DRBG_JITTER_ENTROPY_ISOLATED_EXEC tree_drbg_jitter_entropy_isolated_test${TEST_EXECUTABLE_EXT})
+  set(KEM_ISOLATED_EXEC kem_isolated_test${TEST_EXECUTABLE_EXT})
 
   add_subdirectory(util/fipstools/acvp/modulewrapper)
 
@@ -1483,7 +1494,6 @@ if(BUILD_TESTING)
   endmacro()
 endif()
 
-# By default, include jitter entropy.
 if(NOT DISABLE_CPU_JITTER_ENTROPY)
   add_subdirectory(third_party/jitterentropy)
 endif()

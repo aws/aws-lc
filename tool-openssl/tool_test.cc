@@ -3,8 +3,10 @@
 
 #include <gtest/gtest.h>
 #include <climits>
+#include <cstdlib>
 #include <cstring>
 #include <string>
+#include "../crypto/test/test_util.h"
 #include "internal.h"
 #include "test_util.h"
 
@@ -99,3 +101,93 @@ TEST_F(CipherAliasTest, UnsupportedCipherFails) {
                     ShellEscape(out_path1);
   EXPECT_NE(0, ExecuteCommandExitCode(cmd));
 }
+
+// Known answers for the input written by CipherAliasTest.
+static const char kSHA256OfInput[] =
+    "844cafd894b46905443ebc6fcc1e478338f4492e2f0ddf064311264cfff3e76b";
+static const char kSHA384OfInput[] =
+    "4e0c6d68d695a787a379e504981179fc3aaf12afbeada212c3079944ed821cd61"
+    "0b2ffdb42e4f030cf24b160b974eaa4";
+static const char kSHA512OfInput[] =
+    "0c042ee6c5a38e9c0d4937042ce2746b3eda311bb4f605604806e0afd23ed40fca"
+    "0e588ec8b4bc3b4862af975d072b87667fc63c6f6d891144793cdf38509814";
+#if defined(OPENSSL_WINDOWS)
+static const char kTextLineEnding[] = "\r\n";
+#else
+static const char kTextLineEnding[] = "\n";
+#endif
+
+static std::string StdinDigestLine(const char *hex) {
+  return std::string("(stdin)= ") + hex + kTextLineEnding;
+}
+
+class DigestCommandTest : public CipherAliasTest {
+ protected:
+  void ExpectStdinOutput(const std::string &args, const std::string &expected) {
+    SCOPED_TRACE(args);
+    const std::string command = ShellEscape(tool_path) + " " + args + " < " +
+                                ShellEscape(in_path) + " > " +
+                                ShellEscape(out_path1);
+    ASSERT_EQ(0, ExecuteCommandExitCode(command));
+    EXPECT_EQ(expected, ReadFileToString(out_path1));
+  }
+};
+
+TEST_F(DigestCommandTest, StdinKnownAnswers) {
+  const struct {
+    const char *name;
+    const char *hex;
+  } kCases[] = {
+      {"md5", "897cd73555ce4a6c8f11df90ebf35a24"},
+      {"sha1", "2cd9e86158114a3f0a86234d131e61cc82215c3d"},
+      {"sha224", "3a09746414dd1069f43892530a402086ac1daab55d8b02ccfbc09601"},
+      {"sha256", kSHA256OfInput},
+      {"sha384", kSHA384OfInput},
+      {"sha512", kSHA512OfInput},
+  };
+  for (const auto &test : kCases) {
+    const std::string expected = StdinDigestLine(test.hex);
+    ExpectStdinOutput(test.name, expected);
+    ExpectStdinOutput(std::string("dgst -") + test.name, expected);
+  }
+  ExpectStdinOutput("dgst", StdinDigestLine(kSHA256OfInput));
+}
+
+TEST_F(DigestCommandTest, StdinOutputModes) {
+  ExpectStdinOutput("sha256 -hex", StdinDigestLine(kSHA256OfInput));
+  ExpectStdinOutput("sha256 -r",
+                    std::string(kSHA256OfInput) + " *stdin" + kTextLineEnding);
+  ExpectStdinOutput("sha256 -hmac key",
+                    StdinDigestLine("b6996dc3fe8caf85701f4656055ac924"
+                                    "af2726e75a5c260db146f9f1edc3a481"));
+}
+
+TEST_F(DigestCommandTest, LastExplicitDigestWins) {
+  const auto bytes = HexToBytes(kSHA512OfInput);
+  ExpectStdinOutput(
+      "sha256 -sha512 -binary",
+      std::string(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+  ExpectStdinOutput("sha256 -sha512 -sha384", StdinDigestLine(kSHA384OfInput));
+  ExpectStdinOutput("sha256 -sha384 -sha512", StdinDigestLine(kSHA512OfInput));
+  ExpectStdinOutput("dgst -sha512 -sha384", StdinDigestLine(kSHA384OfInput));
+}
+
+#if !defined(OPENSSL_WINDOWS)
+TEST_F(DigestCommandTest, FileNamedStdin) {
+  // Resolve the executable before the subprocess changes directory.
+  char absolute_tool[PATH_MAX];
+  ASSERT_NE(nullptr, realpath(tool_path, absolute_tool));
+  char dir[PATH_MAX];
+  ASSERT_GT(createTempDirPath(dir), 0u);
+  const std::string command =
+      "(cd " + ShellEscape(dir) + " && cat > stdin && " +
+      ShellEscape(absolute_tool) + " sha256 stdin) < " + ShellEscape(in_path) +
+      " > " + ShellEscape(out_path1);
+  const int exit_code = ExecuteCommandExitCode(command);
+  RemoveFile((std::string(dir) + "/stdin").c_str());
+  EXPECT_EQ(0, remove(dir));
+  ASSERT_EQ(0, exit_code);
+  EXPECT_EQ(std::string("SHA256(stdin)= ") + kSHA256OfInput + "\n",
+            ReadFileToString(out_path1));
+}
+#endif

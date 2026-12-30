@@ -1,3 +1,21 @@
+diff --git a/src/core/tsi/ssl_transport_security_utils.h b/src/core/tsi/ssl_transport_security_utils.h
+--- a/src/core/tsi/ssl_transport_security_utils.h
++++ b/src/core/tsi/ssl_transport_security_utils.h
+@@ -34,6 +34,14 @@
+ #include "absl/status/statusor.h"
+ #include "absl/strings/string_view.h"
+ 
++// AWS-LC names the ML-DSA signature scheme constants SSL_SIGN_MLDSA*, while
++// BoringSSL names them SSL_SIGN_ML_DSA_*. The code points are identical.
++#if defined(OPENSSL_IS_AWSLC) && !defined(SSL_SIGN_ML_DSA_44)
++#define SSL_SIGN_ML_DSA_44 SSL_SIGN_MLDSA44
++#define SSL_SIGN_ML_DSA_65 SSL_SIGN_MLDSA65
++#define SSL_SIGN_ML_DSA_87 SSL_SIGN_MLDSA87
++#endif
++
+ namespace tsi {
+ 
+ // Converts an SSL error status code to a readable string.
 diff --git a/test/core/tsi/ssl_transport_security_test.cc b/test/core/tsi/ssl_transport_security_test.cc
 index 0f60b157..932d4b1b 100644
 --- a/test/core/tsi/ssl_transport_security_test.cc
@@ -17,6 +35,42 @@ index 0f60b157..932d4b1b 100644
    }
    DoHandshake();
  }
+diff --git a/test/core/tsi/private_key_signer_test_util.cc b/test/core/tsi/private_key_signer_test_util.cc
+--- a/test/core/tsi/private_key_signer_test_util.cc
++++ b/test/core/tsi/private_key_signer_test_util.cc
+@@ -43,6 +43,14 @@
+ 
+ #if defined(OPENSSL_IS_BORINGSSL)
+ #include <openssl/digest.h>
++
++// AWS-LC names the ML-DSA signature scheme constants SSL_SIGN_MLDSA*, while
++// BoringSSL names them SSL_SIGN_ML_DSA_*. The code points are identical.
++#if defined(OPENSSL_IS_AWSLC) && !defined(SSL_SIGN_ML_DSA_44)
++#define SSL_SIGN_ML_DSA_44 SSL_SIGN_MLDSA44
++#define SSL_SIGN_ML_DSA_65 SSL_SIGN_MLDSA65
++#define SSL_SIGN_ML_DSA_87 SSL_SIGN_MLDSA87
++#endif
+ 
+ namespace grpc_core {
+ namespace testing {
+diff --git a/test/cpp/end2end/tls_test_private_key_signer.cc b/test/cpp/end2end/tls_test_private_key_signer.cc
+--- a/test/cpp/end2end/tls_test_private_key_signer.cc
++++ b/test/cpp/end2end/tls_test_private_key_signer.cc
+@@ -44,6 +44,14 @@
+ #include <openssl/evp.h>
+ #include <openssl/rsa.h>
+ #include <openssl/ssl.h>
++
++// AWS-LC names the ML-DSA signature scheme constants SSL_SIGN_MLDSA*, while
++// BoringSSL names them SSL_SIGN_ML_DSA_*. The code points are identical.
++#if defined(OPENSSL_IS_AWSLC) && !defined(SSL_SIGN_ML_DSA_44)
++#define SSL_SIGN_ML_DSA_44 SSL_SIGN_MLDSA44
++#define SSL_SIGN_ML_DSA_65 SSL_SIGN_MLDSA65
++#define SSL_SIGN_ML_DSA_87 SSL_SIGN_MLDSA87
++#endif
+ 
+ namespace grpc {
+ namespace testing {
 diff --git a/test/cpp/end2end/tls_credentials_test.cc b/test/cpp/end2end/tls_credentials_test.cc
 index 8e9d2c15..3a7fbdf8 100644
 --- a/test/cpp/end2end/tls_credentials_test.cc

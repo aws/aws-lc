@@ -2601,6 +2601,7 @@ L$003done:
 	pop	ebx
 	pop	ebp
 	ret
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 global	_sha1_block_data_order_avx
 align	16
 _sha1_block_data_order_avx:
@@ -3770,6 +3771,7 @@ L$006done:
 	pop	ebx
 	pop	ebp
 	ret
+%endif
 align	64
 L$K_XX_XX:
 dd	1518500249,1518500249,1518500249,1518500249

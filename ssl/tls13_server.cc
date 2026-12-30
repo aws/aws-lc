@@ -100,17 +100,14 @@ static int ssl_ext_supported_versions_add_serverhello(SSL_HANDSHAKE *hs,
 }
 
 static const SSL_CIPHER *choose_tls13_cipher(const SSL *ssl) {
-  STACK_OF(SSL_CIPHER) *tls13_ciphers = nullptr;
-  // First check config, otherwise fallback to ctx preferences.
-  if (ssl->config && ssl->config->tls13_cipher_list &&
-      ssl->config->tls13_cipher_list.get()->ciphers &&
-      sk_SSL_CIPHER_num(ssl->config->tls13_cipher_list.get()->ciphers.get()) > 0) {
-    tls13_ciphers = ssl->config->tls13_cipher_list.get()->ciphers.get();
-  } else if (ssl->ctx->tls13_cipher_list &&
-      ssl->ctx->tls13_cipher_list.get()->ciphers &&
-      sk_SSL_CIPHER_num(ssl->ctx->tls13_cipher_list.get()->ciphers.get()) > 0) {
-    tls13_ciphers = ssl->ctx->tls13_cipher_list.get()->ciphers.get();
-  }
+  // Use the connection's TLS 1.3 cipher suites if it has its own, even if the
+  // list is empty, and otherwise its |SSL_CTX|'s, as the client does. An empty
+  // list allows none.
+  const SSLCipherPreferenceList *list =
+      ssl->config->tls13_cipher_list ? ssl->config->tls13_cipher_list.get()
+                                     : ssl->ctx->tls13_cipher_list.get();
+  const STACK_OF(SSL_CIPHER) *tls13_ciphers =
+      list != nullptr ? list->ciphers.get() : nullptr;
 
   return ssl_choose_tls13_cipher(ssl->client_cipher_suites.get(),
                                  ssl->config->aes_hw_override
@@ -1231,9 +1228,13 @@ static enum ssl_hs_wait_t do_send_new_session_ticket(SSL_HANDSHAKE *hs) {
   // write, to prevent a non-reading client from causing the server to hang in
   // the case of a small server write buffer. Consumers which don't write data
   // to the client will need to do a zero-byte write if they wish to flush the
-  // tickets.
+  // tickets, or opt into flushing them as part of the handshake with
+  // |SSL_MODE_FLUSH_TLS13_TICKETS|.
   if (hs->ssl->quic_method != nullptr && sent_tickets) {
     return ssl_hs_flush;
+  }
+  if ((hs->ssl->mode & SSL_MODE_FLUSH_TLS13_TICKETS) && sent_tickets) {
+    return ssl_hs_flush_tickets;
   }
   return ssl_hs_ok;
 }

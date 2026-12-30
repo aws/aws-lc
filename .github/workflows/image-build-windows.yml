@@ -44,10 +44,36 @@ jobs:
       vs2019: ${{ steps.images.outputs.vs2019 }}
       vs2022: ${{ steps.images.outputs.vs2022 }}
       sde: ${{ steps.images.outputs.sde }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - name: Enable long paths
         run: git config --global core.longpaths true
       - uses: actions/checkout@v7
+      # Only a trusted ref may write to the staging repository. A pull request
+      # build stops after the container builds.
+      #
+      # The configure-aws-credentials composite action is bash only, so this job
+      # assumes the role directly rather than through it.
+      - name: Query Environment
+        id: env
+        shell: pwsh
+        run: |
+          "aws_account_id=$env:AWS_ACCOUNT_ID" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Retrieve OIDC Role Credentials
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ steps.env.outputs.aws_account_id }}:role/AwsLcGitHubActionsOidcRole
+          role-session-name: ${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Retrieve Image Build Role Credentials
+        if: ${{ github.event_name != 'pull_request' }}
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ steps.env.outputs.aws_account_id }}:role/AwsLcGitHubActionDockerImageBuildRole
+          role-session-name: ${{ github.run_id }}-${{ github.run_attempt }}
+          role-chaining: true
       - name: Load dependency pins
         shell: pwsh
         run: |
@@ -56,7 +82,7 @@ jobs:
             | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
       - name: Login to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
       - name: Get ECR Registry & Repository Details
         id: ecr
         shell: pwsh
@@ -140,6 +166,7 @@ jobs:
           --target ltsc2022_sde
           ./.github/docker_images/aws-lc/windows
       - name: Push Container to Staging
+        if: ${{ github.event_name != 'pull_request' }}
         shell: pwsh
         run: |
           docker push ${{ steps.images.outputs.ltsc2022 }}
@@ -161,13 +188,34 @@ jobs:
       - x86_64_build
     outputs:
       ltsc2022: ${{ steps.images.outputs.ltsc2022 }}
+    permissions:
+      id-token: write
+      contents: read
     steps:
       - name: Enable long paths
         run: git config --global core.longpaths true
       - uses: actions/checkout@v7
+      # The configure-aws-credentials composite action is bash only, so this
+      # job assumes the image promotion role directly.
+      - name: Query Environment
+        id: env
+        shell: pwsh
+        run: |
+          "aws_account_id=$env:AWS_ACCOUNT_ID" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Retrieve OIDC Role Credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ steps.env.outputs.aws_account_id }}:role/AwsLcGitHubActionsImagePromotionOidcRole
+          role-session-name: ${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Retrieve Image Promotion Role Credentials
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ steps.env.outputs.aws_account_id }}:role/AwsLcGitHubActionDockerImagePromotionRole
+          role-session-name: ${{ github.run_id }}-${{ github.run_attempt }}
+          role-chaining: true
       - name: Login to Amazon ECR
         id: login-ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783 # v2.2.0
       - name: Pull Docker Images
         run: |
           docker pull ${{ needs.x86_64_build.outputs.ltsc2022 }}

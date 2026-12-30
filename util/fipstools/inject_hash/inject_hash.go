@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"debug/elf"
 	"debug/macho"
+	"debug/pe"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -349,17 +350,309 @@ func doWindows(objectBytes []byte, mapPath string) ([]byte, []byte, error) {
 	return moduleText, moduleROData, nil
 }
 
-func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, mapFile string) error {
+func doMingw(objectBytes []byte) ([]byte, []byte, error) {
+	module, err := fipscommon.FindMingwModule(objectBytes)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	moduleText := module.Text.Bytes(objectBytes)
+	moduleROData := module.ROData.Bytes(objectBytes)
+	regions := []*fipscommon.PERegion{&module.Text, &module.ROData}
+
+	// The runtime integrity check hashes the module as mapped in memory, so,
+	// as on every other FIPS target, nothing may rewrite a hashed byte when the
+	// image is loaded. MinGW images have two mechanisms that do. The Windows
+	// loader applies base relocations (e.g. to .refptr cells emitted when the
+	// module is not built with -mcmodel=small), and the MinGW CRT applies
+	// runtime pseudo-relocations to references to data that the linker
+	// auto-imported from another DLL. Fail the build if either touches the
+	// module.
+	baseRelocs, err := peBaseRelocations(module.File)
+	if err != nil {
+		return nil, nil, err
+	}
+	pseudoRelocs, err := mingwPseudoRelocations(module.File)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, fixups := range []struct {
+		kind   string
+		relocs []peReloc
+	}{
+		{"base relocation", baseRelocs},
+		{"runtime pseudo-relocation", pseudoRelocs},
+	} {
+		for _, reloc := range fixups.relocs {
+			for _, region := range regions {
+				if region.Overlaps(reloc.rva, reloc.width) {
+					return nil, nil, fmt.Errorf("%s at RVA 0x%x lies inside the FIPS module %s region [0x%x, 0x%x); the module must be relocation-free", fixups.kind, reloc.rva, region.Section, region.RVA, region.RVA+region.Size)
+				}
+			}
+		}
+	}
+
+	return moduleText, moduleROData, nil
+}
+
+// peReloc is the location and width of bytes that are rewritten when a PE image
+// is loaded.
+type peReloc struct {
+	rva, width uint64
+}
+
+// peBaseRelocations returns the location and width of every base relocation
+// in the PE image's base relocation directory.
+func peBaseRelocations(object *pe.File) ([]peReloc, error) {
+	var dir pe.DataDirectory
+	switch oh := object.OptionalHeader.(type) {
+	case *pe.OptionalHeader64:
+		if oh.NumberOfRvaAndSizes > pe.IMAGE_DIRECTORY_ENTRY_BASERELOC {
+			dir = oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC]
+		}
+	case *pe.OptionalHeader32:
+		if oh.NumberOfRvaAndSizes > pe.IMAGE_DIRECTORY_ENTRY_BASERELOC {
+			dir = oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_BASERELOC]
+		}
+	default:
+		return nil, errors.New("unsupported or missing PE optional header")
+	}
+	if dir.Size == 0 {
+		return nil, nil
+	}
+
+	var table []byte
+	for _, section := range object.Sections {
+		if dir.VirtualAddress < section.VirtualAddress {
+			continue
+		}
+		offset := uint64(dir.VirtualAddress - section.VirtualAddress)
+		if offset >= uint64(section.VirtualSize) {
+			continue
+		}
+		data, err := section.Data()
+		if err != nil {
+			return nil, errors.New("failed to read base relocation section: " + err.Error())
+		}
+		if offset+uint64(dir.Size) > uint64(len(data)) {
+			return nil, errors.New("base relocation directory extends past its section")
+		}
+		table = data[offset : offset+uint64(dir.Size)]
+		break
+	}
+	if table == nil {
+		return nil, errors.New("base relocation directory is not inside any section")
+	}
+
+	// IMAGE_REL_BASED_* types from the PE/COFF specification.
+	const (
+		relBasedAbsolute = 0
+		relBasedHigh     = 1
+		relBasedLow      = 2
+		relBasedHighLow  = 3
+		relBasedHighAdj  = 4
+		relBasedDir64    = 10
+	)
+
+	var relocs []peReloc
+	for len(table) > 0 {
+		if len(table) < 8 {
+			return nil, errors.New("truncated base relocation block")
+		}
+		page := uint64(binary.LittleEndian.Uint32(table[0:4]))
+		blockSize := binary.LittleEndian.Uint32(table[4:8])
+		if blockSize < 8 || blockSize%2 != 0 || uint64(blockSize) > uint64(len(table)) {
+			return nil, fmt.Errorf("malformed base relocation block for page 0x%x", page)
+		}
+		entries := table[8:blockSize]
+		for i := 0; i < len(entries); i += 2 {
+			entry := binary.LittleEndian.Uint16(entries[i:])
+			var width uint64
+			switch entry >> 12 {
+			case relBasedAbsolute:
+				// Block padding, not a relocation.
+				continue
+			case relBasedHigh, relBasedLow:
+				width = 2
+			case relBasedHighAdj:
+				width = 2
+				// The following entry holds the low 16 bits of the target.
+				i += 2
+			case relBasedHighLow:
+				width = 4
+			case relBasedDir64:
+				width = 8
+			default:
+				// Be conservative about types this tool does not model.
+				width = 8
+			}
+			relocs = append(relocs, peReloc{rva: page + uint64(entry&0xfff), width: width})
+		}
+		table = table[blockSize:]
+	}
+	return relocs, nil
+}
+
+// mingwPseudoRelocations returns the location and width of every runtime
+// pseudo-relocation in a MinGW-built PE image.
+//
+// Pseudo-relocations are a MinGW convention, not part of the PE format, so they
+// are absent from the base relocation directory. GNU ld emits one for each
+// reference to data that it auto-imported from another DLL, i.e. data that was
+// not declared dllimport. The MinGW CRT applies them when the image is loaded,
+// before any constructor runs, by rewriting the referencing bytes in place,
+// wherever they are (including in .text). The linker script brackets the list
+// with the two symbols that the CRT finds it by.
+func mingwPseudoRelocations(object *pe.File) ([]peReloc, error) {
+	const (
+		startName = "__RUNTIME_PSEUDO_RELOC_LIST__"
+		endName   = "__RUNTIME_PSEUDO_RELOC_LIST_END__"
+	)
+
+	section, start, err := peSectionSymbol(object, startName)
+	if err != nil {
+		return nil, err
+	}
+	endSection, end, err := peSectionSymbol(object, endName)
+	if err != nil {
+		return nil, err
+	}
+	if section != endSection || start > end {
+		return nil, fmt.Errorf("inconsistent runtime pseudo-relocation list: %s is at %s+0x%x, but %s is at %s+0x%x", startName, section.Name, start, endName, endSection.Name, end)
+	}
+
+	data, err := section.Data()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read %s data: %s", section.Name, err)
+	}
+	if end > uint64(len(data)) {
+		return nil, fmt.Errorf("runtime pseudo-relocation list extends past the end of %s", section.Name)
+	}
+
+	return parseMingwPseudoRelocs(data[start:end])
+}
+
+// peSectionSymbol returns the section that defines the symbol |name|, and the
+// symbol's offset from the start of that section.
+func peSectionSymbol(object *pe.File, name string) (*pe.Section, uint64, error) {
+	var section *pe.Section
+	var offset uint64
+	for _, symbol := range object.Symbols {
+		if symbol.Name != name {
+			continue
+		}
+		if section != nil {
+			return nil, 0, fmt.Errorf("duplicate symbol %q found", name)
+		}
+		// COFF section numbers are 1-based. Zero and negative values mark
+		// undefined, absolute, and debugging symbols.
+		sn := int(symbol.SectionNumber)
+		if sn < 1 || sn > len(object.Sections) {
+			return nil, 0, fmt.Errorf("symbol %q is not defined in a section", name)
+		}
+		section = object.Sections[sn-1]
+		offset = uint64(symbol.Value)
+	}
+	if section == nil {
+		return nil, 0, fmt.Errorf("symbol %q not found in object", name)
+	}
+	return section, offset, nil
+}
+
+// parseMingwPseudoRelocs decodes a runtime pseudo-relocation list. It mirrors
+// do_pseudo_reloc in mingw-w64's crt/pseudo-reloc.c, which is the code that
+// applies the list, but rejects the lists that function would misread.
+func parseMingwPseudoRelocs(list []byte) ([]peReloc, error) {
+	const (
+		headerSize  = 12
+		v1EntrySize = 8
+		v2EntrySize = 12
+		version1    = 0
+		version2    = 1
+	)
+
+	// The CRT ignores a list that is too short to hold a single entry.
+	if len(list) < v1EntrySize {
+		return nil, nil
+	}
+
+	word := func(offset int) uint32 {
+		return binary.LittleEndian.Uint32(list[offset:])
+	}
+
+	// A header is two zero words followed by a version. It is optional for
+	// version 1, whose entries follow it, or start the list if it is absent.
+	if len(list) >= headerSize && word(0) == 0 && word(4) == 0 && word(8) == version1 {
+		list = list[headerSize:]
+		if len(list) < v1EntrySize {
+			return nil, errors.New("truncated runtime pseudo-relocation list")
+		}
+	}
+
+	var relocs []peReloc
+
+	// No version 1 entry is all zeros, so one cannot be mistaken for a header.
+	if word(0) != 0 || word(4) != 0 {
+		// Each entry is {addend, target RVA}. The CRT adds the addend to the
+		// 32-bit value at the target.
+		if len(list)%v1EntrySize != 0 {
+			return nil, errors.New("truncated version 1 runtime pseudo-relocation entry")
+		}
+		for i := 0; i < len(list); i += v1EntrySize {
+			relocs = append(relocs, peReloc{rva: uint64(word(i + 4)), width: 4})
+		}
+		return relocs, nil
+	}
+
+	if len(list) < headerSize {
+		return nil, errors.New("truncated runtime pseudo-relocation list header")
+	}
+	if version := word(8); version != version2 {
+		return nil, fmt.Errorf("unsupported runtime pseudo-relocation list version %d", version)
+	}
+	list = list[headerSize:]
+
+	// Each entry is {symbol RVA, target RVA, flags}. The low byte of the flags
+	// is the width, in bits, of the value that the CRT rewrites at the target.
+	if len(list)%v2EntrySize != 0 {
+		return nil, errors.New("truncated version 2 runtime pseudo-relocation entry")
+	}
+	for i := 0; i < len(list); i += v2EntrySize {
+		bits := word(i+8) & 0xff
+		switch bits {
+		case 8, 16, 32, 64:
+		default:
+			return nil, fmt.Errorf("unsupported runtime pseudo-relocation width of %d bits", bits)
+		}
+		relocs = append(relocs, peReloc{rva: uint64(word(i + 4)), width: uint64(bits / 8)})
+	}
+	return relocs, nil
+}
+
+func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, mapFile string, mingw bool) error {
 	var objectBytes []byte
 	var isStatic bool
 	var perm os.FileMode
 
-	if appleOS && windowsOS {
-		return fmt.Errorf("-apple and -windows are mutually exclusive")
+	modeCount := 0
+	if appleOS {
+		modeCount++
+	}
+	if windowsOS {
+		modeCount++
+	}
+	if mingw {
+		modeCount++
+	}
+	if modeCount > 1 {
+		return fmt.Errorf("-apple, -windows, and -mingw are mutually exclusive")
 	}
 
 	if windowsOS && len(mapFile) == 0 {
 		return fmt.Errorf("-map is required when -windows is set")
+	}
+	if !windowsOS && len(mapFile) != 0 {
+		return fmt.Errorf("-map is only valid when -windows is set")
 	}
 
 	if len(arInput) > 0 {
@@ -375,6 +668,9 @@ func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, ma
 
 		if windowsOS {
 			return fmt.Errorf("only shared libraries can be handled on Windows")
+		}
+		if mingw {
+			return fmt.Errorf("only shared libraries can be handled on MinGW")
 		}
 
 		fi, err := os.Stat(arInput)
@@ -422,6 +718,8 @@ func do(outPath, oInput string, arInput string, appleOS bool, windowsOS bool, ma
 		moduleText, moduleROData, err = doWindows(objectBytes, mapFile)
 	} else if appleOS {
 		moduleText, moduleROData, err = doAppleOS(objectBytes)
+	} else if mingw {
+		moduleText, moduleROData, err = doMingw(objectBytes)
 	} else {
 		moduleText, moduleROData, err = doLinux(objectBytes, isStatic)
 	}
@@ -471,10 +769,11 @@ func main() {
 	appleOS := flag.Bool("apple", false, "Whether the FIPS module is built for macOS/iOS or not.")
 	windowsOS := flag.Bool("windows", false, "Whether the FIPS module is built for Windows or not.")
 	mapFile := flag.String("map", "", "Path to linker .map file (required for Windows)")
+	mingw := flag.Bool("mingw", false, "Whether the FIPS module is built for a Windows MinGW toolchain or not.")
 
 	flag.Parse()
 
-	if err := do(*outPath, *oInput, *arInput, *appleOS, *windowsOS, *mapFile); err != nil {
+	if err := do(*outPath, *oInput, *arInput, *appleOS, *windowsOS, *mapFile, *mingw); err != nil {
 		fmt.Fprintf(os.Stderr, "%s\n", err)
 		os.Exit(1)
 	}

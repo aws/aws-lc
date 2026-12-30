@@ -1,5 +1,5 @@
 name: s2n-bignum-imported
 source: awslabs/s2n-bignum.git
-commit: 4d1356a7470663c752660a59375dc3a9ef548428
+commit: 59d970d6b7a74f285de47c4258327b0d6ce1d380
 target: main
-imported-at: 2026-10-15T19:21:12+0000
+imported-at: 2026-12-23T23:34:54+0000

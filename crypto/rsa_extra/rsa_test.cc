@@ -997,6 +997,388 @@ TEST(RSATest, CheckKey) {
   ASSERT_TRUE(BN_sub(rsa->iqmp, rsa->iqmp, rsa->p));
 }
 
+// UnreducedD returns d + ((p-1)(q-1) << shift), which is also a valid private
+// exponent for |key|.
+static bssl::UniquePtr<BIGNUM> UnreducedD(const RSA *key, int shift) {
+  bssl::UniquePtr<BN_CTX> ctx(BN_CTX_new());
+  bssl::UniquePtr<BIGNUM> pm1(BN_dup(RSA_get0_p(key)));
+  bssl::UniquePtr<BIGNUM> qm1(BN_dup(RSA_get0_q(key)));
+  bssl::UniquePtr<BIGNUM> ret(BN_new());
+  if (!ctx || !pm1 || !qm1 || !ret || !BN_sub_word(pm1.get(), 1) ||
+      !BN_sub_word(qm1.get(), 1) ||
+      !BN_mul(ret.get(), pm1.get(), qm1.get(), ctx.get()) ||
+      !BN_lshift(ret.get(), ret.get(), shift) ||
+      !BN_add(ret.get(), ret.get(), RSA_get0_d(key))) {
+    return nullptr;
+  }
+  return ret;
+}
+
+// WithPrivateExponent returns an unvalidated copy of |key| whose private
+// exponent is |d|.
+static bssl::UniquePtr<RSA> WithPrivateExponent(const RSA *key,
+                                                const BIGNUM *d) {
+  bssl::UniquePtr<RSA> ret(RSAPrivateKey_dup(key));
+  bssl::UniquePtr<BIGNUM> d_copy(BN_dup(d));
+  if (!ret || !d_copy ||
+      !RSA_set0_key(ret.get(), nullptr, nullptr, d_copy.get())) {
+    return nullptr;
+  }
+  d_copy.release();  // |RSA_set0_key| took ownership.
+  return ret;
+}
+
+static bool MarshalPKCS1PrivateKey(std::vector<uint8_t> *out, const RSA *key) {
+  uint8_t *der = nullptr;
+  size_t der_len = 0;
+  if (!RSA_private_key_to_bytes(&der, &der_len, key)) {
+    return false;
+  }
+  bssl::UniquePtr<uint8_t> free_der(der);
+  out->assign(der, der + der_len);
+  return true;
+}
+
+static bool MarshalPKCS8PrivateKey(std::vector<uint8_t> *out, RSA *key) {
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+  bssl::ScopedCBB cbb;
+  uint8_t *der = nullptr;
+  size_t der_len = 0;
+  if (!pkey || !EVP_PKEY_set1_RSA(pkey.get(), key) || !CBB_init(cbb.get(), 0) ||
+      !EVP_marshal_private_key(cbb.get(), pkey.get()) ||
+      !CBB_finish(cbb.get(), &der, &der_len)) {
+    return false;
+  }
+  bssl::UniquePtr<uint8_t> free_der(der);
+  out->assign(der, der + der_len);
+  return true;
+}
+
+static bssl::UniquePtr<RSA> ParsePKCS8PrivateKey(
+    const std::vector<uint8_t> &der) {
+  CBS cbs;
+  CBS_init(&cbs, der.data(), der.size());
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_parse_private_key(&cbs));
+  if (!pkey || CBS_len(&cbs) != 0) {
+    return nullptr;
+  }
+  return bssl::UniquePtr<RSA>(EVP_PKEY_get1_RSA(pkey.get()));
+}
+
+static bool SignatureVerifies(RSA *priv, RSA *pub) {
+  static const uint8_t kDigest[32] = {0};
+  std::vector<uint8_t> sig(RSA_size(priv));
+  unsigned sig_len = 0;
+  return RSA_sign(NID_sha256, kDigest, sizeof(kDigest), sig.data(), &sig_len,
+                  priv) &&
+         RSA_verify(NID_sha256, kDigest, sizeof(kDigest), sig.data(), sig_len,
+                    pub);
+}
+
+static void ExpectDOutOfRange() {
+  // |ERR_get_error| returns the earliest error.
+  EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_RSA, RSA_R_D_OUT_OF_RANGE));
+  ERR_clear_error();
+}
+
+// MarshalStrippedPKCS8PrivateKey encodes a private key that has only |n| and
+// |d| the way the JCA does, with every other field zero.
+static bool MarshalStrippedPKCS8PrivateKey(std::vector<uint8_t> *out,
+                                           const BIGNUM *n, const BIGNUM *d) {
+  bssl::UniquePtr<RSA> rsa(RSA_new());
+  if (!rsa || !RSA_set0_key(rsa.get(), BN_dup(n), BN_new(), BN_dup(d)) ||
+      !RSA_set0_factors(rsa.get(), BN_new(), BN_new()) ||
+      !RSA_set0_crt_params(rsa.get(), BN_new(), BN_new(), BN_new())) {
+    return false;
+  }
+  return MarshalPKCS8PrivateKey(out, rsa.get());
+}
+
+// ExpectPrivateKeyUse checks that |priv| signs correctly or, if |usable| is
+// false, that it cannot sign at all.
+static void ExpectPrivateKeyUse(RSA *priv, RSA *pub, bool usable) {
+  static const uint8_t kDigest[32] = {0};
+  std::vector<uint8_t> sig(RSA_size(priv));
+  unsigned sig_len = 0;
+  const bool did_sign = RSA_sign(NID_sha256, kDigest, sizeof(kDigest),
+                                 sig.data(), &sig_len, priv) == 1;
+  EXPECT_EQ(usable, did_sign);
+  if (did_sign) {
+    EXPECT_TRUE(RSA_verify(NID_sha256, kDigest, sizeof(kDigest), sig.data(),
+                           sig_len, pub));
+  }
+  ERR_clear_error();
+}
+
+// A private exponent may be larger than the modulus, and wider, because callers
+// import keys with an unreduced one. It has the same size limit as the modulus,
+// and one beyond that is rejected before any arithmetic on it.
+TEST(RSATest, UnreducedPrivateExponent) {
+  bssl::UniquePtr<RSA> key(
+      RSA_private_key_from_bytes(kTwoPrimeKey, sizeof(kTwoPrimeKey) - 1));
+  ASSERT_TRUE(key);
+  const BIGNUM *n = RSA_get0_n(key.get());
+  const BIGNUM *e = RSA_get0_e(key.get());
+  const BIGNUM *p = RSA_get0_p(key.get());
+  const BIGNUM *q = RSA_get0_q(key.get());
+  const BIGNUM *dmp1 = RSA_get0_dmp1(key.get());
+  const BIGNUM *dmq1 = RSA_get0_dmq1(key.get());
+  const BIGNUM *iqmp = RSA_get0_iqmp(key.get());
+
+  // |n| fills whole 32-bit and 64-bit words, so wider means more bits.
+  const unsigned n_bits = BN_num_bits(n);
+  ASSERT_EQ(2048u, n_bits);
+  const unsigned kMaxBits = 16 * 1024;
+
+  // d + (p-1)(q-1) is larger than |n|, but no wider.
+  bssl::UniquePtr<BIGNUM> same_width_d = UnreducedD(key.get(), 0);
+  ASSERT_TRUE(same_width_d);
+  ASSERT_GT(BN_cmp(same_width_d.get(), n), 0);
+  ASSERT_EQ(n_bits, BN_num_bits(same_width_d.get()));
+
+  // The narrowest |d| that is wider than |n|.
+  bssl::UniquePtr<BIGNUM> wide_d = UnreducedD(key.get(), BN_BITS2);
+  ASSERT_TRUE(wide_d);
+  ASSERT_GT(BN_num_bits(wide_d.get()), n_bits);
+  ASSERT_LE(BN_num_bits(wide_d.get()), n_bits + BN_BITS2);
+
+  // The largest size the limit allows, and one bit more.
+  bssl::UniquePtr<BIGNUM> max_d = UnreducedD(key.get(), kMaxBits - n_bits);
+  ASSERT_TRUE(max_d);
+  ASSERT_EQ(kMaxBits, BN_num_bits(max_d.get()));
+  bssl::UniquePtr<BIGNUM> over_d = UnreducedD(key.get(), kMaxBits - n_bits + 1);
+  ASSERT_TRUE(over_d);
+  ASSERT_EQ(kMaxBits + 1, BN_num_bits(over_d.get()));
+
+  // A |d| that is expensive to validate unless its size is checked first.
+  bssl::UniquePtr<BIGNUM> huge_d = UnreducedD(key.get(), 8 * 1024 * 1024);
+  ASSERT_TRUE(huge_d);
+
+  // A |d| within the limit is accepted in every form. Private key operations
+  // need it to fit in the width of |n|, so a wider one cannot be used.
+  const struct {
+    const char *name;
+    const BIGNUM *d;
+    bool usable;
+  } kAccepted[] = {
+      {"reduced", RSA_get0_d(key.get()), true},
+      {"larger than n", same_width_d.get(), true},
+      {"one word wider than n", wide_d.get(), false},
+      {"at the size limit", max_d.get(), false},
+  };
+  for (const auto &t : kAccepted) {
+    SCOPED_TRACE(t.name);
+    bssl::UniquePtr<RSA> crt(
+        RSA_new_private_key(n, e, t.d, p, q, dmp1, dmq1, iqmp));
+    ASSERT_TRUE(crt);
+    ExpectPrivateKeyUse(crt.get(), key.get(), t.usable);
+
+    // Without the CRT parameters, |d| itself is the exponent.
+    bssl::UniquePtr<RSA> no_crt(RSA_new_private_key_no_crt(n, e, t.d));
+    ASSERT_TRUE(no_crt);
+    ExpectPrivateKeyUse(no_crt.get(), key.get(), t.usable);
+
+    bssl::UniquePtr<RSA> no_e(RSA_new_private_key_no_e(n, t.d));
+    ASSERT_TRUE(no_e);
+    ExpectPrivateKeyUse(no_e.get(), key.get(), t.usable);
+
+    std::vector<uint8_t> pkcs1, pkcs8, stripped;
+    ASSERT_TRUE(MarshalPKCS1PrivateKey(&pkcs1, crt.get()));
+    ASSERT_TRUE(MarshalPKCS8PrivateKey(&pkcs8, crt.get()));
+    ASSERT_TRUE(MarshalStrippedPKCS8PrivateKey(&stripped, n, t.d));
+
+    bssl::UniquePtr<RSA> parsed(
+        RSA_private_key_from_bytes(pkcs1.data(), pkcs1.size()));
+    ASSERT_TRUE(parsed);
+    EXPECT_EQ(0, BN_cmp(t.d, RSA_get0_d(parsed.get())));
+    EXPECT_TRUE(RSA_check_key(parsed.get()));
+    ExpectPrivateKeyUse(parsed.get(), key.get(), t.usable);
+
+    parsed = ParsePKCS8PrivateKey(pkcs8);
+    ASSERT_TRUE(parsed);
+    EXPECT_EQ(0, BN_cmp(t.d, RSA_get0_d(parsed.get())));
+    EXPECT_TRUE(RSA_check_key(parsed.get()));
+    ExpectPrivateKeyUse(parsed.get(), key.get(), t.usable);
+
+    parsed = ParsePKCS8PrivateKey(stripped);
+    ASSERT_TRUE(parsed);
+    EXPECT_FALSE(RSA_get0_e(parsed.get()));
+    EXPECT_EQ(0, BN_cmp(t.d, RSA_get0_d(parsed.get())));
+    EXPECT_TRUE(RSA_check_key(parsed.get()));
+    ExpectPrivateKeyUse(parsed.get(), key.get(), t.usable);
+  }
+
+  // A |d| beyond the limit is rejected in every form, though it is otherwise
+  // valid.
+  const struct {
+    const char *name;
+    const BIGNUM *d;
+  } kTooLarge[] = {
+      {"one bit over the size limit", over_d.get()},
+      {"1 MiB over the size limit", huge_d.get()},
+  };
+  for (const auto &t : kTooLarge) {
+    SCOPED_TRACE(t.name);
+    ERR_clear_error();
+
+    bssl::UniquePtr<RSA> rejected(
+        RSA_new_private_key(n, e, t.d, p, q, dmp1, dmq1, iqmp));
+    EXPECT_FALSE(rejected);
+    ExpectDOutOfRange();
+
+    rejected.reset(RSA_new_private_key_no_crt(n, e, t.d));
+    EXPECT_FALSE(rejected);
+    ExpectDOutOfRange();
+
+    rejected.reset(RSA_new_private_key_no_e(n, t.d));
+    EXPECT_FALSE(rejected);
+    ExpectDOutOfRange();
+
+    bssl::UniquePtr<RSA> unchecked = WithPrivateExponent(key.get(), t.d);
+    ASSERT_TRUE(unchecked);
+    EXPECT_FALSE(RSA_check_key(unchecked.get()));
+    ExpectDOutOfRange();
+
+    std::vector<uint8_t> pkcs1, pkcs8, stripped;
+    ASSERT_TRUE(MarshalPKCS1PrivateKey(&pkcs1, unchecked.get()));
+    ASSERT_TRUE(MarshalPKCS8PrivateKey(&pkcs8, unchecked.get()));
+    ASSERT_TRUE(MarshalStrippedPKCS8PrivateKey(&stripped, n, t.d));
+
+    rejected.reset(RSA_private_key_from_bytes(pkcs1.data(), pkcs1.size()));
+    EXPECT_FALSE(rejected);
+    ExpectDOutOfRange();
+
+    rejected = ParsePKCS8PrivateKey(pkcs8);
+    EXPECT_FALSE(rejected);
+    ExpectDOutOfRange();
+
+    rejected = ParsePKCS8PrivateKey(stripped);
+    EXPECT_FALSE(rejected);
+    ExpectDOutOfRange();
+
+    ExpectPrivateKeyUse(unchecked.get(), key.get(), false);
+  }
+
+  // The size is checked before the congruence with |e|, so a |d| that fails
+  // both is reported as out of range.
+  bssl::UniquePtr<BIGNUM> bad_d(BN_dup(max_d.get()));
+  ASSERT_TRUE(bad_d);
+  ASSERT_TRUE(BN_add_word(bad_d.get(), 1));
+  bssl::UniquePtr<RSA> rejected(
+      RSA_new_private_key(n, e, bad_d.get(), p, q, dmp1, dmq1, iqmp));
+  EXPECT_FALSE(rejected);
+  EXPECT_TRUE(
+      ErrorEquals(ERR_get_error(), ERR_LIB_RSA, RSA_R_D_E_NOT_CONGRUENT_TO_1));
+  ERR_clear_error();
+
+  bad_d.reset(BN_dup(over_d.get()));
+  ASSERT_TRUE(bad_d);
+  ASSERT_TRUE(BN_add_word(bad_d.get(), 1));
+  rejected.reset(
+      RSA_new_private_key(n, e, bad_d.get(), p, q, dmp1, dmq1, iqmp));
+  EXPECT_FALSE(rejected);
+  ExpectDOutOfRange();
+}
+
+// Private key operations need |d| to fit in the words of |n|, not its bits, so
+// a |d| that is one bit longer than |n| can still work.
+TEST(RSATest, PrivateExponentLongerThanModulus) {
+  bssl::UniquePtr<RSA> key(
+      RSA_private_key_from_bytes(kKey2, sizeof(kKey2) - 1));
+  ASSERT_TRUE(key);
+  const BIGNUM *n = RSA_get0_n(key.get());
+  const BIGNUM *e = RSA_get0_e(key.get());
+
+  // |n| occupies seven 64-bit or thirteen 32-bit words, with a bit to spare.
+  ASSERT_EQ(400u, BN_num_bits(n));
+
+  // One bit longer than |n|, but no wider in words.
+  bssl::UniquePtr<BIGNUM> d = UnreducedD(key.get(), 0);
+  ASSERT_TRUE(d);
+  ASSERT_EQ(401u, BN_num_bits(d.get()));
+
+  bssl::UniquePtr<RSA> crt(
+      RSA_new_private_key(n, e, d.get(), RSA_get0_p(key.get()),
+                          RSA_get0_q(key.get()), RSA_get0_dmp1(key.get()),
+                          RSA_get0_dmq1(key.get()), RSA_get0_iqmp(key.get())));
+  ASSERT_TRUE(crt);
+  bssl::UniquePtr<RSA> no_crt(RSA_new_private_key_no_crt(n, e, d.get()));
+  ASSERT_TRUE(no_crt);
+
+  // A check must accept zero padding without changing the caller's key. Use
+  // enough padding that a check whose cost grows with it is noticeably slow.
+  const int padded_width = 1024 * 1024 / BN_BYTES;
+  ASSERT_TRUE(bn_resize_words(crt->d, padded_width));
+  EXPECT_TRUE(RSA_check_key(crt.get()));
+  EXPECT_EQ(padded_width, crt->d->width);
+
+  for (RSA *rsa : {crt.get(), no_crt.get()}) {
+    uint8_t plaintext[64];
+    size_t plaintext_len = 0;
+    ASSERT_TRUE(RSA_decrypt(rsa, &plaintext_len, plaintext, sizeof(plaintext),
+                            kOAEPCiphertext2, sizeof(kOAEPCiphertext2) - 1,
+                            RSA_PKCS1_OAEP_PADDING));
+    EXPECT_EQ(Bytes(kPlaintext, kPlaintextLen),
+              Bytes(plaintext, plaintext_len));
+  }
+}
+
+// ZeroPadded returns a copy of |bn| that stores 1 MiB of words, as |BN_bin2bn|
+// does for an input with that many leading zeros.
+static bssl::UniquePtr<BIGNUM> ZeroPadded(const BIGNUM *bn) {
+  std::vector<uint8_t> buf(1024 * 1024);
+  if (!BN_bn2bin_padded(buf.data(), buf.size(), bn)) {
+    return nullptr;
+  }
+  bssl::UniquePtr<BIGNUM> ret(BN_bin2bn(buf.data(), buf.size(), nullptr));
+  if (!ret || static_cast<size_t>(ret->width) != buf.size() / BN_BYTES) {
+    return nullptr;
+  }
+  return ret;
+}
+
+// |RSA_check_key| bounds the value of each component, but a caller may supply
+// one that stores far more words than its value needs. Such a key is valid, and
+// the cost of checking it must not grow with the padding. Otherwise this test
+// takes minutes rather than milliseconds.
+TEST(RSATest, ZeroPaddedComponents) {
+  bssl::UniquePtr<RSA> key(
+      RSA_private_key_from_bytes(kTwoPrimeKey, sizeof(kTwoPrimeKey) - 1));
+  ASSERT_TRUE(key);
+
+  const struct {
+    const char *name;
+    const BIGNUM *bn;
+  } kComponents[] = {
+      {"n", RSA_get0_n(key.get())},       {"e", RSA_get0_e(key.get())},
+      {"d", RSA_get0_d(key.get())},       {"p", RSA_get0_p(key.get())},
+      {"q", RSA_get0_q(key.get())},       {"dmp1", RSA_get0_dmp1(key.get())},
+      {"dmq1", RSA_get0_dmq1(key.get())}, {"iqmp", RSA_get0_iqmp(key.get())},
+  };
+  const size_t kNumComponents = OPENSSL_ARRAY_SIZE(kComponents);
+
+  std::vector<bssl::UniquePtr<BIGNUM>> padded;
+  for (const auto &c : kComponents) {
+    padded.push_back(ZeroPadded(c.bn));
+    ASSERT_TRUE(padded.back());
+  }
+
+  // Pad each component alone, then all of them together.
+  for (size_t i = 0; i <= kNumComponents; i++) {
+    SCOPED_TRACE(i < kNumComponents ? kComponents[i].name : "all");
+    const BIGNUM *bn[OPENSSL_ARRAY_SIZE(kComponents)];
+    for (size_t j = 0; j < kNumComponents; j++) {
+      const bool pad = i == j || i == kNumComponents;
+      bn[j] = pad ? padded[j].get() : kComponents[j].bn;
+    }
+
+    bssl::UniquePtr<RSA> rsa(RSA_new_private_key(bn[0], bn[1], bn[2], bn[3],
+                                                 bn[4], bn[5], bn[6], bn[7]));
+    ASSERT_TRUE(rsa);
+    EXPECT_TRUE(SignatureVerifies(rsa.get(), key.get()));
+  }
+}
+
 static int rsa_priv_enc(int max_out, const uint8_t *from, uint8_t *to, RSA *rsa,
                         int padding) {
   RSA_set_ex_data(rsa, 0, (void*)"rsa_priv_enc");
@@ -1542,6 +1924,97 @@ TEST(RSATest, MissingParameters) {
   EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_RSA, RSA_R_VALUE_MISSING));
 }
 
+// RSA_X931_PADDING is only defined so that code written against OpenSSL
+// compiles. X9.31 padding is not implemented, so every API that takes a padding
+// mode must reject it.
+TEST(RSATest, X931PaddingUnsupported) {
+  static_assert(RSA_X931_PADDING == 5, "RSA_X931_PADDING must match OpenSSL");
+
+  // Each rejection must leave exactly the expected error on the queue.
+  auto expect_only_error = [](int lib, int reason) {
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), lib, reason));
+    EXPECT_EQ(0u, ERR_get_error());
+    ERR_clear_error();
+  };
+
+  bssl::UniquePtr<RSA> rsa(
+      RSA_private_key_from_bytes(kFIPSKey, sizeof(kFIPSKey) - 1));
+  ASSERT_TRUE(rsa);
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+  ASSERT_TRUE(pkey);
+  ASSERT_TRUE(EVP_PKEY_set1_RSA(pkey.get(), rsa.get()));
+
+  // Start from a non-default mode so a failed set can't be mistaken for a
+  // reset to the default.
+  const struct {
+    const char *name;
+    int (*init)(EVP_PKEY_CTX *ctx);
+    int padding;
+  } kOperations[] = {
+      {"sign", EVP_PKEY_sign_init, RSA_PKCS1_PSS_PADDING},
+      {"verify", EVP_PKEY_verify_init, RSA_PKCS1_PSS_PADDING},
+      {"verify_recover", EVP_PKEY_verify_recover_init, RSA_NO_PADDING},
+      {"encrypt", EVP_PKEY_encrypt_init, RSA_PKCS1_OAEP_PADDING},
+      {"decrypt", EVP_PKEY_decrypt_init, RSA_PKCS1_OAEP_PADDING},
+  };
+  for (const auto &op : kOperations) {
+    SCOPED_TRACE(op.name);
+    bssl::UniquePtr<EVP_PKEY_CTX> ctx(EVP_PKEY_CTX_new(pkey.get(), nullptr));
+    ASSERT_TRUE(ctx);
+    ASSERT_TRUE(op.init(ctx.get()));
+    ASSERT_TRUE(EVP_PKEY_CTX_set_rsa_padding(ctx.get(), op.padding));
+
+    ERR_clear_error();
+    EXPECT_FALSE(EVP_PKEY_CTX_set_rsa_padding(ctx.get(), RSA_X931_PADDING));
+    expect_only_error(ERR_LIB_EVP, EVP_R_ILLEGAL_OR_UNSUPPORTED_PADDING_MODE);
+
+    int padding = -1;
+    ASSERT_TRUE(EVP_PKEY_CTX_get_rsa_padding(ctx.get(), &padding));
+    EXPECT_EQ(op.padding, padding);
+  }
+
+  // Use a valid signature and ciphertext so the public and private operations
+  // get past their length and range checks and fail on the padding mode.
+  const size_t rsa_size = RSA_size(rsa.get());
+  std::vector<uint8_t> sig(rsa_size), ciphertext(rsa_size), out(rsa_size);
+  size_t sig_len, ciphertext_len, out_len;
+  ASSERT_TRUE(RSA_sign_raw(rsa.get(), &sig_len, sig.data(), sig.size(),
+                           kPlaintext, kPlaintextLen, RSA_PKCS1_PADDING));
+  ASSERT_TRUE(RSA_encrypt(rsa.get(), &ciphertext_len, ciphertext.data(),
+                          ciphertext.size(), kPlaintext, kPlaintextLen,
+                          RSA_PKCS1_PADDING));
+
+  ERR_clear_error();
+  EXPECT_FALSE(RSA_sign_raw(rsa.get(), &out_len, out.data(), out.size(),
+                            kPlaintext, kPlaintextLen, RSA_X931_PADDING));
+  expect_only_error(ERR_LIB_RSA, RSA_R_UNKNOWN_PADDING_TYPE);
+  EXPECT_FALSE(RSA_verify_raw(rsa.get(), &out_len, out.data(), out.size(),
+                              sig.data(), sig_len, RSA_X931_PADDING));
+  expect_only_error(ERR_LIB_RSA, RSA_R_UNKNOWN_PADDING_TYPE);
+  EXPECT_FALSE(RSA_encrypt(rsa.get(), &out_len, out.data(), out.size(),
+                           kPlaintext, kPlaintextLen, RSA_X931_PADDING));
+  expect_only_error(ERR_LIB_RSA, RSA_R_UNKNOWN_PADDING_TYPE);
+  EXPECT_FALSE(RSA_decrypt(rsa.get(), &out_len, out.data(), out.size(),
+                           ciphertext.data(), ciphertext_len,
+                           RSA_X931_PADDING));
+  expect_only_error(ERR_LIB_RSA, RSA_R_UNKNOWN_PADDING_TYPE);
+
+  // The OpenSSL-style wrappers, historically the X9.31 entry points, report
+  // the same error.
+  EXPECT_EQ(-1, RSA_private_encrypt(kPlaintextLen, kPlaintext, out.data(),
+                                    rsa.get(), RSA_X931_PADDING));
+  expect_only_error(ERR_LIB_RSA, RSA_R_UNKNOWN_PADDING_TYPE);
+  EXPECT_EQ(-1, RSA_public_decrypt(sig_len, sig.data(), out.data(), rsa.get(),
+                                   RSA_X931_PADDING));
+  expect_only_error(ERR_LIB_RSA, RSA_R_UNKNOWN_PADDING_TYPE);
+  EXPECT_EQ(-1, RSA_public_encrypt(kPlaintextLen, kPlaintext, out.data(),
+                                   rsa.get(), RSA_X931_PADDING));
+  expect_only_error(ERR_LIB_RSA, RSA_R_UNKNOWN_PADDING_TYPE);
+  EXPECT_EQ(-1, RSA_private_decrypt(ciphertext_len, ciphertext.data(),
+                                    out.data(), rsa.get(), RSA_X931_PADDING));
+  expect_only_error(ERR_LIB_RSA, RSA_R_UNKNOWN_PADDING_TYPE);
+}
+
 TEST(RSATest, Negative) {
   auto dup_neg = [](const BIGNUM *bn) -> bssl::UniquePtr<BIGNUM> {
     bssl::UniquePtr<BIGNUM> ret(BN_dup(bn));
@@ -1584,12 +2057,19 @@ TEST(RSATest, Negative) {
   EXPECT_FALSE(RSA_new_public_key(n, neg_e.get()));
   EXPECT_FALSE(RSA_new_private_key(neg_n.get(), e, d, p, q, dmp1, dmq1, iqmp));
   EXPECT_FALSE(RSA_new_private_key(n, neg_e.get(), d, p, q, dmp1, dmq1, iqmp));
-  EXPECT_FALSE(RSA_new_private_key(n, e, neg_d.get(), p, q, dmp1, dmq1, iqmp));
   EXPECT_FALSE(RSA_new_private_key(n, e, d, neg_p.get(), q, dmp1, dmq1, iqmp));
   EXPECT_FALSE(RSA_new_private_key(n, e, d, p, neg_q.get(), dmp1, dmq1, iqmp));
   EXPECT_FALSE(RSA_new_private_key(n, e, d, p, q, neg_dmp1.get(), dmq1, iqmp));
   EXPECT_FALSE(RSA_new_private_key(n, e, d, p, q, dmp1, neg_dmq1.get(), iqmp));
   EXPECT_FALSE(RSA_new_private_key(n, e, d, p, q, dmp1, dmq1, neg_iqmp.get()));
+
+  ERR_clear_error();
+  EXPECT_FALSE(RSA_new_private_key(n, e, neg_d.get(), p, q, dmp1, dmq1, iqmp));
+  ExpectDOutOfRange();
+  EXPECT_FALSE(RSA_new_private_key_no_crt(n, e, neg_d.get()));
+  ExpectDOutOfRange();
+  EXPECT_FALSE(RSA_new_private_key_no_e(n, neg_d.get()));
+  ExpectDOutOfRange();
 }
 
 TEST(RSATest, LargeE) {
@@ -1646,6 +2126,57 @@ TEST(RSATest, LargeE) {
   ASSERT_TRUE(bad_e);
   ASSERT_TRUE(BN_add_word(bad_e.get(), 2));  // Preserve parity.
   EXPECT_FALSE(RSA_new_public_key_large_e(n, bad_e.get()));
+}
+
+TEST(RSATest, MGF1DigestLength) {
+  static const uint8_t kSeed[] = {'s', 'e', 'e', 'd'};
+  // SHA-256(seed || I2OSP(0, 4)) followed by the first byte for counter 1.
+  static const uint8_t kExpected[] = {
+      0x33, 0x6f, 0x28, 0xa0, 0x22, 0x19, 0x39, 0x39, 0x58, 0x5a, 0x1b,
+      0x4e, 0xdc, 0x98, 0x9f, 0x87, 0x09, 0x17, 0xf3, 0xa5, 0xf6, 0xdd,
+      0xd1, 0x6e, 0x4f, 0xb3, 0x57, 0x08, 0x4a, 0x6b, 0xdf, 0xc2, 0x73,
+  };
+  uint8_t out[sizeof(kExpected)];
+  OPENSSL_BEGIN_ALLOW_DEPRECATED
+  ASSERT_TRUE(PKCS1_MGF1(out, sizeof(out), kSeed, sizeof(kSeed), EVP_sha256()));
+  EXPECT_EQ(Bytes(kExpected), Bytes(out));
+  EXPECT_TRUE(PKCS1_MGF1(nullptr, 0, kSeed, sizeof(kSeed), EVP_sha256()));
+
+  // The exported null digest succeeds while producing no bytes. Reject it
+  // before entering the MGF1 loop, including for an empty output request.
+  for (size_t len : {size_t{0}, size_t{1}, sizeof(out)}) {
+    SCOPED_TRACE(len);
+    OPENSSL_memset(out, 0xa5, sizeof(out));
+    EXPECT_FALSE(PKCS1_MGF1(out, len, kSeed, sizeof(kSeed), EVP_md_null()));
+    for (uint8_t byte : out) {
+      EXPECT_EQ(0xa5, byte);
+    }
+    ERR_clear_error();
+  }
+  OPENSSL_END_ALLOW_DEPRECATED
+}
+
+TEST(RSATest, OAEPRejectsZeroLengthMGF1Digest) {
+  bssl::UniquePtr<RSA> rsa(
+      RSA_public_key_from_bytes(kFIPSPublicKey, sizeof(kFIPSPublicKey) - 1));
+  ASSERT_TRUE(rsa);
+  bssl::UniquePtr<EVP_PKEY> key(EVP_PKEY_new());
+  ASSERT_TRUE(key);
+  ASSERT_TRUE(EVP_PKEY_set1_RSA(key.get(), rsa.get()));
+  bssl::UniquePtr<EVP_PKEY_CTX> ctx(EVP_PKEY_CTX_new(key.get(), nullptr));
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(EVP_PKEY_encrypt_init(ctx.get()));
+  ASSERT_TRUE(EVP_PKEY_CTX_set_rsa_padding(ctx.get(), RSA_PKCS1_OAEP_PADDING));
+  ASSERT_TRUE(EVP_PKEY_CTX_set_rsa_oaep_md(ctx.get(), EVP_sha256()));
+  OPENSSL_BEGIN_ALLOW_DEPRECATED
+  ASSERT_TRUE(EVP_PKEY_CTX_set_rsa_mgf1_md(ctx.get(), EVP_md_null()));
+  OPENSSL_END_ALLOW_DEPRECATED
+
+  std::vector<uint8_t> out(RSA_size(rsa.get()));
+  size_t out_len = out.size();
+  EXPECT_FALSE(EVP_PKEY_encrypt(ctx.get(), out.data(), &out_len, kPlaintext,
+                                kPlaintextLen));
+  ERR_clear_error();
 }
 
 // PSSWithVariousDigests proves that RSASSA-PSS works with a range of digest
@@ -1722,6 +2253,40 @@ TEST(RSATest, PSSWithVariousDigests) {
                                      sig.data(), sig.size()));
     ERR_clear_error();
   }
+}
+
+// PSSZeroModulus proves that the low-level PSS padding functions reject a key
+// whose modulus is zero rather than reading from a zero-length encoded message.
+TEST(RSATest, PSSZeroModulus) {
+  bssl::UniquePtr<RSA> key(RSA_new());
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<BIGNUM> n(BN_new()), e(BN_new());
+  ASSERT_TRUE(n);
+  ASSERT_TRUE(e);
+  ASSERT_TRUE(BN_set_word(e.get(), RSA_F4));
+  ASSERT_TRUE(RSA_set0_key(key.get(), n.release(), e.release(), nullptr));
+  ASSERT_EQ(0u, RSA_size(key.get()));
+
+  // The API only requires |em| to be |RSA_size| (i.e. zero) bytes. Allocate
+  // one byte anyway so that the test itself is well-defined on code that reads
+  // |em[0]|, and so we can check the signing path does not write to it.
+  uint8_t digest[SHA256_DIGEST_LENGTH] = {0};
+  uint8_t em[1] = {0xff};
+
+  EXPECT_FALSE(RSA_verify_PKCS1_PSS_mgf1(key.get(), digest, EVP_sha256(),
+                                         nullptr, em, RSA_PSS_SALTLEN_DIGEST));
+  uint32_t err = ERR_get_error();
+  EXPECT_EQ(ERR_LIB_RSA, ERR_GET_LIB(err));
+  EXPECT_EQ(RSA_R_EMPTY_PUBLIC_KEY, ERR_GET_REASON(err));
+  ERR_clear_error();
+
+  EXPECT_FALSE(RSA_padding_add_PKCS1_PSS_mgf1(
+      key.get(), em, digest, EVP_sha256(), nullptr, RSA_PSS_SALTLEN_DIGEST));
+  err = ERR_get_error();
+  EXPECT_EQ(ERR_LIB_RSA, ERR_GET_LIB(err));
+  EXPECT_EQ(RSA_R_EMPTY_PUBLIC_KEY, ERR_GET_REASON(err));
+  ERR_clear_error();
+  EXPECT_EQ(0xff, em[0]);
 }
 
 #if !defined(BORINGSSL_SHARED_LIBRARY)

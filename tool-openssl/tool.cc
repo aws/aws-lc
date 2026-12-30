@@ -18,7 +18,7 @@
 
 #include "./internal.h"
 
-static const std::array<Tool, 25> kTools = {{
+static const std::array<Tool, 30> kTools = {{
     {"asn1parse", asn1parseTool},
     {"ca", caTool},
     {"crl", CRLTool},
@@ -40,7 +40,12 @@ static const std::array<Tool, 25> kTools = {{
     {"req", reqTool},
     {"rsa", rsaTool},
     {"sha1", sha1Tool},
+    {"sha224", sha224Tool},
+    {"sha256", sha256Tool},
+    {"sha384", sha384Tool},
+    {"sha512", sha512Tool},
     {"s_client", SClientTool},
+    {"smime", smimeTool},
     {"verify", VerifyTool},
     {"version", VersionTool},
     {"x509", X509Tool},

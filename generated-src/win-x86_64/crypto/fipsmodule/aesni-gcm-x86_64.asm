@@ -11,6 +11,7 @@ default	rel
 %include "openssl/boringssl_prefix_symbols_nasm.inc"
 section	.text code align=64
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 
 
 ALIGN	32
@@ -613,10 +614,6 @@ aesni_gcm_encrypt:
 
 $L$SEH_begin_aesni_gcm_encrypt_1:
 _CET_ENDBR
-%ifdef BORINGSSL_DISPATCH_TEST
-EXTERN	BORINGSSL_function_hit
-	mov	BYTE[((BORINGSSL_function_hit+2))],1
-%endif
 	xor	rax,rax
 
 
@@ -963,18 +960,42 @@ $L$one_lsb:
 ALIGN	64
 section	.text
 
+%endif
+%ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
+global	aesni_gcm_encrypt
+
+aesni_gcm_encrypt:
+_CET_ENDBR
+	xor	eax,eax
+	DB	0F3h,0C3h		;repret
+
+
+global	aesni_gcm_decrypt
+
+aesni_gcm_decrypt:
+_CET_ENDBR
+	xor	eax,eax
+	DB	0F3h,0C3h		;repret
+
+
+%endif
 section	.pdata rdata align=4
 ALIGN	4
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_aesni_gcm_decrypt_1 wrt ..imagebase
 	DD	$L$SEH_end_aesni_gcm_decrypt_22 wrt ..imagebase
 	DD	$L$SEH_info_aesni_gcm_decrypt_0 wrt ..imagebase
+%endif
 
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_aesni_gcm_encrypt_1 wrt ..imagebase
 	DD	$L$SEH_end_aesni_gcm_encrypt_22 wrt ..imagebase
 	DD	$L$SEH_info_aesni_gcm_encrypt_0 wrt ..imagebase
+%endif
 
 
 section	.xdata rdata align=4
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_aesni_gcm_decrypt_0:
 	DB	1
@@ -1035,6 +1056,8 @@ $L$SEH_info_aesni_gcm_decrypt_0:
 	DB	$L$SEH_prolog_aesni_gcm_decrypt_2-$L$SEH_begin_aesni_gcm_decrypt_1
 	DB	80
 
+%endif
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_aesni_gcm_encrypt_0:
 	DB	1
@@ -1094,6 +1117,8 @@ $L$SEH_info_aesni_gcm_encrypt_0:
 	DB	48
 	DB	$L$SEH_prolog_aesni_gcm_encrypt_2-$L$SEH_begin_aesni_gcm_encrypt_1
 	DB	80
+
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

@@ -25,12 +25,12 @@ make && make install_sw
 cd aws-lc
 cmake -GNinja -Bbuild -DBUILD_SHARED_LIBS=ON \
   -DBUILD_AWSLC_PROVIDER=ON -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT}"
-cd build
-ninja
+ninja -C build
 
-# Build with symbol versioning via ENABLE_DIST_PKG in AWS-LC (Linux only)
+# Build with AWS-LC's distribution layout and ELF symbol versioning (Linux only)
 cmake -GNinja -Bbuild -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON -DENABLE_DIST_PKG=ON \
+  -DENABLE_SYMBOL_VERSIONING=ON -DSYMBOL_VERSION_NAMESPACE=AWS_LC \
   -DBUILD_AWSLC_PROVIDER=ON -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT}"
 ```
 
@@ -50,6 +50,7 @@ satisfy the requirements of that validation:
 # Building AWS-LC-FIPS with aws-lc-provider
 cmake -GNinja -S . -Bbuild -DCMAKE_BUILD_TYPE=Release \
   -DFIPS=1 -DBUILD_SHARED_LIBS=ON -DENABLE_DIST_PKG=ON \
+  -DENABLE_SYMBOL_VERSIONING=ON -DSYMBOL_VERSION_NAMESPACE=AWS_LC \
   -DBUILD_AWSLC_PROVIDER=ON -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT}"
 ```
 
@@ -58,6 +59,7 @@ cmake -GNinja -S . -Bbuild -DCMAKE_BUILD_TYPE=Release \
 | `fips=yes` algorithm property | Published only when the linked AWS-LC reports FIPS mode, on implementations of algorithms AWS-LC can approve. Approved-only fetches must include `fips=yes`. |
 | `fips-indicator` operation parameter | Reports whether AWS-LC reports FIPS mode and approved the completed operation. Applications enforcing per-operation approval must read it after each operation. |
 | Indicator callback | When AWS-LC reports FIPS mode, invokes OpenSSL's configured indicator callback if an operation is not approved. If the callback vetoes the result, the provider clears the output and returns an error. |
+| Key generation progress callback | Runs inside AWS-LC's key generation, where AWS-LC's service indicator does not record other operations. Do not call other functionality from a progress callback and expect `fips-indicator` or the indicator callback to report it correctly. |
 | Provider `status` parameter | Reports one after successful provider initialization. AWS-LC terminates the process if a FIPS self-test puts the module into a failure state. |
 | `OSSL_PROVIDER_self_test()` | Runs AWS-LC's known-answer self-tests through `BORINGSSL_self_test()`. In FIPS builds a failure terminates the process; otherwise the result is propagated. |
 | Provider `buildinfo` parameter | Reports the linked AWS-LC version string, including AWS-LC's FIPS build identity when applicable. |
@@ -87,9 +89,9 @@ testable through EVP belongs in the frontend binary instead.
 ### Installing the module
 
 The module links AWS-LC's libcrypto rather than containing it, so installing it means installing
-both. This needs the `ENABLE_DIST_PKG` build, whose suffixed soname and symbol versioning are what
-keep the module's AWS-LC references off OpenSSL's libcrypto. Linux only; elsewhere, run out of the
-build tree.
+both. This needs `ENABLE_DIST_PKG` which supplies the suffixed soname and
+`ENABLE_SYMBOL_VERSIONING` for the `AWS_LC_1.0` version node, which together keep the module's AWS-LC
+references off OpenSSL's libcrypto. Linux only; elsewhere, run out of the build tree.
 
 ```bash
 # Determine where your openssl searches for providers.
@@ -99,6 +101,7 @@ MODULES_DIR="$("${OPENSSL_ROOT}/bin/openssl" version -m | sed 's/^MODULESDIR: //
 export AWSLC_ROOT="${PWD}/build/install"
 cmake -GNinja -Bbuild -DCMAKE_BUILD_TYPE=Release \
   -DBUILD_SHARED_LIBS=ON -DENABLE_DIST_PKG=ON \
+  -DENABLE_SYMBOL_VERSIONING=ON -DSYMBOL_VERSION_NAMESPACE=AWS_LC \
   -DBUILD_AWSLC_PROVIDER=ON -DOPENSSL_ROOT_DIR="${OPENSSL_ROOT}" \
   -DAWSLC_PROVIDER_MODULESDIR="${MODULES_DIR}" \
   -DCMAKE_INSTALL_PREFIX="${AWSLC_ROOT}"

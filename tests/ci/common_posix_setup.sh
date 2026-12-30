@@ -21,14 +21,13 @@ echo BUILD_ROOT="$BUILD_ROOT"
 
 INTEGRATION_FAILURE_FILE="${SRC_ROOT}/integration-failure.txt"
 
-# Create the failure artifact with the integration name, optional version, and AWS-LC commit.
+# Create the failure artifact with the integration name and optional version.
 # Example: run_python_integration.sh 3.13 records "python<TAB>3.13".
 function record_integration() {
   local runner="${1##*/}"
   local integration="${runner#run_}"
   integration="${integration%_integration.sh}"
-  printf '%s\t%s\nawslc_sha=%s\n' \
-    "${integration}" "${2:-}" "${GITHUB_SHA:-}" > "${INTEGRATION_FAILURE_FILE}"
+  printf '%s\t%s\n' "${integration}" "${2:-}" > "${INTEGRATION_FAILURE_FILE}"
 }
 
 # Publish an AWS-LC CloudWatch metric, tolerating the absence of credentials.
@@ -90,7 +89,7 @@ else
   CMAKE_COMMAND="cmake"
 fi
 
-function run_build {
+function configure_build {
   local cflags=("$@")
   rm -rf "${BUILD_ROOT:?}"
   mkdir -p "$BUILD_ROOT"
@@ -114,12 +113,16 @@ function run_build {
   fi
 
   ${CMAKE_COMMAND} "${cflags[@]}" "$SRC_ROOT"
-  $BUILD_COMMAND
   cd "$SRC_ROOT"
 }
 
 function run_cmake_custom_target {
   $BUILD_COMMAND -C "$BUILD_ROOT" "$@"
+}
+
+function run_build {
+  configure_build "$@"
+  run_cmake_custom_target
 }
 
 function build_and_test {

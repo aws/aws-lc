@@ -156,6 +156,8 @@ s/ dec  / decq /g
 s/ imul  / imulq /g
 s/ inc  / incq /g
 s/ lea  / leaq /g
+# A store from an 8-bit register, "mov [mem], dl" -> "movb %dl, mem"
+s/ mov( +)%(al|bl|cl|dl|r8b|r9b|r1[0-5]b),/ movb\1%\2,/
 s/ mov  / movq /g
 s/ movabs  / movabsq /g
 s/ mul  / mulq /g

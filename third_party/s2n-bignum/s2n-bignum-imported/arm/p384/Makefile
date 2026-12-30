@@ -39,13 +39,29 @@ OBJ = bignum_add_p384.o \
       bignum_montmul_p384_alt.o \
       bignum_montsqr_p384.o \
       bignum_montsqr_p384_alt.o \
+      bignum_mul_p384.o \
+      bignum_mul_p384_alt.o \
       bignum_mux_6.o \
       bignum_neg_p384.o \
       bignum_nonzero_6.o \
       bignum_optneg_p384.o \
+      bignum_sqr_p384.o \
+      bignum_sqr_p384_alt.o \
       bignum_sub_p384.o \
       bignum_tomont_p384.o \
       bignum_triple_p384.o \
+      p384_jadd.o \
+      p384_jadd_alt.o \
+      p384_jdouble.o \
+      p384_jdouble_alt.o \
+      p384_jmixadd.o \
+      p384_jmixadd_alt.o \
+      p384_jscalarmul.o \
+      p384_jscalarmul_alt.o \
+      p384_jscalarmulbase.o \
+      p384_jscalarmulbase_alt.o \
+      p384_jscalarmuldouble_VARIABLE_TIME.o \
+      p384_jscalarmuldouble_VARIABLE_TIME_alt.o \
       p384_montjadd.o \
       p384_montjadd_alt.o \
       p384_montjdouble.o \
@@ -53,7 +69,11 @@ OBJ = bignum_add_p384.o \
       p384_montjmixadd.o \
       p384_montjmixadd_alt.o \
       p384_montjscalarmul.o \
-      p384_montjscalarmul_alt.o
+      p384_montjscalarmul_alt.o \
+      p384_montjscalarmulbase.o \
+      p384_montjscalarmulbase_alt.o \
+      p384_montjscalarmuldouble_VARIABLE_TIME.o \
+      p384_montjscalarmuldouble_VARIABLE_TIME_alt.o
 
 %.o : %.S ; $(CC) -E -I../../include $< | $(GAS) -o $@ -
 

@@ -28,6 +28,30 @@
     (defined(OPENSSL_X86_64) || defined(OPENSSL_AARCH64))                 && \
     !defined(OPENSSL_SMALL) && !defined(BORINGSSL_SHARED_LIBRARY)
 
+// On x86-64 these entry points are C dispatchers, so a CHECK_ABI through one
+// only instruments the implementation this machine happens to select. These
+// macros instrument every implementation that was built and can run here. On
+// other platforms there is just the one function.
+#if defined(OPENSSL_X86_64) && !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_ADX_AVX2)
+#define CHECK_ABI_IMPLS(name, suffix, capable, ...) \
+  do {                                              \
+    CHECK_ABI(name##_nohw, __VA_ARGS__);            \
+    if (capable) {                                  \
+      CHECK_ABI(name##_##suffix, __VA_ARGS__);      \
+    }                                               \
+  } while (0)
+#elif defined(OPENSSL_X86_64)
+#define CHECK_ABI_IMPLS(name, suffix, capable, ...) \
+  CHECK_ABI(name##_nohw, __VA_ARGS__)
+#else
+#define CHECK_ABI_IMPLS(name, suffix, capable, ...) CHECK_ABI(name, __VA_ARGS__)
+#endif
+
+#define CHECK_ABI_ADX(name, ...) \
+  CHECK_ABI_IMPLS(name, adx, bn_mulx_adx_capable(), __VA_ARGS__)
+#define CHECK_ABI_AVX2(name, ...) \
+  CHECK_ABI_IMPLS(name, avx2, CRYPTO_is_AVX2_capable(), __VA_ARGS__)
+
 TEST(P256_NistzTest, SelectW5) {
   // Fill a table with some garbage input.
   stack_align_type buffer_table[64 + (sizeof(P256_POINT) * 16)];
@@ -59,7 +83,7 @@ TEST(P256_NistzTest, SelectW5) {
   // This is a constant-time function, so it is only necessary to instrument one
   // index for ABI checking.
   P256_POINT val;
-  CHECK_ABI(ecp_nistz256_select_w5, &val, aligned_table, 7);
+  CHECK_ABI_AVX2(ecp_nistz256_select_w5, &val, aligned_table, 7);
 }
 
 TEST(P256_NistzTest, SelectW7) {
@@ -91,7 +115,7 @@ TEST(P256_NistzTest, SelectW7) {
   // This is a constant-time function, so it is only necessary to instrument one
   // index for ABI checking.
   P256_POINT_AFFINE val;
-  CHECK_ABI(ecp_nistz256_select_w7, &val, aligned_table, 42);
+  CHECK_ABI_AVX2(ecp_nistz256_select_w7, &val, aligned_table, 42);
 }
 
 static std::string FieldElementToString(const BN_ULONG a[P256_LIMBS]) {
@@ -517,14 +541,14 @@ TEST(P256_NistzTest, ABI) {
   // These functions are all constant-time, so it is only necessary to
   // instrument one call each for ABI checking.
   CHECK_ABI(ecp_nistz256_neg, b, a);
-  CHECK_ABI(ecp_nistz256_mul_mont, c, a, b);
-  CHECK_ABI(ecp_nistz256_sqr_mont, c, a);
+  CHECK_ABI_ADX(ecp_nistz256_mul_mont, c, a, b);
+  CHECK_ABI_ADX(ecp_nistz256_sqr_mont, c, a);
   CHECK_ABI(ecp_nistz256_from_mont, c, a);
-  CHECK_ABI(ecp_nistz256_ord_mul_mont, c, a, b);
+  CHECK_ABI_ADX(ecp_nistz256_ord_mul_mont, c, a, b);
 
   // Check a few different loop counts.
-  CHECK_ABI(ecp_nistz256_ord_sqr_mont, b, a, 1);
-  CHECK_ABI(ecp_nistz256_ord_sqr_mont, b, a, 3);
+  CHECK_ABI_ADX(ecp_nistz256_ord_sqr_mont, b, a, 1);
+  CHECK_ABI_ADX(ecp_nistz256_ord_sqr_mont, b, a, 3);
 
   // Point addition has some special cases around infinity and doubling. Test a
   // few different scenarios.
@@ -552,16 +576,19 @@ TEST(P256_NistzTest, ABI) {
   };
 
   P256_POINT p;
-  CHECK_ABI(ecp_nistz256_point_add, &p, &kA, &kB);
-  CHECK_ABI(ecp_nistz256_point_add, &p, &kA, &kA);
-  OPENSSL_memcpy(&p, &kA, sizeof(P256_POINT));
-  ecp_nistz256_neg(p.Y, p.Y);
-  CHECK_ABI(ecp_nistz256_point_add, &p, &kA, &p);  // A + -A
-  CHECK_ABI(ecp_nistz256_point_add, &p, &kA, &kInfinity);
-  CHECK_ABI(ecp_nistz256_point_add, &p, &kInfinity, &kA);
-  CHECK_ABI(ecp_nistz256_point_add, &p, &kInfinity, &kInfinity);
-  CHECK_ABI(ecp_nistz256_point_double, &p, &kA);
-  CHECK_ABI(ecp_nistz256_point_double, &p, &kInfinity);
+  CHECK_ABI_ADX(ecp_nistz256_point_add, &p, &kA, &kB);
+  CHECK_ABI_ADX(ecp_nistz256_point_add, &p, &kA, &kA);
+  // A + -A. Kept out of |p| so that each implementation gets this input, not
+  // the previous one's result.
+  P256_POINT neg_a;
+  OPENSSL_memcpy(&neg_a, &kA, sizeof(P256_POINT));
+  ecp_nistz256_neg(neg_a.Y, neg_a.Y);
+  CHECK_ABI_ADX(ecp_nistz256_point_add, &p, &kA, &neg_a);
+  CHECK_ABI_ADX(ecp_nistz256_point_add, &p, &kA, &kInfinity);
+  CHECK_ABI_ADX(ecp_nistz256_point_add, &p, &kInfinity, &kA);
+  CHECK_ABI_ADX(ecp_nistz256_point_add, &p, &kInfinity, &kInfinity);
+  CHECK_ABI_ADX(ecp_nistz256_point_double, &p, &kA);
+  CHECK_ABI_ADX(ecp_nistz256_point_double, &p, &kInfinity);
 
   static const P256_POINT_AFFINE kC = {
       {TOBN(0x7e3ad339, 0xfb3fa5f0), TOBN(0x559d669d, 0xe3a047b2),
@@ -575,10 +602,11 @@ TEST(P256_NistzTest, ABI) {
     {TOBN(0, 0), TOBN(0, 0), TOBN(0, 0), TOBN(0, 0)},
   };
 
-  CHECK_ABI(ecp_nistz256_point_add_affine, &p, &kA, &kC);
-  CHECK_ABI(ecp_nistz256_point_add_affine, &p, &kA, &kInfinityAffine);
-  CHECK_ABI(ecp_nistz256_point_add_affine, &p, &kInfinity, &kInfinityAffine);
-  CHECK_ABI(ecp_nistz256_point_add_affine, &p, &kInfinity, &kC);
+  CHECK_ABI_ADX(ecp_nistz256_point_add_affine, &p, &kA, &kC);
+  CHECK_ABI_ADX(ecp_nistz256_point_add_affine, &p, &kA, &kInfinityAffine);
+  CHECK_ABI_ADX(ecp_nistz256_point_add_affine, &p, &kInfinity,
+                &kInfinityAffine);
+  CHECK_ABI_ADX(ecp_nistz256_point_add_affine, &p, &kInfinity, &kC);
 }
 
 #endif /* !defined(OPENSSL_NO_ASM) && !defined(MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX) && \

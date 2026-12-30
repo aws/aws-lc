@@ -705,6 +705,7 @@ gcm_init_avx:
 	_CET_ENDBR
 ___
 if ($avx) {
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 my ($Htbl,$Xip)=@_4args;
 my $HK="%xmm6";
 
@@ -835,13 +836,14 @@ $code.=<<___;
 .cfi_endproc
 .size	gcm_init_avx,.-gcm_init_avx
 ___
-} else {
+$code.="#endif\n#ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
+}
 $code.=<<___;
 	jmp	.L_init_clmul
 .cfi_endproc
 .size	gcm_init_avx,.-gcm_init_avx
 ___
-}
+$code.="#endif\n" if ($avx);
 
 $code.=<<___;
 .globl	gcm_gmult_avx
@@ -864,6 +866,7 @@ gcm_ghash_avx:
 	_CET_ENDBR
 ___
 if ($avx) {
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 my ($Xip,$Htbl,$inp,$len)=@_4args;
 my ($Xlo,$Xhi,$Xmi,
     $Zlo,$Zhi,$Zmi,
@@ -1287,13 +1290,14 @@ $code.=<<___;
 .seh_endproc
 .size	gcm_ghash_avx,.-gcm_ghash_avx
 ___
-} else {
+$code.="#endif\n#ifdef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
+}
 $code.=<<___;
 	jmp	.L_ghash_clmul
 .cfi_endproc
 .size	gcm_ghash_avx,.-gcm_ghash_avx
 ___
-}
+$code.="#endif\n" if ($avx);
 
 $code.=<<___;
 .section .rodata

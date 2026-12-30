@@ -120,6 +120,12 @@ int PKCS1_MGF1(uint8_t *out, size_t len, const uint8_t *seed, size_t seed_len,
   EVP_MD_CTX_init(&ctx);
 
   size_t md_len = EVP_MD_size(md);
+  // MGF1 must produce bytes on each iteration. In particular, EVP_md_null
+  // successfully hashes to zero bytes and would otherwise prevent progress.
+  if (md_len == 0) {
+    OPENSSL_PUT_ERROR(RSA, RSA_R_UNKNOWN_ALGORITHM_TYPE);
+    goto err;
+  }
 
   for (uint32_t i = 0; len > 0; i++) {
     uint8_t counter[4];
@@ -204,7 +210,16 @@ int rsa_verify_PKCS1_PSS_mgf1(const RSA *rsa, const uint8_t *mHash,
     goto err;
   }
 
-  unsigned MSBits = (BN_num_bits(rsa->n) - 1) & 0x7;
+  // A zero modulus has no encoded message to inspect, so reject it before
+  // computing |MSBits| and reading |EM[0]|. This mirrors the check in
+  // |RSA_padding_add_PKCS1_PSS_mgf1|.
+  const unsigned n_bits = BN_num_bits(rsa->n);
+  if (n_bits == 0) {
+    OPENSSL_PUT_ERROR(RSA, RSA_R_EMPTY_PUBLIC_KEY);
+    goto err;
+  }
+
+  unsigned MSBits = (n_bits - 1) & 0x7;
   size_t emLen = RSA_size(rsa);
   if (EM[0] & (0xFF << MSBits)) {
     OPENSSL_PUT_ERROR(RSA, RSA_R_FIRST_OCTET_INVALID);

@@ -16,8 +16,6 @@
 extern "C" {
 #endif
 
-#define AWSLC_PROV_DIGEST_OPERATION_DESCRIPTION "digest"
-
 // Reported through OSSL_DIGEST_PARAM_XOF and OSSL_DIGEST_PARAM_ALGID_ABSENT.
 #define AWSLC_PROV_DIGEST_FLAG_XOF 0x0001
 #define AWSLC_PROV_DIGEST_FLAG_ALGID_ABSENT 0x0002
@@ -69,6 +67,14 @@ int awslc_prov_digest_get_params(OSSL_PARAM params[], size_t block_size,
 
 #define AWSLC_PROV_DECLARE_DIGEST_TABLE(algorithm) \
   extern const OSSL_DISPATCH awslc_prov_##algorithm##_functions[]
+
+// frontend/operations/digests/sha2.c
+AWSLC_PROV_DECLARE_DIGEST_TABLE(sha224);
+AWSLC_PROV_DECLARE_DIGEST_TABLE(sha256);
+AWSLC_PROV_DECLARE_DIGEST_TABLE(sha384);
+AWSLC_PROV_DECLARE_DIGEST_TABLE(sha512);
+AWSLC_PROV_DECLARE_DIGEST_TABLE(sha512_224);
+AWSLC_PROV_DECLARE_DIGEST_TABLE(sha512_256);
 
 #if defined(__cplusplus)
 }  // extern "C"

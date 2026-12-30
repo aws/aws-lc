@@ -40,11 +40,14 @@ static void __asan_unpoison_memory_region(const void *addr, size_t size) {}
 // always know in BoringSSL), the malloc implementation can save work. We cannot
 // depend on |sdallocx| being available, however, so it's a weak symbol.
 //
-// This will always be safe, but will only be overridden if the malloc
-// implementation is statically linked with BoringSSL. So, if |sdallocx| is
-// provided in, say, libc.so, we still won't use it because that's dynamically
-// linked. This isn't an ideal result, but its helps in some cases.
+// This is opt-in: BORINGSSL_DETECT_SDALLOCX must be defined when compiling
+// AWS-LC. The weak symbol binds to any |sdallocx| in the process, so whoever
+// opts in must ensure that it is part of the same allocator as |malloc|.
+#if defined(BORINGSSL_DETECT_SDALLOCX)
 WEAK_SYMBOL_FUNC(void, sdallocx, (void *ptr, size_t size, int flags))
+#else
+static void (*const sdallocx)(void *ptr, size_t size, int flags) = NULL;
+#endif
 
 // The following four functions can be defined to override default heap
 // allocation and freeing. If defined, it is the responsibility of

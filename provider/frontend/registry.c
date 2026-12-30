@@ -5,7 +5,9 @@
 #include <openssl/core_dispatch.h>
 
 #include "boundary/names.h"
-#include "frontend/operations/sha2.h"
+#include "frontend/operations/ciphers/ciphers.h"
+#include "frontend/operations/digests/digests.h"
+#include "frontend/operations/rsa.h"
 #include "frontend/provider.h"
 
 // A macro for defining algorithm rows for the OpenSSL provider dispatch table.
@@ -21,9 +23,8 @@
 #define AWSLC_PROV_ALG(names, property_definition, algorithm, description) \
   {names, property_definition, awslc_prov_##algorithm##_functions, description},
 
-// The digest rows, expanded once per table below. |fips_property_definition| is
-// given to every algorithm AWS-LC can approve; a row AWS-LC can never approve
-// uses AWSLC_PROV_PROPERTIES directly.
+// |fips_property_definition| is given to every algorithm AWS-LC can approve;
+// a row AWS-LC can never approve uses AWSLC_PROV_PROPERTIES directly.
 #define AWSLC_PROV_DIGESTS(fips_property_definition)                           \
   AWSLC_PROV_ALG(AWSLC_PROV_NAMES_SHA2_224, fips_property_definition,          \
                  sha224, "AWS-LC SHA2-224 implementation")                     \
@@ -45,6 +46,58 @@ static const OSSL_ALGORITHM awslc_prov_digests[] = {
     AWSLC_PROV_DIGESTS(AWSLC_PROV_PROPERTIES)
     {NULL, NULL, NULL, NULL}};
 
+#define AWSLC_PROV_CIPHERS(fips_property_definition)                           \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_256_ECB, fips_property_definition,       \
+                 aes_256_ecb, "AWS-LC AES-256-ECB implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_192_ECB, fips_property_definition,       \
+                 aes_192_ecb, "AWS-LC AES-192-ECB implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_128_ECB, fips_property_definition,       \
+                 aes_128_ecb, "AWS-LC AES-128-ECB implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_256_CBC, fips_property_definition,       \
+                 aes_256_cbc, "AWS-LC AES-256-CBC implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_192_CBC, fips_property_definition,       \
+                 aes_192_cbc, "AWS-LC AES-192-CBC implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_128_CBC, fips_property_definition,       \
+                 aes_128_cbc, "AWS-LC AES-128-CBC implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_256_CTR, fips_property_definition,       \
+                 aes_256_ctr, "AWS-LC AES-256-CTR implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_192_CTR, fips_property_definition,       \
+                 aes_192_ctr, "AWS-LC AES-192-CTR implementation")             \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_AES_128_CTR, fips_property_definition,       \
+                 aes_128_ctr, "AWS-LC AES-128-CTR implementation")
+
+static const OSSL_ALGORITHM awslc_prov_ciphers_fips[] = {
+    AWSLC_PROV_CIPHERS(AWSLC_PROV_FIPS_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+static const OSSL_ALGORITHM awslc_prov_ciphers[] = {
+    AWSLC_PROV_CIPHERS(AWSLC_PROV_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+
+#define AWSLC_PROV_KEYMGMT(fips_property_definition)                           \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_RSA, fips_property_definition,               \
+                 rsa_keymgmt, "AWS-LC RSA implementation")                     \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_RSA_PSS, fips_property_definition,           \
+                 rsa_pss_keymgmt, "AWS-LC RSA-PSS implementation")
+
+static const OSSL_ALGORITHM awslc_prov_keymgmt_fips[] = {
+    AWSLC_PROV_KEYMGMT(AWSLC_PROV_FIPS_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+static const OSSL_ALGORITHM awslc_prov_keymgmt[] = {
+    AWSLC_PROV_KEYMGMT(AWSLC_PROV_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+
+// The signature rows, expanded the same way.
+#define AWSLC_PROV_SIGNATURES(fips_property_definition)                        \
+  AWSLC_PROV_ALG(AWSLC_PROV_NAMES_RSA, fips_property_definition,               \
+                 rsa_signature, "AWS-LC RSA implementation")
+
+static const OSSL_ALGORITHM awslc_prov_signatures_fips[] = {
+    AWSLC_PROV_SIGNATURES(AWSLC_PROV_FIPS_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+static const OSSL_ALGORITHM awslc_prov_signatures[] = {
+    AWSLC_PROV_SIGNATURES(AWSLC_PROV_PROPERTIES)
+    {NULL, NULL, NULL, NULL}};
+
 const OSSL_ALGORITHM *awslc_prov_query_operation(void *provctx,
                                                  int operation_id,
                                                  int *no_store) {
@@ -57,6 +110,15 @@ const OSSL_ALGORITHM *awslc_prov_query_operation(void *provctx,
     case OSSL_OP_DIGEST:
       return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_digests_fips
                                              : awslc_prov_digests;
+    case OSSL_OP_CIPHER:
+      return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_ciphers_fips
+                                             : awslc_prov_ciphers;
+    case OSSL_OP_KEYMGMT:
+      return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_keymgmt_fips
+                                             : awslc_prov_keymgmt;
+    case OSSL_OP_SIGNATURE:
+      return awslc_prov_ctx_is_fips(provctx) ? awslc_prov_signatures_fips
+                                             : awslc_prov_signatures;
     default:
       // Returning NULL is what lets the fetch fall through to another provider
       // rather than fail, so every class we do not serve must land here.

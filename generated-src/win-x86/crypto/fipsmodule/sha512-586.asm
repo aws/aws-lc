@@ -11,11 +11,10 @@ section	.text	code align=64
 %else
 section	.text	code
 %endif
-;extern	_OPENSSL_ia32cap_P
-global	_sha512_block_data_order
+global	_sha512_block_data_order_sse2
 align	16
-_sha512_block_data_order:
-L$_sha512_block_data_order_begin:
+_sha512_block_data_order_sse2:
+L$_sha512_block_data_order_sse2_begin:
 	push	ebp
 	push	ebx
 	push	esi
@@ -27,7 +26,7 @@ L$_sha512_block_data_order_begin:
 	call	L$000pic_point
 L$000pic_point:
 	pop	ebp
-	lea	ebp,[(L$001K512-L$000pic_point)+ebp]
+	lea	ebp,[(L$K512-L$000pic_point)+ebp]
 	sub	esp,16
 	and	esp,-64
 	shl	eax,7
@@ -36,28 +35,18 @@ L$000pic_point:
 	mov	DWORD [4+esp],edi
 	mov	DWORD [8+esp],eax
 	mov	DWORD [12+esp],ebx
-	lea	edx,[_OPENSSL_ia32cap_P]
-	mov	ecx,DWORD [edx]
-	test	ecx,67108864
-	jz	NEAR L$002loop_x86
-	mov	edx,DWORD [4+edx]
 	movq	mm0,[esi]
-	and	ecx,16777216
 	movq	mm1,[8+esi]
-	and	edx,512
 	movq	mm2,[16+esi]
-	or	ecx,edx
 	movq	mm3,[24+esi]
 	movq	mm4,[32+esi]
 	movq	mm5,[40+esi]
 	movq	mm6,[48+esi]
 	movq	mm7,[56+esi]
-	cmp	ecx,16777728
-	je	NEAR L$003SSSE3
 	sub	esp,80
-	jmp	NEAR L$004loop_sse2
+	jmp	NEAR L$001loop_sse2
 align	16
-L$004loop_sse2:
+L$001loop_sse2:
 	movq	[8+esp],mm1
 	movq	[16+esp],mm2
 	movq	[24+esp],mm3
@@ -72,9 +61,9 @@ L$004loop_sse2:
 	mov	edx,15
 	bswap	eax
 	bswap	ebx
-	jmp	NEAR L$00500_14_sse2
+	jmp	NEAR L$00200_14_sse2
 align	16
-L$00500_14_sse2:
+L$00200_14_sse2:
 	movd	mm1,eax
 	mov	eax,DWORD [edi]
 	movd	mm7,ebx
@@ -135,7 +124,7 @@ L$00500_14_sse2:
 	paddq	mm3,mm6
 	movq	mm6,[48+esp]
 	dec	edx
-	jnz	NEAR L$00500_14_sse2
+	jnz	NEAR L$00200_14_sse2
 	movd	mm1,eax
 	movd	mm7,ebx
 	punpckldq	mm7,mm1
@@ -191,9 +180,9 @@ L$00500_14_sse2:
 	paddq	mm3,mm6
 	pxor	mm0,mm0
 	mov	edx,32
-	jmp	NEAR L$00616_79_sse2
+	jmp	NEAR L$00316_79_sse2
 align	16
-L$00616_79_sse2:
+L$00316_79_sse2:
 	movq	mm5,[88+esp]
 	movq	mm1,mm7
 	psrlq	mm7,1
@@ -347,7 +336,7 @@ L$00616_79_sse2:
 	paddq	mm0,mm6
 	add	ebp,8
 	dec	edx
-	jnz	NEAR L$00616_79_sse2
+	jnz	NEAR L$00316_79_sse2
 	paddq	mm0,mm3
 	movq	mm1,[8+esp]
 	movq	mm3,[24+esp]
@@ -375,7 +364,7 @@ L$00616_79_sse2:
 	lea	esp,[eax*1+esp]
 	sub	ebp,eax
 	cmp	edi,DWORD [88+esp]
-	jb	NEAR L$004loop_sse2
+	jb	NEAR L$001loop_sse2
 	mov	esp,DWORD [92+esp]
 	emms
 	pop	edi
@@ -383,8 +372,122 @@ L$00616_79_sse2:
 	pop	ebx
 	pop	ebp
 	ret
-align	32
-L$003SSSE3:
+align	64
+L$K512:
+dd	3609767458,1116352408
+dd	602891725,1899447441
+dd	3964484399,3049323471
+dd	2173295548,3921009573
+dd	4081628472,961987163
+dd	3053834265,1508970993
+dd	2937671579,2453635748
+dd	3664609560,2870763221
+dd	2734883394,3624381080
+dd	1164996542,310598401
+dd	1323610764,607225278
+dd	3590304994,1426881987
+dd	4068182383,1925078388
+dd	991336113,2162078206
+dd	633803317,2614888103
+dd	3479774868,3248222580
+dd	2666613458,3835390401
+dd	944711139,4022224774
+dd	2341262773,264347078
+dd	2007800933,604807628
+dd	1495990901,770255983
+dd	1856431235,1249150122
+dd	3175218132,1555081692
+dd	2198950837,1996064986
+dd	3999719339,2554220882
+dd	766784016,2821834349
+dd	2566594879,2952996808
+dd	3203337956,3210313671
+dd	1034457026,3336571891
+dd	2466948901,3584528711
+dd	3758326383,113926993
+dd	168717936,338241895
+dd	1188179964,666307205
+dd	1546045734,773529912
+dd	1522805485,1294757372
+dd	2643833823,1396182291
+dd	2343527390,1695183700
+dd	1014477480,1986661051
+dd	1206759142,2177026350
+dd	344077627,2456956037
+dd	1290863460,2730485921
+dd	3158454273,2820302411
+dd	3505952657,3259730800
+dd	106217008,3345764771
+dd	3606008344,3516065817
+dd	1432725776,3600352804
+dd	1467031594,4094571909
+dd	851169720,275423344
+dd	3100823752,430227734
+dd	1363258195,506948616
+dd	3750685593,659060556
+dd	3785050280,883997877
+dd	3318307427,958139571
+dd	3812723403,1322822218
+dd	2003034995,1537002063
+dd	3602036899,1747873779
+dd	1575990012,1955562222
+dd	1125592928,2024104815
+dd	2716904306,2227730452
+dd	442776044,2361852424
+dd	593698344,2428436474
+dd	3733110249,2756734187
+dd	2999351573,3204031479
+dd	3815920427,3329325298
+dd	3928383900,3391569614
+dd	566280711,3515267271
+dd	3454069534,3940187606
+dd	4000239992,4118630271
+dd	1914138554,116418474
+dd	2731055270,174292421
+dd	3203993006,289380356
+dd	320620315,460393269
+dd	587496836,685471733
+dd	1086792851,852142971
+dd	365543100,1017036298
+dd	2618297676,1126000580
+dd	3409855158,1288033470
+dd	4234509866,1501505948
+dd	987167468,1607167915
+dd	1246189591,1816402316
+dd	67438087,66051
+dd	202182159,134810123
+global	_sha512_block_data_order_ssse3
+align	16
+_sha512_block_data_order_ssse3:
+L$_sha512_block_data_order_ssse3_begin:
+	push	ebp
+	push	ebx
+	push	esi
+	push	edi
+	mov	esi,DWORD [20+esp]
+	mov	edi,DWORD [24+esp]
+	mov	eax,DWORD [28+esp]
+	mov	ebx,esp
+	call	L$004pic_point
+L$004pic_point:
+	pop	ebp
+	lea	ebp,[(L$K512-L$004pic_point)+ebp]
+	sub	esp,16
+	and	esp,-64
+	shl	eax,7
+	add	eax,edi
+	mov	DWORD [esp],esi
+	mov	DWORD [4+esp],edi
+	mov	DWORD [8+esp],eax
+	mov	DWORD [12+esp],ebx
+	movq	mm0,[esi]
+	movq	mm1,[8+esi]
+	movq	mm2,[16+esi]
+	movq	mm3,[24+esi]
+	movq	mm4,[32+esi]
+	movq	mm5,[40+esi]
+	movq	mm6,[48+esi]
+	movq	mm7,[56+esi]
 	lea	edx,[esp-64]
 	sub	esp,256
 	movdqa	xmm1,[640+ebp]
@@ -441,7 +544,7 @@ db	102,15,56,0,248
 	movdqa	[edx-16],xmm2
 	nop
 align	32
-L$007loop_ssse3:
+L$005loop_ssse3:
 	movdqa	xmm2,[16+edx]
 	movdqa	[48+edx],xmm3
 	lea	ebp,[128+ebp]
@@ -458,9 +561,9 @@ L$007loop_ssse3:
 	pxor	mm2,mm1
 	movq	[56+esp],mm7
 	pxor	mm3,mm3
-	jmp	NEAR L$00800_47_ssse3
+	jmp	NEAR L$00600_47_ssse3
 align	32
-L$00800_47_ssse3:
+L$00600_47_ssse3:
 	movdqa	xmm3,xmm5
 	movdqa	xmm1,xmm2
 db	102,15,58,15,208,8
@@ -1479,7 +1582,7 @@ db	102,15,58,15,211,8
 	movdqa	[edx-16],xmm1
 	lea	ebp,[128+ebp]
 	dec	ecx
-	jnz	NEAR L$00800_47_ssse3
+	jnz	NEAR L$00600_47_ssse3
 	movdqa	xmm1,[ebp]
 	lea	ebp,[ebp-640]
 	movdqu	xmm0,[ebx]
@@ -2291,7 +2394,7 @@ db	102,15,56,0,248
 	movq	[48+esi],mm6
 	movq	[56+esi],mm7
 	cmp	edi,eax
-	jb	NEAR L$007loop_ssse3
+	jb	NEAR L$005loop_ssse3
 	mov	esp,DWORD [76+edx]
 	emms
 	pop	edi
@@ -2299,8 +2402,32 @@ db	102,15,56,0,248
 	pop	ebx
 	pop	ebp
 	ret
+global	_sha512_block_data_order_nohw
 align	16
-L$002loop_x86:
+_sha512_block_data_order_nohw:
+L$_sha512_block_data_order_nohw_begin:
+	push	ebp
+	push	ebx
+	push	esi
+	push	edi
+	mov	esi,DWORD [20+esp]
+	mov	edi,DWORD [24+esp]
+	mov	eax,DWORD [28+esp]
+	mov	ebx,esp
+	call	L$007pic_point
+L$007pic_point:
+	pop	ebp
+	lea	ebp,[(L$K512-L$007pic_point)+ebp]
+	sub	esp,16
+	and	esp,-64
+	shl	eax,7
+	add	eax,edi
+	mov	DWORD [esp],esi
+	mov	DWORD [4+esp],edi
+	mov	DWORD [8+esp],eax
+	mov	DWORD [12+esp],ebx
+align	16
+L$008loop_x86:
 	mov	eax,DWORD [edi]
 	mov	ebx,DWORD [4+edi]
 	mov	ecx,DWORD [8+edi]
@@ -2740,104 +2867,18 @@ L$01016_79_x86:
 	add	esp,840
 	sub	ebp,640
 	cmp	edi,DWORD [8+esp]
-	jb	NEAR L$002loop_x86
+	jb	NEAR L$008loop_x86
 	mov	esp,DWORD [12+esp]
 	pop	edi
 	pop	esi
 	pop	ebx
 	pop	ebp
 	ret
-align	64
-L$001K512:
-dd	3609767458,1116352408
-dd	602891725,1899447441
-dd	3964484399,3049323471
-dd	2173295548,3921009573
-dd	4081628472,961987163
-dd	3053834265,1508970993
-dd	2937671579,2453635748
-dd	3664609560,2870763221
-dd	2734883394,3624381080
-dd	1164996542,310598401
-dd	1323610764,607225278
-dd	3590304994,1426881987
-dd	4068182383,1925078388
-dd	991336113,2162078206
-dd	633803317,2614888103
-dd	3479774868,3248222580
-dd	2666613458,3835390401
-dd	944711139,4022224774
-dd	2341262773,264347078
-dd	2007800933,604807628
-dd	1495990901,770255983
-dd	1856431235,1249150122
-dd	3175218132,1555081692
-dd	2198950837,1996064986
-dd	3999719339,2554220882
-dd	766784016,2821834349
-dd	2566594879,2952996808
-dd	3203337956,3210313671
-dd	1034457026,3336571891
-dd	2466948901,3584528711
-dd	3758326383,113926993
-dd	168717936,338241895
-dd	1188179964,666307205
-dd	1546045734,773529912
-dd	1522805485,1294757372
-dd	2643833823,1396182291
-dd	2343527390,1695183700
-dd	1014477480,1986661051
-dd	1206759142,2177026350
-dd	344077627,2456956037
-dd	1290863460,2730485921
-dd	3158454273,2820302411
-dd	3505952657,3259730800
-dd	106217008,3345764771
-dd	3606008344,3516065817
-dd	1432725776,3600352804
-dd	1467031594,4094571909
-dd	851169720,275423344
-dd	3100823752,430227734
-dd	1363258195,506948616
-dd	3750685593,659060556
-dd	3785050280,883997877
-dd	3318307427,958139571
-dd	3812723403,1322822218
-dd	2003034995,1537002063
-dd	3602036899,1747873779
-dd	1575990012,1955562222
-dd	1125592928,2024104815
-dd	2716904306,2227730452
-dd	442776044,2361852424
-dd	593698344,2428436474
-dd	3733110249,2756734187
-dd	2999351573,3204031479
-dd	3815920427,3329325298
-dd	3928383900,3391569614
-dd	566280711,3515267271
-dd	3454069534,3940187606
-dd	4000239992,4118630271
-dd	1914138554,116418474
-dd	2731055270,174292421
-dd	3203993006,289380356
-dd	320620315,460393269
-dd	587496836,685471733
-dd	1086792851,852142971
-dd	365543100,1017036298
-dd	2618297676,1126000580
-dd	3409855158,1288033470
-dd	4234509866,1501505948
-dd	987167468,1607167915
-dd	1246189591,1816402316
-dd	67438087,66051
-dd	202182159,134810123
 db	83,72,65,53,49,50,32,98,108,111,99,107,32,116,114,97
 db	110,115,102,111,114,109,32,102,111,114,32,120,56,54,44,32
 db	67,82,89,80,84,79,71,65,77,83,32,98,121,32,60,97
 db	112,112,114,111,64,111,112,101,110,115,115,108,46,111,114,103
 db	62,0
-segment	.bss
-common	_OPENSSL_ia32cap_P 16
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret
