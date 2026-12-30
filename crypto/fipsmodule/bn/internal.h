@@ -317,11 +317,16 @@ int bn_rand_secret_range(BIGNUM *r, int *out_is_uniform, BN_ULONG min_inclusive,
 // corresponding field in |BN_MONT_CTX|. It returns one if |bn_mul_mont| handles
 // inputs of this size and zero otherwise.
 //
+// |rp| may be equal to |ap| or |bp|, but must not otherwise overlap them, and
+// must not overlap |np|.
+//
 // If at least one of |ap| or |bp| is fully reduced, |rp| will be fully reduced.
 // If neither is fully-reduced, the output may not be either.
 //
-// This function allocates |num| words on the stack, so |num| should be at most
-// |BN_MONTGOMERY_MAX_WORDS|.
+// This function allocates stack space that grows with |num|, so |num| should be
+// at most |BN_MONTGOMERY_MAX_WORDS|. On AArch64, the squaring code, used when
+// |ap| equals |bp| and |num| is a multiple of 8, allocates 2 * |num| words plus
+// 128 bytes; the other AArch64 paths allocate |num| words plus a fixed amount.
 //
 // TODO(davidben): The x86_64 implementation expects a 32-bit input and masks
 // off upper bits. The aarch64 implementation expects a 64-bit input and does

@@ -23,7 +23,9 @@ extern "C" {
 #define AES_BLOCK_SIZE 16
 
 // aes_key_st should be an opaque type, but EVP requires that the size be
-// known.
+// known. Its contents must come from |AES_set_encrypt_key| or
+// |AES_set_decrypt_key|, or be a copy of a key they configured. The functions
+// below rely on the fields those functions set, such as |rounds|.
 struct aes_key_st {
   uint32_t rd_key[4 * (AES_MAXNR + 1)];
   unsigned rounds;
@@ -31,16 +33,20 @@ struct aes_key_st {
 typedef struct aes_key_st AES_KEY;
 
 // AES_set_encrypt_key configures |aeskey| to encrypt with the |bits|-bit key,
-// |key|. |key| must point to |bits|/8 bytes. It returns zero on success and a
-// negative number if |bits| is an invalid AES key size.
+// |key|. |key| must point to |bits|/8 bytes, which must not overlap |aeskey|:
+// some implementations write to |aeskey| before they have read all of |key|.
+// It returns zero on success and a negative number if |bits| is an invalid AES
+// key size.
 //
 // WARNING: this function breaks the usual return value convention.
 OPENSSL_EXPORT int AES_set_encrypt_key(const uint8_t *key, unsigned bits,
                                        AES_KEY *aeskey);
 
 // AES_set_decrypt_key configures |aeskey| to decrypt with the |bits|-bit key,
-// |key|. |key| must point to |bits|/8 bytes. It returns zero on success and a
-// negative number if |bits| is an invalid AES key size.
+// |key|. |key| must point to |bits|/8 bytes, which must not overlap |aeskey|:
+// some implementations write to |aeskey| before they have read all of |key|.
+// It returns zero on success and a negative number if |bits| is an invalid AES
+// key size.
 //
 // WARNING: this function breaks the usual return value convention.
 OPENSSL_EXPORT int AES_set_decrypt_key(const uint8_t *key, unsigned bits,
