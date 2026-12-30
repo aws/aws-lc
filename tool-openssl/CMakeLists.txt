@@ -33,6 +33,7 @@ add_executable(
     rsa.cc
     s_client.cc
     smime.cc
+    smime_util.cc
     tool.cc
     tool_util.cc
     verify.cc
@@ -159,6 +160,7 @@ if(BUILD_TESTING)
         s_client.cc
         s_client_test.cc
         smime.cc
+        smime_util.cc
         smime_test.cc
         test_util.cc
         tool_test.cc
