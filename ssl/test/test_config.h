@@ -210,6 +210,7 @@ struct TestConfig {
   // prioritized over certs defined with |cert_file| and |key_file|.
   std::vector<std::pair<std::string, std::string>> multiple_certs_slot;
   bool no_check_client_certificate_type = false;
+  int private_key_delay_ms = 0;
 
   std::vector<const char*> handshaker_args;
 
