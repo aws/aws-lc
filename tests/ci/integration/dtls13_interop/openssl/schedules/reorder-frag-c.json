@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "hold-first-fragment",
+   "dir": "c2s",
+   "match": {
+    "index": 2
+   },
+   "action": "hold",
+   "after": 1
+  }
+ ]
+}

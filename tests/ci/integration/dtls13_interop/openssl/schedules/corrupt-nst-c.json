@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "corrupt-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 15
+   },
+   "action": "corrupt",
+   "offset": 20
+  }
+ ]
+}

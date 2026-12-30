@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "drop-frag576-s-s2c-f1-d1",
+   "dir": "s2c",
+   "match": {
+    "flight": 1,
+    "in_flight": 1
+   },
+   "action": "drop"
+  }
+ ]
+}

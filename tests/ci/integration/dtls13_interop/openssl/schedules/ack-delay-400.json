@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "delay-ack",
+   "dir": "s2c",
+   "match": {
+    "index": 3
+   },
+   "action": "delay",
+   "ms": 400
+  }
+ ]
+}

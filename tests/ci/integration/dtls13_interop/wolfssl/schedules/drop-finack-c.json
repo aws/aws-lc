@@ -1,0 +1,12 @@
+{
+ "rules": [
+  {
+   "name": "drop-finack-c",
+   "dir": "s2c",
+   "match": {
+    "index": 7
+   },
+   "action": "drop"
+  }
+ ]
+}

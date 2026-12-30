@@ -1,0 +1,15 @@
+{
+ "rules": [
+  {
+   "name": "drop-ku-ack",
+   "dir": "s2c",
+   "match": {
+    "label": "enc:ack?",
+    "min_len": 40,
+    "max_len": 40,
+    "nth": 2
+   },
+   "action": "drop"
+  }
+ ]
+}

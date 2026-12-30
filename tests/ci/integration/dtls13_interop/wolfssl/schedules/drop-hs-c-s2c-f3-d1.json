@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "drop-hs-c-s2c-f3-d1",
+   "dir": "s2c",
+   "match": {
+    "flight": 3,
+    "in_flight": 1
+   },
+   "action": "drop"
+  }
+ ]
+}

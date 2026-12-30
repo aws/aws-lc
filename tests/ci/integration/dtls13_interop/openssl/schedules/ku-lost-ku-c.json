@@ -1,0 +1,15 @@
+{
+ "rules": [
+  {
+   "name": "drop-ku",
+   "dir": "c2s",
+   "match": {
+    "min_len": 35,
+    "max_len": 35,
+    "epoch_bits": 3
+   },
+   "action": "drop",
+   "max": 1
+  }
+ ]
+}

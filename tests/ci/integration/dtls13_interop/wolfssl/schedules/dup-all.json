@@ -1,0 +1,11 @@
+{
+ "rules": [
+  {
+   "name": "dup-all",
+   "dir": "both",
+   "match": {},
+   "action": "dup",
+   "copies": 1
+  }
+ ]
+}

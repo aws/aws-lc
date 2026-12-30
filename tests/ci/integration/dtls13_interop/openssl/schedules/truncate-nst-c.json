@@ -1,0 +1,13 @@
+{
+ "rules": [
+  {
+   "name": "truncate-nst",
+   "dir": "s2c",
+   "match": {
+    "index": 15
+   },
+   "action": "truncate",
+   "to": 12
+  }
+ ]
+}

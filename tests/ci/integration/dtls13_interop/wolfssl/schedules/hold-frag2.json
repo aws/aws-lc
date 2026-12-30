@@ -1,0 +1,14 @@
+{
+ "rules": [
+  {
+   "name": "hold-frag2",
+   "dir": "s2c",
+   "match": {
+    "flight": 2,
+    "in_flight": 2
+   },
+   "action": "hold",
+   "after": 2
+  }
+ ]
+}
