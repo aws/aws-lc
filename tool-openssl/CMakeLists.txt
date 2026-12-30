@@ -32,6 +32,7 @@ add_executable(
     ordered_args.cc
     rsa.cc
     s_client.cc
+    smime.cc
     tool.cc
     tool_util.cc
     verify.cc
@@ -157,6 +158,8 @@ if(BUILD_TESTING)
         rsa_test.cc
         s_client.cc
         s_client_test.cc
+        smime.cc
+        smime_test.cc
         test_util.cc
         tool_test.cc
         tool_util.cc
