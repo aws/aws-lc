@@ -194,6 +194,7 @@ static int pqdsa_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key, CBS
   // Case 2: expandedKey OCTET STRING
   // Case 3: both SEQUENCE {seed, expandedKey}
 
+  int ret = 0;
   if (CBS_peek_asn1_tag(key, CBS_ASN1_CONTEXT_SPECIFIC | 0)) {
     // Case 1: seed [0] OCTET STRING
     CBS seed;
@@ -207,7 +208,7 @@ static int pqdsa_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key, CBS
       return 0;
     }
 
-    return PQDSA_KEY_set_raw_keypair_from_seed(out->pkey.pqdsa_key, &seed);
+    ret = PQDSA_KEY_set_raw_keypair_from_seed(out->pkey.pqdsa_key, &seed);
   } else if (CBS_peek_asn1_tag(key, CBS_ASN1_OCTETSTRING)) {
     // Case 2: expandedKey OCTET STRING
     CBS expanded_key;
@@ -221,7 +222,7 @@ static int pqdsa_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key, CBS
       return 0;
     }
 
-    return PQDSA_KEY_set_raw_private_key(out->pkey.pqdsa_key, &expanded_key);
+    ret = PQDSA_KEY_set_raw_private_key(out->pkey.pqdsa_key, &expanded_key);
   } else if (CBS_peek_asn1_tag(key, CBS_ASN1_SEQUENCE)) {
     // Case 3: both SEQUENCE {seed, expandedKey}
     CBS sequence, seed, expanded_key;
@@ -232,11 +233,32 @@ static int pqdsa_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key, CBS
       return 0;
     }
 
-  return PQDSA_KEY_set_raw_keypair_from_both(out->pkey.pqdsa_key, &seed, &expanded_key);
+    ret = PQDSA_KEY_set_raw_keypair_from_both(out->pkey.pqdsa_key, &seed,
+                                              &expanded_key);
   } else {
     OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
     return 0;
   }
+
+  if (!ret) {
+    return 0;
+  }
+
+  if (pubkey != NULL) {
+    // RFC 5958 OneAsymmetricKey publicKey [1] is an IMPLICIT BIT STRING; the
+    // leading octet encodes unused bits and must be 0 for byte-aligned ML-DSA
+    // public keys.
+    uint8_t padding = 0;
+    if (!CBS_get_u8(pubkey, &padding) || padding != 0 ||
+        out->pkey.pqdsa_key->public_key == NULL ||
+        !CBS_mem_equal(pubkey, out->pkey.pqdsa_key->public_key,
+                       out->pkey.pqdsa_key->pqdsa->public_key_len)) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
+      return 0;
+    }
+  }
+
+  return 1;
 }
 
 static int pqdsa_priv_encode(CBB *out, const EVP_PKEY *pkey) {
