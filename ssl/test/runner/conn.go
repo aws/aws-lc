@@ -24,6 +24,14 @@ import (
 	"golang.org/x/crypto/cryptobyte"
 )
 
+type dtlsRecordInfo struct {
+	typ   recordType
+	epoch uint16
+	// bytesAvailable is the number of additional bytes of plaintext that could
+	// have been added to this record without exceeding the packet limit.
+	bytesAvailable int
+}
+
 // A Conn represents a secured connection.
 // It implements the net.Conn interface.
 type Conn struct {
@@ -94,8 +102,8 @@ type Conn struct {
 
 	// input/output
 	in, out  halfConn     // in.Mutex < out.Mutex
-	rawInput *block       // raw input, right off the wire
-	input    *block       // application record waiting to be read
+	rawInput bytes.Buffer // raw input, right off the wire
+	input    bytes.Buffer // application record waiting to be read
 	hand     bytes.Buffer // handshake record waiting to be read
 
 	// pendingFlight, if PackHandshakeFlight is enabled, is the buffer of
@@ -105,10 +113,14 @@ type Conn struct {
 	// DTLS state
 	sendHandshakeSeq uint16
 	recvHandshakeSeq uint16
-	handMsg          []byte   // pending assembled handshake message
-	handMsgLen       int      // handshake message length, not including the header
-	pendingFragments [][]byte // pending outgoing handshake fragments.
-	pendingPacket    []byte   // pending outgoing packet.
+	handMsg          []byte // pending assembled handshake message
+	handMsgLen       int    // handshake message length, not including the header
+	pendingPacket    []byte // pending outgoing packet.
+	maxPacketLen     int
+
+	previousFlight []DTLSMessage
+	receivedFlight []DTLSMessage
+	nextFlight     []DTLSMessage
 
 	keyUpdateSeen      bool
 	keyUpdateRequested bool
@@ -120,6 +132,20 @@ type Conn struct {
 	// not full for ExpectPackedEncryptedHandshake. If true, no more
 	// handshake data may be received until the next flight or epoch change.
 	seenHandshakePackEnd bool
+
+	// lastRecordInFlight contains information about the previous handshake or
+	// ChangeCipherSpec record from the current flight, or nil if we are not in
+	// the middle of reading a flight from the peer.
+	lastRecordInFlight *dtlsRecordInfo
+
+	// bytesAvailableInPacket is the number of bytes that were still available
+	// in the current DTLS packet, up to a budget of maxPacketLen.
+	bytesAvailableInPacket int
+
+	// skipRecordVersionCheck, if true, causes the DTLS record layer to skip the
+	// record version check, even if the version is known. This is used when
+	// simulating retransmits.
+	skipRecordVersionCheck bool
 
 	// echAccepted indicates whether ECH was accepted for this connection.
 	echAccepted bool
@@ -134,8 +160,7 @@ func (c *Conn) init() {
 	c.out.config = c.config
 	c.in.conn = c
 	c.out.conn = c
-
-	c.out.updateOutSeq()
+	c.maxPacketLen = c.config.Bugs.MaxPacketLength
 }
 
 // Access to net.Conn methods.
@@ -172,28 +197,35 @@ func (c *Conn) SetWriteDeadline(t time.Time) error {
 	return c.conn.SetWriteDeadline(t)
 }
 
+// Arbitrarily cap the number of past epochs to 4. This is far more than is
+// necessary. We set a limit only so tests can freely trigger unboundedly many
+// KeyUpdates.
+const maxEpochs = 4
+
+type epochState struct {
+	epoch                 uint16
+	cipher                any // cipher algorithm
+	recordNumberEncrypter recordNumberEncrypter
+	mac                   macFunction
+	seq                   [8]byte
+}
+
 // A halfConn represents one direction of the record layer
 // connection, either sending or receiving.
 type halfConn struct {
 	sync.Mutex
 
-	err                   error  // first permanent error
-	version               uint16 // protocol version
-	wireVersion           uint16 // wire version
-	isDTLS                bool
-	cipher                interface{} // cipher algorithm
-	recordNumberEncrypter recordNumberEncrypter
-	mac                   macFunction
-	seq                   [8]byte // 64-bit sequence number
-	outSeq                [8]byte // Mapped sequence number
-	bfree                 *block  // list of free blocks
+	err         error  // first permanent error
+	version     uint16 // protocol version
+	wireVersion uint16 // wire version
+	isDTLS      bool
+	epoch       epochState
+	pastEpochs  []epochState
 
-	nextCipher interface{} // next encryption state
-	nextMac    macFunction // next MAC algorithm
-	nextSeq    [6]byte     // next epoch's starting sequence number in DTLS
+	nextEpoch epochState
 
 	// used to save allocating a new buffer for each MAC.
-	inDigestBuf, outDigestBuf []byte
+	macBuf []byte
 
 	trafficSecret []byte
 
@@ -214,6 +246,38 @@ func (hc *halfConn) error() error {
 	return err
 }
 
+func (hc *halfConn) getEpoch(epochValue uint16) (*epochState, bool) {
+	if hc.epoch.epoch == epochValue {
+		return &hc.epoch, true
+	}
+	for i := range hc.pastEpochs {
+		if hc.pastEpochs[i].epoch == epochValue {
+			return &hc.pastEpochs[i], true
+		}
+	}
+	return nil, false
+}
+
+func (hc *halfConn) changeEpoch(epoch epochState) {
+	if len(hc.pastEpochs) < maxEpochs {
+		hc.pastEpochs = append(hc.pastEpochs, hc.epoch)
+	} else {
+		for i := 1; i < len(hc.pastEpochs); i++ {
+			hc.pastEpochs[i-1] = hc.pastEpochs[i]
+		}
+		hc.pastEpochs[len(hc.pastEpochs)-1] = hc.epoch
+	}
+	hc.epoch = epoch
+}
+
+func (hc *halfConn) newEpochState(epoch uint16, cipher any, mac macFunction) epochState {
+	ret := epochState{epoch: epoch, cipher: cipher, mac: mac}
+	if hc.isDTLS {
+		binary.BigEndian.PutUint16(ret.seq[:2], epoch)
+	}
+	return ret
+}
+
 // prepareCipherSpec sets the encryption and MAC states
 // that a subsequent changeCipherSpec will use.
 func (hc *halfConn) prepareCipherSpec(version uint16, cipher interface{}, mac macFunction) {
@@ -223,76 +287,70 @@ func (hc *halfConn) prepareCipherSpec(version uint16, cipher interface{}, mac ma
 		panic("TLS: unknown version")
 	}
 	hc.version = protocolVersion
-	hc.nextCipher = cipher
-	hc.nextMac = mac
+	epoch := hc.epoch.epoch + 1
+	if epoch == 0 {
+		panic("TLS: epoch overflow")
+	}
+	hc.nextEpoch = hc.newEpochState(epoch, cipher, mac)
 }
 
 // changeCipherSpec changes the encryption and MAC states
 // to the ones previously passed to prepareCipherSpec.
-func (hc *halfConn) changeCipherSpec(config *Config) error {
-	if hc.nextCipher == nil {
+func (hc *halfConn) changeCipherSpec() error {
+	if hc.nextEpoch.cipher == nil {
 		return alertInternalError
 	}
-	hc.cipher = hc.nextCipher
-	hc.mac = hc.nextMac
-	hc.nextCipher = nil
-	hc.nextMac = nil
-	hc.config = config
-	hc.incEpoch()
+	hc.changeEpoch(hc.nextEpoch)
+	hc.nextEpoch = epochState{}
 
-	if config.Bugs.NullAllCiphers {
-		hc.cipher = nullCipher{}
-		hc.mac = nil
+	if hc.config.Bugs.NullAllCiphers {
+		hc.epoch.cipher = nullCipher{}
+		hc.epoch.mac = nil
 	}
 	return nil
 }
 
 // useTrafficSecret sets the current cipher state for TLS 1.3.
-func (hc *halfConn) useTrafficSecret(version uint16, suite *cipherSuite, secret []byte, side trafficDirection, level encryptionLevel) {
+func (hc *halfConn) useTrafficSecret(version uint16, suite *cipherSuite, secret []byte, side trafficDirection, epoch uint16) {
 	hc.wireVersion = version
 	protocolVersion, ok := wireToVersion(version, hc.isDTLS)
 	if !ok {
 		panic("TLS: unknown version")
 	}
 	hc.version = protocolVersion
-	hc.cipher = deriveTrafficAEAD(version, suite, secret, side, hc.isDTLS)
+	newEpoch := hc.newEpochState(epoch, deriveTrafficAEAD(version, suite, secret, side, hc.isDTLS), nil)
 	if hc.isDTLS && !hc.config.Bugs.NullAllCiphers {
 		sn_key := hkdfExpandLabel(suite.hash(), secret, []byte("sn"), nil, suite.keyLen, hc.isDTLS)
 		switch suite.id {
 		case TLS_CHACHA20_POLY1305_SHA256:
-			hc.recordNumberEncrypter = newChachaRecordNumberEncrypter(sn_key)
+			newEpoch.recordNumberEncrypter = newChachaRecordNumberEncrypter(sn_key)
 		case TLS_AES_128_GCM_SHA256, TLS_AES_256_GCM_SHA384:
-			hc.recordNumberEncrypter = newAESRecordNumberEncrypter(sn_key)
+			newEpoch.recordNumberEncrypter = newAESRecordNumberEncrypter(sn_key)
 		default:
 			panic("Cipher suite does not support TLS 1.3")
 		}
 	}
 	if hc.config.Bugs.NullAllCiphers {
-		hc.cipher = nullCipher{}
+		newEpoch.cipher = nullCipher{}
 	}
 	hc.trafficSecret = secret
-	if hc.isDTLS && protocolVersion == VersionTLS13 {
-		hc.setEpoch(uint16(level))
-	} else {
-		hc.incEpoch()
-	}
+	hc.changeEpoch(newEpoch)
 }
 
 // resetCipher resets the cipher state back to no encryption to be able
 // to send an unencrypted ClientHello in response to HelloRetryRequest
 // after 0-RTT data was rejected.
 func (hc *halfConn) resetCipher() {
-	// In all cases, the cipher is set to nil so that second ClientHello
-	// will be sent with no encryption (instead of with early data keys).
-	hc.cipher = nil
-	// TODO(crbug.com/42290594): When handling 0-RTT rejections in DTLS, we
-	// need to reset the epoch to 0 and reset the sequence number to where
-	// it was prior to sending early data (this is different than resetting
-	// it to 0).
+	initialEpoch, ok := hc.getEpoch(0)
+	if !ok {
+		panic("tls: could not find initial epoch")
+	}
+	hc.epoch = *initialEpoch
+	hc.pastEpochs = nil
 }
 
 // incSeq increments the sequence number.
-func (hc *halfConn) incSeq(isOutgoing bool) {
+func (hc *halfConn) incSeq(epoch *epochState) {
 	limit := 0
 	increment := uint64(1)
 	if hc.isDTLS {
@@ -300,8 +358,8 @@ func (hc *halfConn) incSeq(isOutgoing bool) {
 		limit = 2
 	}
 	for i := 7; i >= limit; i-- {
-		increment += uint64(hc.seq[i])
-		hc.seq[i] = byte(increment)
+		increment += uint64(epoch.seq[i])
+		epoch.seq[i] = byte(increment)
 		increment >>= 8
 	}
 
@@ -311,101 +369,49 @@ func (hc *halfConn) incSeq(isOutgoing bool) {
 	if increment != 0 {
 		panic("TLS: sequence number wraparound")
 	}
-
-	hc.updateOutSeq()
 }
 
-// incNextSeq increments the starting sequence number for the next epoch.
-func (hc *halfConn) incNextSeq() {
-	for i := len(hc.nextSeq) - 1; i >= 0; i-- {
-		hc.nextSeq[i]++
-		if hc.nextSeq[i] != 0 {
-			return
-		}
+func (hc *halfConn) sequenceNumberForOutput(epoch *epochState) []byte {
+	if !hc.isDTLS || hc.config.Bugs.SequenceNumberMapping == nil {
+		return epoch.seq[:]
 	}
-	panic("TLS: sequence number wraparound")
+
+	var seq [8]byte
+	seqU64 := binary.BigEndian.Uint64(epoch.seq[:])
+	seqU64 = hc.config.Bugs.SequenceNumberMapping(seqU64)
+	binary.BigEndian.PutUint64(seq[:], seqU64)
+	// The DTLS epoch cannot be changed.
+	copy(seq[:2], epoch.seq[:2])
+	return seq[:]
 }
 
-// incEpoch resets the sequence number. In DTLS, it also increments the epoch
-// half of the sequence number.
-func (hc *halfConn) incEpoch() {
-	if hc.isDTLS {
-		for i := 1; i >= 0; i-- {
-			hc.seq[i]++
-			if hc.seq[i] != 0 {
-				break
-			}
-			if i == 0 {
-				panic("TLS: epoch number wraparound")
-			}
-		}
-		copy(hc.seq[2:], hc.nextSeq[:])
-		for i := range hc.nextSeq {
-			hc.nextSeq[i] = 0
-		}
-	} else {
-		for i := range hc.seq {
-			hc.seq[i] = 0
-		}
+func (hc *halfConn) explicitIVLen(epoch *epochState) int {
+	if epoch.cipher == nil {
+		return 0
 	}
-
-	hc.updateOutSeq()
+	switch c := epoch.cipher.(type) {
+	case cipher.Stream:
+		return 0
+	case *tlsAead:
+		if c.explicitNonce {
+			return 8
+		}
+		return 0
+	case cbcMode:
+		if hc.version >= VersionTLS11 || hc.isDTLS {
+			return c.BlockSize()
+		}
+		return 0
+	case nullCipher:
+		return 0
+	default:
+		panic("unknown cipher type")
+	}
 }
 
-func (hc *halfConn) setEpoch(epoch uint16) {
-	if !hc.isDTLS {
-		panic("Internal error: called setEpoch on non-DTLS connection")
-	}
-	hc.seq[0] = byte(epoch >> 8)
-	hc.seq[1] = byte(epoch)
-	copy(hc.seq[2:], hc.nextSeq[:])
-	for i := range hc.nextSeq {
-		hc.nextSeq[i] = 0
-	}
-	hc.updateOutSeq()
-}
-
-func (hc *halfConn) updateOutSeq() {
-	if hc.config.Bugs.SequenceNumberMapping != nil {
-		seqU64 := binary.BigEndian.Uint64(hc.seq[:])
-		seqU64 = hc.config.Bugs.SequenceNumberMapping(seqU64)
-		binary.BigEndian.PutUint64(hc.outSeq[:], seqU64)
-
-		// The DTLS epoch cannot be changed.
-		copy(hc.outSeq[:2], hc.seq[:2])
-		return
-	}
-
-	copy(hc.outSeq[:], hc.seq[:])
-}
-
-// writeRecordHeaderLen returns the length of the record header that will be
-// written. Do not use this for the length of a record header when reading, as
-// that can depend on the bytes read.
-func (hc *halfConn) writeRecordHeaderLen() int {
-	if hc.isDTLS {
-		usePlaintextHeader := hc.config.Bugs.DTLSUsePlaintextRecordHeader && hc.conn.handshakeComplete
-		if hc.version >= VersionTLS13 && hc.cipher != nil && !usePlaintextHeader {
-			// The DTLS 1.3 record header consists of a
-			// demultiplexing/type byte, some number of connection
-			// ID bytes, 1 or 2 sequence number bytes, and 0 or 2
-			// length bytes. Configuration options or protocol bugs
-			// will change these values to test all options of the
-			// DTLS 1.3 record header.
-			cidSize := 0
-			seqSize := 2
-			if hc.config.DTLSUseShortSeqNums {
-				seqSize = 1
-			}
-			lenSize := 2
-			if hc.config.DTLSRecordHeaderOmitLength {
-				lenSize = 0
-			}
-			return 1 + cidSize + seqSize + lenSize
-		}
-		return dtlsMaxRecordHeaderLen
-	}
-	return tlsRecordHeaderLen
+func (hc *halfConn) computeMAC(epoch *epochState, seq, header, data []byte) []byte {
+	hc.macBuf = epoch.mac.MAC(hc.macBuf[:0], seq, header[:3], header[len(header)-2:], data)
+	return hc.macBuf
 }
 
 // removePadding returns an unpadded slice, in constant time, which is a prefix
@@ -456,63 +462,65 @@ type cbcMode interface {
 	SetIV([]byte)
 }
 
-// decrypt checks and strips the mac and decrypts the data in b. Returns a
-// success boolean, the number of bytes to skip from the start of the record in
-// order to get the application payload, the encrypted record type (or 0
-// if there is none), and an optional alert value.
-func (hc *halfConn) decrypt(seq []byte, recordHeaderLen int, b *block) (ok bool, prefixLen int, contentType recordType, alertValue alert) {
+// decrypt checks and strips the mac and decrypts the data in record. Returns a
+// success boolean, the application payload, the encrypted record type (or 0
+// if there is none), and an optional alert value. Decryption occurs in-place,
+// so the contents of record will be overwritten as part of this process.
+func (hc *halfConn) decrypt(epoch *epochState, recordHeaderLen int, record []byte) (ok bool, contentType recordType, data []byte, alertValue alert) {
 	// pull out payload
-	payload := b.data[recordHeaderLen:]
+	payload := record[recordHeaderLen:]
 
 	macSize := 0
-	if hc.mac != nil {
-		macSize = hc.mac.Size()
+	if epoch.mac != nil {
+		macSize = epoch.mac.Size()
 	}
 
 	paddingGood := byte(255)
-	explicitIVLen := 0
+	explicitIVLen := hc.explicitIVLen(epoch)
 
 	// decrypt
-	if hc.cipher != nil {
-		switch c := hc.cipher.(type) {
+	if epoch.cipher != nil {
+		switch c := epoch.cipher.(type) {
 		case cipher.Stream:
 			c.XORKeyStream(payload, payload)
 		case *tlsAead:
-			nonce := seq
-			if c.explicitNonce {
-				explicitIVLen = 8
+			nonce := epoch.seq[:]
+			if hc.isDTLS && hc.version >= VersionTLS13 && !hc.conn.useDTLSPlaintextHeader() {
+				// Unlike DTLS 1.2, DTLS 1.3's nonce construction does not use
+				// the epoch number. We store the epoch and nonce numbers
+				// together, so make a copy without the epoch.
+				nonce = make([]byte, 8)
+				copy(nonce[2:], epoch.seq[2:])
+			}
+
+			if explicitIVLen != 0 {
 				if len(payload) < explicitIVLen {
-					return false, 0, 0, alertBadRecordMAC
+					return false, 0, nil, alertBadRecordMAC
 				}
-				nonce = payload[:8]
-				payload = payload[8:]
+				nonce = payload[:explicitIVLen]
+				payload = payload[explicitIVLen:]
 			}
 
 			var additionalData []byte
 			if hc.version < VersionTLS13 {
 				additionalData = make([]byte, 13)
-				copy(additionalData, seq)
-				copy(additionalData[8:], b.data[:3])
+				copy(additionalData, epoch.seq[:])
+				copy(additionalData[8:], record[:3])
 				n := len(payload) - c.Overhead()
 				additionalData[11] = byte(n >> 8)
 				additionalData[12] = byte(n)
 			} else {
-				additionalData = b.data[:recordHeaderLen]
+				additionalData = record[:recordHeaderLen]
 			}
 			var err error
 			payload, err = c.Open(payload[:0], nonce, payload, additionalData)
 			if err != nil {
-				return false, 0, 0, alertBadRecordMAC
+				return false, 0, nil, alertBadRecordMAC
 			}
-			b.resize(recordHeaderLen + explicitIVLen + len(payload))
 		case cbcMode:
 			blockSize := c.BlockSize()
-			if hc.version >= VersionTLS11 || hc.isDTLS {
-				explicitIVLen = blockSize
-			}
-
 			if len(payload)%blockSize != 0 || len(payload) < roundUp(explicitIVLen+macSize+1, blockSize) {
-				return false, 0, 0, alertBadRecordMAC
+				return false, 0, nil, alertBadRecordMAC
 			}
 
 			if explicitIVLen > 0 {
@@ -521,7 +529,6 @@ func (hc *halfConn) decrypt(seq []byte, recordHeaderLen int, b *block) (ok bool,
 			}
 			c.CryptBlocks(payload, payload)
 			payload, paddingGood = removePadding(payload)
-			b.resize(recordHeaderLen + explicitIVLen + len(payload))
 
 			// note that we still have a timing side-channel in the
 			// MAC check, below. An attacker can align the record
@@ -546,125 +553,199 @@ func (hc *halfConn) decrypt(seq []byte, recordHeaderLen int, b *block) (ok bool,
 			}
 			payload = payload[:i]
 			if len(payload) == 0 {
-				return false, 0, 0, alertUnexpectedMessage
+				return false, 0, nil, alertUnexpectedMessage
 			}
 			contentType = recordType(payload[len(payload)-1])
 			payload = payload[:len(payload)-1]
-			b.resize(recordHeaderLen + len(payload))
 		}
 	}
 
 	// check, strip mac
-	if hc.mac != nil {
+	if epoch.mac != nil {
 		if len(payload) < macSize {
-			return false, 0, 0, alertBadRecordMAC
+			return false, 0, nil, alertBadRecordMAC
 		}
 
-		// strip mac off payload, b.data
+		// strip mac off payload
 		n := len(payload) - macSize
-		b.data[recordHeaderLen-2] = byte(n >> 8)
-		b.data[recordHeaderLen-1] = byte(n)
-		b.resize(recordHeaderLen + explicitIVLen + n)
 		remoteMAC := payload[n:]
-		localMAC := hc.mac.MAC(hc.inDigestBuf, seq, b.data[:3], b.data[recordHeaderLen-2:recordHeaderLen], payload[:n])
-
+		payload = payload[:n]
+		record[recordHeaderLen-2] = byte(n >> 8)
+		record[recordHeaderLen-1] = byte(n)
+		localMAC := hc.computeMAC(epoch, epoch.seq[:], record[:recordHeaderLen], payload)
 		if subtle.ConstantTimeCompare(localMAC, remoteMAC) != 1 || paddingGood != 255 {
-			return false, 0, 0, alertBadRecordMAC
+			return false, 0, nil, alertBadRecordMAC
 		}
-		hc.inDigestBuf = localMAC
 	}
-	hc.incSeq(false)
+	hc.incSeq(epoch)
 
-	return true, recordHeaderLen + explicitIVLen, contentType, 0
+	return true, contentType, payload, 0
 }
 
-// padToBlockSize calculates the needed padding block, if any, for a payload.
-// On exit, prefix aliases payload and extends to the end of the last full
-// block of payload. finalBlock is a fresh slice which contains the contents of
-// any suffix of payload as well as the needed padding to make finalBlock a
-// full block.
-func padToBlockSize(payload []byte, blockSize int, config *Config) (prefix, finalBlock []byte) {
-	overrun := len(payload) % blockSize
-	prefix = payload[:len(payload)-overrun]
+// extendSlice updates *data to contain n more bytes and returns a slice
+// containing the bytes that were added.
+func extendSlice(data *[]byte, n int) []byte {
+	// Reallocate the slice if needed.
+	// shortcut: slices.Grow is Go 1.21; AWS-LC's minimum is Go 1.20.
+	if cap(*data)-len(*data) < n {
+		grown := make([]byte, len(*data), len(*data)+n)
+		copy(grown, *data)
+		*data = grown
+	}
+	// Extend data into the capacity and return the newly added slice.
+	oldLen := len(*data)
+	newLen := oldLen + n
+	*data = (*data)[:newLen]
+	return (*data)[oldLen:newLen]
+}
 
-	paddingLen := blockSize - overrun
-	finalSize := blockSize
+// computingCBCPaddingLength returns the number of bytes of CBC padding to use
+// for a payload (plaintext + MAC) of length payloadLen.
+func computingCBCPaddingLength(payloadLen, blockSize int, config *Config) int {
+	paddingLen := blockSize - payloadLen%blockSize
 	if config.Bugs.MaxPadding {
 		for paddingLen+blockSize <= 256 {
 			paddingLen += blockSize
 		}
-		finalSize = 256
 	}
-	finalBlock = make([]byte, finalSize)
-	for i := range finalBlock {
-		finalBlock[i] = byte(paddingLen - 1)
-	}
-	if config.Bugs.PaddingFirstByteBad || config.Bugs.PaddingFirstByteBadIf255 && paddingLen == 256 {
-		finalBlock[overrun] ^= 0xff
-	}
-	copy(finalBlock, payload[len(payload)-overrun:])
-	return
+	return paddingLen
 }
 
-// encrypt encrypts and macs the data in b.
-func (hc *halfConn) encrypt(b *block, explicitIVLen int, typ recordType) (bool, alert) {
-	recordHeaderLen := hc.writeRecordHeaderLen()
+// appendCBCPadding computes paddingLen bytes of padding data, appends it to b,
+// and returns the result.
+func appendCBCPadding(b []byte, paddingLen int, config *Config) []byte {
+	padding := extendSlice(&b, paddingLen)
+	for i := range padding {
+		padding[i] = byte(paddingLen - 1)
+	}
+	if config.Bugs.PaddingFirstByteBad || config.Bugs.PaddingFirstByteBadIf255 && paddingLen == 256 {
+		padding[0] ^= 0xff
+	}
+	return b
+}
 
-	// mac
-	if hc.mac != nil {
-		mac := hc.mac.MAC(hc.outDigestBuf, hc.outSeq[0:], b.data[:3], b.data[recordHeaderLen-2:recordHeaderLen], b.data[recordHeaderLen+explicitIVLen:])
+func (hc *halfConn) maxEncryptOverhead(epoch *epochState, payloadLen int) int {
+	var macSize int
+	if epoch.mac != nil {
+		macSize = epoch.mac.Size()
+	}
+	overhead := macSize + hc.explicitIVLen(epoch)
+	if hc.version >= VersionTLS13 {
+		overhead += 1 + hc.config.Bugs.RecordPadding // type + padding
+	}
+	if epoch.cipher != nil {
+		switch c := epoch.cipher.(type) {
+		case cipher.Stream, *nullCipher:
+		case *tlsAead:
+			overhead += c.Overhead()
+		case cbcMode:
+			overhead += computingCBCPaddingLength(payloadLen+macSize, c.BlockSize(), hc.config)
+		case nullCipher:
+			break
+		default:
+			panic("unknown cipher type")
+		}
+	}
+	return overhead
+}
 
-		n := len(b.data)
-		b.resize(n + len(mac))
-		copy(b.data[n:], mac)
-		hc.outDigestBuf = mac
+func (c *Conn) useDTLSPlaintextHeader() bool {
+	return c.config.Bugs.DTLSUsePlaintextRecordHeader && c.handshakeComplete
+}
+
+// encrypt encrypts and MACs the data in payload, appending it record. On
+// entry, the last headerLen bytes of record must be the header. The length
+// (which must be in the last two bytes of the header) should be computed for
+// the unencrypted, unpadded payload. It will be updated, potentially in-place,
+// with the final length.
+func (hc *halfConn) encrypt(epoch *epochState, record, payload []byte, typ recordType, headerLen int, headerHasLength bool) ([]byte, error) {
+	seq := hc.sequenceNumberForOutput(epoch)
+	prefixLen := len(record)
+	header := record[prefixLen-headerLen:]
+	explicitIVLen := hc.explicitIVLen(epoch)
+
+	// Reserve some space for the explicit IV. The slice may get reallocated
+	// after this, so don't use the return value.
+	extendSlice(&record, explicitIVLen)
+
+	// Stage the plaintext, TLS 1.3 padding, and TLS 1.2 MAC in the record, to
+	// be encrypted in-place.
+	record = append(record, payload...)
+
+	if hc.version >= VersionTLS13 && epoch.cipher != nil {
+		if hc.config.Bugs.OmitRecordContents {
+			record = record[:len(record)-len(payload)]
+		} else {
+			record = append(record, byte(typ))
+		}
+		padding := extendSlice(&record, hc.config.Bugs.RecordPadding)
+		for i := range padding {
+			padding[i] = 0
+		}
 	}
 
-	payload := b.data[recordHeaderLen:]
+	if epoch.mac != nil {
+		record = append(record, hc.computeMAC(epoch, seq, header, payload)...)
+	}
 
-	// encrypt
-	if hc.cipher != nil {
-		switch c := hc.cipher.(type) {
+	explicitIV := record[prefixLen : prefixLen+explicitIVLen]
+	if epoch.cipher != nil {
+		switch c := epoch.cipher.(type) {
 		case cipher.Stream:
-			c.XORKeyStream(payload, payload)
+			if explicitIVLen != 0 {
+				panic("tls: unexpected explicit IV length")
+			}
+			c.XORKeyStream(record[prefixLen:], record[prefixLen:])
 		case *tlsAead:
-			payloadLen := len(b.data) - recordHeaderLen - explicitIVLen
-			b.resize(len(b.data) + c.Overhead())
-			nonce := hc.outSeq[:]
-			if c.explicitNonce {
-				nonce = b.data[recordHeaderLen : recordHeaderLen+explicitIVLen]
-			}
-			usePlaintextHeader := hc.config.Bugs.DTLSUsePlaintextRecordHeader && hc.conn.handshakeComplete
-			if hc.isDTLS && hc.version >= VersionTLS13 && !usePlaintextHeader {
+			nonce := seq
+			if hc.isDTLS && hc.version >= VersionTLS13 && !hc.conn.useDTLSPlaintextHeader() {
+				// Unlike DTLS 1.2, DTLS 1.3's nonce construction does not use
+				// the epoch number. We store the epoch and nonce numbers
+				// together, so make a copy without the epoch.
 				nonce = make([]byte, 8)
-				copy(nonce[2:], hc.outSeq[2:])
+				copy(nonce[2:], seq[2:])
 			}
-			payload := b.data[recordHeaderLen+explicitIVLen:]
-			payload = payload[:payloadLen]
+
+			// Save the explicit IV, if not empty.
+			if len(explicitIV) != 0 {
+				if explicitIVLen != len(nonce) {
+					panic("tls: unexpected explicit IV length")
+				}
+				copy(explicitIV, nonce)
+			}
 
 			var additionalData []byte
 			if hc.version < VersionTLS13 {
+				// (D)TLS 1.2's AD is seq_num || type || version || plaintext length
 				additionalData = make([]byte, 13)
-				copy(additionalData, hc.outSeq[:])
-				copy(additionalData[8:], b.data[:3])
-				additionalData[11] = byte(payloadLen >> 8)
-				additionalData[12] = byte(payloadLen)
+				copy(additionalData, seq)
+				copy(additionalData[8:], header[:3])
+				additionalData[11] = byte(len(payload) >> 8)
+				additionalData[12] = byte(len(payload))
 			} else {
-				additionalData = make([]byte, recordHeaderLen)
-				copy(additionalData, b.data)
+				// (D)TLS 1.3's AD is the ciphertext record header, so update the
+				// length now.
+				if headerHasLength {
+					n := len(record) - prefixLen + c.Overhead()
+					record[prefixLen-2] = byte(n >> 8)
+					record[prefixLen-1] = byte(n)
+				}
+				additionalData = record[prefixLen-headerLen : prefixLen]
 			}
 
-			c.Seal(payload[:0], nonce, payload, additionalData)
+			record = c.Seal(record[:prefixLen+explicitIVLen], nonce, record[prefixLen+explicitIVLen:], additionalData)
 		case cbcMode:
-			blockSize := c.BlockSize()
 			if explicitIVLen > 0 {
-				c.SetIV(payload[:explicitIVLen])
-				payload = payload[explicitIVLen:]
+				if _, err := io.ReadFull(hc.config.rand(), explicitIV); err != nil {
+					return nil, err
+				}
+				c.SetIV(explicitIV)
 			}
-			prefix, finalBlock := padToBlockSize(payload, blockSize, hc.config)
-			b.resize(recordHeaderLen + explicitIVLen + len(prefix) + len(finalBlock))
-			c.CryptBlocks(b.data[recordHeaderLen+explicitIVLen:], prefix)
-			c.CryptBlocks(b.data[recordHeaderLen+explicitIVLen+len(prefix):], finalBlock)
+
+			blockSize := c.BlockSize()
+			paddingLen := computingCBCPaddingLength(len(record)-prefixLen, blockSize, hc.config)
+			record = appendCBCPadding(record, paddingLen, hc.config)
+			c.CryptBlocks(record[prefixLen:], record[prefixLen:])
 		case nullCipher:
 			break
 		default:
@@ -672,113 +753,15 @@ func (hc *halfConn) encrypt(b *block, explicitIVLen int, typ recordType) (bool, 
 		}
 	}
 
-	// update length to include MAC and any block padding needed.
-	if !hc.config.DTLSRecordHeaderOmitLength {
-		n := len(b.data) - recordHeaderLen
-		b.data[recordHeaderLen-2] = byte(n >> 8)
-		b.data[recordHeaderLen-1] = byte(n)
+	// Update the record header to include the encryption overhead.
+	if headerHasLength {
+		n := len(record) - prefixLen
+		record[prefixLen-2] = byte(n >> 8)
+		record[prefixLen-1] = byte(n)
 	}
-	hc.incSeq(true)
+	hc.incSeq(epoch)
 
-	return true, 0
-}
-
-// A block is a simple data buffer.
-type block struct {
-	data []byte
-	off  int // index for Read
-	link *block
-}
-
-// resize resizes block to be n bytes, growing if necessary.
-func (b *block) resize(n int) {
-	if n > cap(b.data) {
-		b.reserve(n)
-	}
-	b.data = b.data[0:n]
-}
-
-// reserve makes sure that block contains a capacity of at least n bytes.
-func (b *block) reserve(n int) {
-	if cap(b.data) >= n {
-		return
-	}
-	m := cap(b.data)
-	if m == 0 {
-		m = 1024
-	}
-	for m < n {
-		m *= 2
-	}
-	data := make([]byte, len(b.data), m)
-	copy(data, b.data)
-	b.data = data
-}
-
-// readFromUntil reads from r into b until b contains at least n bytes
-// or else returns an error.
-func (b *block) readFromUntil(r io.Reader, n int) error {
-	// quick case
-	if len(b.data) >= n {
-		return nil
-	}
-
-	// read until have enough.
-	b.reserve(n)
-	for {
-		m, err := r.Read(b.data[len(b.data):cap(b.data)])
-		b.data = b.data[0 : len(b.data)+m]
-		if len(b.data) >= n {
-			// TODO(bradfitz,agl): slightly suspicious
-			// that we're throwing away r.Read's err here.
-			break
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (b *block) Read(p []byte) (n int, err error) {
-	n = copy(p, b.data[b.off:])
-	b.off += n
-	return
-}
-
-// newBlock allocates a new block, from hc's free list if possible.
-func (hc *halfConn) newBlock() *block {
-	b := hc.bfree
-	if b == nil {
-		return new(block)
-	}
-	hc.bfree = b.link
-	b.link = nil
-	b.resize(0)
-	return b
-}
-
-// freeBlock returns a block to hc's free list.
-// The protocol is such that each side only has a block or two on
-// its free list at a time, so there's no need to worry about
-// trimming the list, etc.
-func (hc *halfConn) freeBlock(b *block) {
-	b.link = hc.bfree
-	hc.bfree = b
-}
-
-// splitBlock splits a block after the first n bytes,
-// returning a block with those n bytes and a
-// block with the remainder.  the latter may be nil.
-func (hc *halfConn) splitBlock(b *block, n int) (*block, *block) {
-	if len(b.data) <= n {
-		return b, nil
-	}
-	bb := hc.newBlock()
-	bb.resize(len(b.data) - n)
-	copy(bb.data, b.data[n:])
-	b.data = b.data[0:n]
-	return b, bb
+	return record, nil
 }
 
 type recordNumberEncrypter interface {
@@ -833,7 +816,7 @@ func (c *chachaRecordNumberEncrypter) generateMask(sample []byte) []byte {
 	return out
 }
 
-func (c *Conn) useInTrafficSecret(level encryptionLevel, version uint16, suite *cipherSuite, secret []byte) error {
+func (c *Conn) useInTrafficSecret(epoch uint16, version uint16, suite *cipherSuite, secret []byte) error {
 	if c.hand.Len() != 0 {
 		return c.in.setErrorLocked(errors.New("tls: buffered handshake messages on cipher change"))
 	}
@@ -842,31 +825,32 @@ func (c *Conn) useInTrafficSecret(level encryptionLevel, version uint16, suite *
 		side = clientWrite
 	}
 	if c.config.Bugs.MockQUICTransport != nil {
-		c.config.Bugs.MockQUICTransport.readLevel = level
+		if epoch > uint16(encryptionApplication) {
+			panic("tls: KeyUpdate processed in QUIC")
+		}
+		c.config.Bugs.MockQUICTransport.readLevel = encryptionLevel(epoch)
 		c.config.Bugs.MockQUICTransport.readSecret = secret
 		c.config.Bugs.MockQUICTransport.readCipherSuite = suite.id
 	}
-	c.in.useTrafficSecret(version, suite, secret, side, level)
+	c.in.useTrafficSecret(version, suite, secret, side, epoch)
 	c.seenHandshakePackEnd = false
 	return nil
 }
 
-func (c *Conn) useOutTrafficSecret(level encryptionLevel, version uint16, suite *cipherSuite, secret []byte) {
-	if c.isDTLS {
-		// We buffer fragments in DTLS to pack them. Flush the buffer
-		// before the key change.
-		c.dtlsPackHandshake()
-	}
+func (c *Conn) useOutTrafficSecret(epoch uint16, version uint16, suite *cipherSuite, secret []byte) {
 	side := serverWrite
 	if c.isClient {
 		side = clientWrite
 	}
 	if c.config.Bugs.MockQUICTransport != nil {
-		c.config.Bugs.MockQUICTransport.writeLevel = level
+		if epoch > uint16(encryptionApplication) {
+			panic("tls: KeyUpdate processed in QUIC")
+		}
+		c.config.Bugs.MockQUICTransport.writeLevel = encryptionLevel(epoch)
 		c.config.Bugs.MockQUICTransport.writeSecret = secret
 		c.config.Bugs.MockQUICTransport.writeCipherSuite = suite.id
 	}
-	c.out.useTrafficSecret(version, suite, secret, side, level)
+	c.out.useTrafficSecret(version, suite, secret, side, epoch)
 }
 
 func (c *Conn) setSkipEarlyData() {
@@ -884,21 +868,29 @@ func (c *Conn) shouldSkipEarlyData() bool {
 	return c.skipEarlyData
 }
 
-func (c *Conn) doReadRecord(want recordType) (recordType, *block, error) {
+func (c *Conn) readRawInputUntil(n int) error {
+	if c.rawInput.Len() >= n {
+		return nil
+	}
+
+	n -= c.rawInput.Len()
+	c.rawInput.Grow(n)
+	buf := c.rawInput.AvailableBuffer()
+	nread, err := io.ReadAtLeast(c.conn, buf[:cap(buf)], n)
+	c.rawInput.Write(buf[:nread])
+	return err
+}
+
+func (c *Conn) doReadRecord(want recordType) (recordType, []byte, error) {
 RestartReadRecord:
 	if c.isDTLS {
-		return c.dtlsDoReadRecord(want)
+		return c.dtlsDoReadRecord(&c.in.epoch, want)
 	}
 
 	recordHeaderLen := tlsRecordHeaderLen
 
-	if c.rawInput == nil {
-		c.rawInput = c.in.newBlock()
-	}
-	b := c.rawInput
-
 	// Read header, payload.
-	if err := b.readFromUntil(c.conn, recordHeaderLen); err != nil {
+	if err := c.readRawInputUntil(recordHeaderLen); err != nil {
 		// RFC suggests that EOF without an alertCloseNotify is
 		// an error, but popular web sites seem to do this,
 		// so we can't make it an error, outside of tests.
@@ -911,7 +903,8 @@ RestartReadRecord:
 		return 0, nil, err
 	}
 
-	typ := recordType(b.data[0])
+	header := c.rawInput.Bytes()[:recordHeaderLen]
+	typ := recordType(header[0])
 
 	// No valid TLS record has a type of 0x80, however SSLv2 handshakes
 	// start with a uint16 length where the MSB is set and the first record
@@ -922,8 +915,8 @@ RestartReadRecord:
 		return 0, nil, c.in.setErrorLocked(errors.New("tls: unsupported SSLv2 handshake received"))
 	}
 
-	vers := uint16(b.data[1])<<8 | uint16(b.data[2])
-	n := int(b.data[3])<<8 | int(b.data[4])
+	vers := uint16(header[1])<<8 | uint16(header[2])
+	n := int(header[3])<<8 | int(header[4])
 
 	// Alerts sent near version negotiation do not have a well-defined
 	// record-layer version prior to TLS 1.3. (In TLS 1.3, the record-layer
@@ -961,7 +954,7 @@ RestartReadRecord:
 			return 0, nil, c.in.setErrorLocked(fmt.Errorf("tls: first record does not look like a TLS handshake"))
 		}
 	}
-	if err := b.readFromUntil(c.conn, recordHeaderLen+n); err != nil {
+	if err := c.readRawInputUntil(recordHeaderLen + n); err != nil {
 		if err == io.EOF {
 			err = io.ErrUnexpectedEOF
 		}
@@ -972,41 +965,40 @@ RestartReadRecord:
 	}
 
 	// Process message.
-	b, c.rawInput = c.in.splitBlock(b, recordHeaderLen+n)
-	ok, off, encTyp, alertValue := c.in.decrypt(c.in.seq[:], recordHeaderLen, b)
-
-	// Handle skipping over early data.
-	if !ok && c.skipEarlyData {
-		goto RestartReadRecord
+	b := c.rawInput.Next(recordHeaderLen + n)
+	epoch := &c.in.epoch
+	ok, encTyp, data, alertValue := c.in.decrypt(epoch, recordHeaderLen, b)
+	if !ok {
+		// TLS 1.3 early data uses trial decryption.
+		if c.skipEarlyData {
+			goto RestartReadRecord
+		}
+		return 0, nil, c.in.setErrorLocked(c.sendAlert(alertValue))
 	}
 
 	// If the server is expecting a second ClientHello (in response to
 	// a HelloRetryRequest) and the client sends early data, there
-	// won't be a decryption failure but it still needs to be skipped.
-	if c.in.cipher == nil && typ == recordTypeApplicationData && c.skipEarlyData {
+	// won't be a decryption failure (we will interpret the ciphertext
+	// as plaintext application data) but it still needs to be skipped.
+	if epoch.cipher == nil && typ == recordTypeApplicationData && c.skipEarlyData {
 		goto RestartReadRecord
 	}
 
-	if !ok {
-		return 0, nil, c.in.setErrorLocked(c.sendAlert(alertValue))
-	}
-	b.off = off
 	c.skipEarlyData = false
 
-	if c.vers >= VersionTLS13 && c.in.cipher != nil {
+	if c.vers >= VersionTLS13 && epoch.cipher != nil {
 		if typ != recordTypeApplicationData {
 			return 0, nil, c.in.setErrorLocked(fmt.Errorf("tls: outer record type is not application data"))
 		}
 		typ = encTyp
 	}
 
-	length := len(b.data[b.off:])
-	if c.config.Bugs.ExpectRecordSplitting && typ == recordTypeApplicationData && length != 1 && !c.seenOneByteRecord {
+	if c.config.Bugs.ExpectRecordSplitting && typ == recordTypeApplicationData && len(data) != 1 && !c.seenOneByteRecord {
 		return 0, nil, c.in.setErrorLocked(fmt.Errorf("tls: application data records were not split"))
 	}
 
-	c.seenOneByteRecord = typ == recordTypeApplicationData && length == 1
-	return typ, b, nil
+	c.seenOneByteRecord = typ == recordTypeApplicationData && len(data) == 1
+	return typ, data, nil
 }
 
 func (c *Conn) readTLS13ChangeCipherSpec() error {
@@ -1022,22 +1014,15 @@ func (c *Conn) readTLS13ChangeCipherSpec() error {
 	}
 
 	// Read the ChangeCipherSpec.
-	if c.rawInput == nil {
-		c.rawInput = c.in.newBlock()
-	}
-	b := c.rawInput
-	if err := b.readFromUntil(c.conn, 1); err != nil {
+	if err := c.readRawInputUntil(6); err != nil {
 		return c.in.setErrorLocked(fmt.Errorf("tls: error reading TLS 1.3 ChangeCipherSpec: %s", err))
 	}
-	if recordType(b.data[0]) == recordTypeAlert {
+	if recordType(c.rawInput.Bytes()[0]) == recordTypeAlert {
 		// If the client is sending an alert, allow the ChangeCipherSpec
 		// to be skipped. It may be rejecting a sufficiently malformed
 		// ServerHello that it can't parse out the version.
 		c.expectTLS13ChangeCipherSpec = false
 		return nil
-	}
-	if err := b.readFromUntil(c.conn, 6); err != nil {
-		return c.in.setErrorLocked(fmt.Errorf("tls: error reading TLS 1.3 ChangeCipherSpec: %s", err))
 	}
 
 	// Check they match that we expect.
@@ -1045,13 +1030,12 @@ func (c *Conn) readTLS13ChangeCipherSpec() error {
 	if c.vers >= VersionTLS13 {
 		expected[2] = 3
 	}
-	if !bytes.Equal(b.data[:6], expected[:]) {
-		return c.in.setErrorLocked(fmt.Errorf("tls: error invalid TLS 1.3 ChangeCipherSpec: %x", b.data[:6]))
+	if data := c.rawInput.Bytes()[:6]; !bytes.Equal(data, expected[:]) {
+		return c.in.setErrorLocked(fmt.Errorf("tls: error invalid TLS 1.3 ChangeCipherSpec: %x", data))
 	}
 
 	// Discard the data.
-	b, c.rawInput = c.in.splitBlock(b, 6)
-	c.in.freeBlock(b)
+	c.rawInput.Next(6)
 
 	c.expectTLS13ChangeCipherSpec = false
 	return nil
@@ -1088,25 +1072,22 @@ Again:
 	if c.config.Bugs.MockQUICTransport != nil {
 		doReadRecord = c.config.Bugs.MockQUICTransport.readRecord
 	}
-	typ, b, err := doReadRecord(want)
+	typ, data, err := doReadRecord(want)
 	if err != nil {
 		return err
 	}
-	data := b.data[b.off:]
 	max := maxPlaintext
 	if c.config.Bugs.MaxReceivePlaintext != 0 {
 		max = c.config.Bugs.MaxReceivePlaintext
 	}
 	if len(data) > max {
 		err := c.sendAlert(alertRecordOverflow)
-		c.in.freeBlock(b)
 		return c.in.setErrorLocked(err)
 	}
 
 	if typ != recordTypeHandshake {
 		c.seenHandshakePackEnd = false
 	} else if c.seenHandshakePackEnd {
-		c.in.freeBlock(b)
 		return c.in.setErrorLocked(errors.New("tls: peer violated ExpectPackedEncryptedHandshake"))
 	}
 
@@ -1126,7 +1107,6 @@ Again:
 		switch data[0] {
 		case alertLevelWarning:
 			// drop on the floor
-			c.in.freeBlock(b)
 			goto Again
 		case alertLevelError:
 			c.in.setErrorLocked(&net.OpError{Op: "remote error", Err: alert(data[1])})
@@ -1143,7 +1123,15 @@ Again:
 			c.in.setErrorLocked(errors.New("tls: buffered handshake messages on cipher change"))
 			break
 		}
-		if err := c.in.changeCipherSpec(c.config); err != nil {
+		if c.isDTLS {
+			// Track the ChangeCipherSpec record in the current flight.
+			c.receivedFlight = append(c.receivedFlight, DTLSMessage{
+				Epoch:              c.in.epoch.epoch,
+				IsChangeCipherSpec: true,
+				Data:               append([]byte(nil), data...),
+			})
+		}
+		if err := c.in.changeCipherSpec(); err != nil {
 			c.in.setErrorLocked(c.sendAlert(err.(alert)))
 		}
 
@@ -1152,8 +1140,7 @@ Again:
 			c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
 			break
 		}
-		c.input = b
-		b = nil
+		c.input.Write(data)
 
 	case recordTypeHandshake:
 		// Allow handshake data while reading application data to
@@ -1163,14 +1150,11 @@ Again:
 			return c.in.setErrorLocked(c.sendAlert(alertNoRenegotiation))
 		}
 		c.hand.Write(data)
-		if pack := c.config.Bugs.ExpectPackedEncryptedHandshake; pack > 0 && len(data) < pack && c.out.cipher != nil {
+		if pack := c.config.Bugs.ExpectPackedEncryptedHandshake; pack > 0 && len(data) < pack && c.out.epoch.cipher != nil {
 			c.seenHandshakePackEnd = true
 		}
 	}
 
-	if b != nil {
-		c.in.freeBlock(b)
-	}
 	return c.in.err
 }
 
@@ -1225,6 +1209,7 @@ func (c *Conn) writeV2Record(data []byte) (n int, err error) {
 // c.out.Mutex <= L.
 func (c *Conn) writeRecord(typ recordType, data []byte) (n int, err error) {
 	c.seenHandshakePackEnd = false
+	c.lastRecordInFlight = nil
 	if typ == recordTypeHandshake {
 		msgType := data[0]
 		if c.config.Bugs.SendWrongMessageType != 0 && msgType == c.config.Bugs.SendWrongMessageType {
@@ -1290,31 +1275,7 @@ func (c *Conn) writeRecord(typ recordType, data []byte) (n int, err error) {
 	return c.doWriteRecord(typ, data)
 }
 
-func (c *Conn) addTLS13Padding(b *block, recordHeaderLen, recordLen int, typ recordType) int {
-	if c.out.version < VersionTLS13 || c.out.cipher == nil {
-		return recordLen
-	}
-	paddingLen := c.config.Bugs.RecordPadding
-	if c.config.Bugs.OmitRecordContents {
-		recordLen = paddingLen
-		b.resize(recordHeaderLen + paddingLen)
-	} else {
-		recordLen += 1 + paddingLen
-		b.resize(len(b.data) + 1 + paddingLen)
-		b.data[len(b.data)-paddingLen-1] = byte(typ)
-	}
-	for i := 0; i < paddingLen; i++ {
-		b.data[len(b.data)-paddingLen+i] = 0
-	}
-	if c, ok := c.out.cipher.(*tlsAead); ok {
-		recordLen += c.Overhead()
-	}
-	return recordLen
-}
-
 func (c *Conn) doWriteRecord(typ recordType, data []byte) (n int, err error) {
-	recordHeaderLen := c.out.writeRecordHeaderLen()
-	b := c.out.newBlock()
 	first := true
 	isClientHello := typ == recordTypeHandshake && len(data) > 0 && data[0] == typeClientHello
 	for len(data) > 0 || first {
@@ -1335,39 +1296,9 @@ func (c *Conn) doWriteRecord(typ recordType, data []byte) (n int, err error) {
 		if typ != recordTypeHandshake && c.config.Bugs.MaxRecordSize > 0 && c.config.Bugs.MaxRecordSize < m {
 			m = c.config.Bugs.MaxRecordSize
 		}
-		plaintextLen := m
-
-		explicitIVLen := 0
-		explicitIVIsSeq := false
 		first = false
 
-		var cbc cbcMode
-		if c.out.version >= VersionTLS11 {
-			var ok bool
-			if cbc, ok = c.out.cipher.(cbcMode); ok {
-				explicitIVLen = cbc.BlockSize()
-			}
-		}
-		if explicitIVLen == 0 {
-			if aead, ok := c.out.cipher.(*tlsAead); ok && aead.explicitNonce {
-				explicitIVLen = 8
-				// The AES-GCM construction in TLS has an
-				// explicit nonce so that the nonce can be
-				// random. However, the nonce is only 8 bytes
-				// which is too small for a secure, random
-				// nonce. Therefore we use the sequence number
-				// as the nonce.
-				explicitIVIsSeq = true
-			}
-		}
-		b.resize(recordHeaderLen + explicitIVLen + plaintextLen)
-		b.data[0] = byte(typ)
-		if c.vers >= VersionTLS13 && c.out.cipher != nil {
-			b.data[0] = byte(recordTypeApplicationData)
-			if outerType := c.config.Bugs.OuterRecordType; outerType != 0 {
-				b.data[0] = byte(outerType)
-			}
-		}
+		// Determine record version.
 		vers := c.vers
 		if vers == 0 {
 			// Some TLS servers fail if the record version is
@@ -1380,42 +1311,42 @@ func (c *Conn) doWriteRecord(typ recordType, data []byte) (n int, err error) {
 		if c.vers >= VersionTLS13 || c.out.version >= VersionTLS13 {
 			vers = VersionTLS12
 		}
-
 		if c.config.Bugs.SendRecordVersion != 0 {
 			vers = c.config.Bugs.SendRecordVersion
 		}
 		if c.vers == 0 && c.config.Bugs.SendInitialRecordVersion != 0 {
 			vers = c.config.Bugs.SendInitialRecordVersion
 		}
-		copy(b.data[recordHeaderLen+explicitIVLen:], data)
-		// Add TLS 1.3 padding.
-		recordLen := c.addTLS13Padding(b, recordHeaderLen, plaintextLen, typ)
-		b.data[1] = byte(vers >> 8)
-		b.data[2] = byte(vers)
-		b.data[3] = byte(recordLen >> 8)
-		b.data[4] = byte(recordLen)
-		if explicitIVLen > 0 {
-			explicitIV := b.data[recordHeaderLen : recordHeaderLen+explicitIVLen]
-			if explicitIVIsSeq {
-				copy(explicitIV, c.out.seq[:])
-			} else {
-				if _, err = io.ReadFull(c.config.rand(), explicitIV); err != nil {
-					break
-				}
+
+		// Assemble the record header.
+		epoch := &c.out.epoch
+		record := make([]byte, tlsRecordHeaderLen, tlsRecordHeaderLen+m+c.out.maxEncryptOverhead(epoch, m))
+		record[0] = byte(typ)
+		if c.vers >= VersionTLS13 && epoch.cipher != nil {
+			record[0] = byte(recordTypeApplicationData)
+			if outerType := c.config.Bugs.OuterRecordType; outerType != 0 {
+				record[0] = byte(outerType)
 			}
 		}
-		c.out.encrypt(b, explicitIVLen, typ)
-		_, err = c.conn.Write(b.data)
+		record[1] = byte(vers >> 8)
+		record[2] = byte(vers)
+		record[3] = byte(m >> 8) // encrypt will update this
+		record[4] = byte(m)
+
+		record, err = c.out.encrypt(epoch, record, data[:m], typ, tlsRecordHeaderLen, true /* header has length */)
+		if err != nil {
+			return
+		}
+		_, err = c.conn.Write(record)
 		if err != nil {
 			break
 		}
-		n += plaintextLen
-		data = data[plaintextLen:]
+		n += m
+		data = data[m:]
 	}
-	c.out.freeBlock(b)
 
 	if typ == recordTypeChangeCipherSpec && c.vers < VersionTLS13 {
-		err = c.out.changeCipherSpec(c.config)
+		err = c.out.changeCipherSpec()
 		if err != nil {
 			return n, c.sendAlertLocked(alertLevelError, err.(alert))
 		}
@@ -1437,6 +1368,13 @@ func (c *Conn) flushHandshake() error {
 	}
 
 	c.pendingFlight.Reset()
+	return nil
+}
+
+func (c *Conn) ackHandshake() error {
+	if c.isDTLS {
+		return c.dtlsACKHandshake()
+	}
 	return nil
 }
 
@@ -1575,56 +1513,25 @@ func (c *Conn) skipPacket(packet []byte) error {
 		epoch := packet[3:5]
 		seq := packet[5:11]
 		length := uint16(packet[11])<<8 | uint16(packet[12])
-		if bytes.Equal(c.in.seq[:2], epoch) {
-			if bytes.Compare(seq, c.in.seq[2:]) < 0 {
-				return errors.New("tls: sequence mismatch")
+		if curEpoch := &c.in.epoch; bytes.Equal(curEpoch.seq[:2], epoch) {
+			if bytes.Compare(seq, curEpoch.seq[2:]) < 0 {
+				return fmt.Errorf("tls: sequence mismatch (got %x, must be at least %x)", seq, curEpoch.seq[2:])
 			}
-			copy(c.in.seq[2:], seq)
-			c.in.incSeq(false)
-		} else {
-			if bytes.Compare(seq, c.in.nextSeq[:]) < 0 {
-				return errors.New("tls: sequence mismatch")
+			copy(curEpoch.seq[2:], seq)
+			c.in.incSeq(curEpoch)
+		} else if nextEpoch := &c.in.nextEpoch; nextEpoch.cipher != nil && bytes.Equal(nextEpoch.seq[:2], epoch) {
+			if bytes.Compare(seq, nextEpoch.seq[2:]) < 0 {
+				return fmt.Errorf("tls: sequence mismatch (got %x, must be at least %x)", seq, nextEpoch.seq[2:])
 			}
-			copy(c.in.nextSeq[:], seq)
-			c.in.incNextSeq()
+			copy(nextEpoch.seq[2:], seq)
+			c.in.incSeq(nextEpoch)
 		}
+		// The epoch may be unknown, if we haven't gotten far enough to
+		// prepare the epoch yet.
 		if len(packet) < 13+int(length) {
 			return errors.New("tls: bad packet")
 		}
 		packet = packet[13+length:]
-	}
-	return nil
-}
-
-// simulatePacketLoss simulates the loss of a handshake leg from the
-// peer based on the schedule in c.config.Bugs. If resendFunc is
-// non-nil, it is called after each simulated timeout to retransmit
-// handshake messages from the local end. This is used in cases where
-// the peer retransmits on a stale Finished rather than a timeout.
-func (c *Conn) simulatePacketLoss(resendFunc func()) error {
-	if len(c.config.Bugs.TimeoutSchedule) == 0 {
-		return nil
-	}
-	if !c.isDTLS {
-		return errors.New("tls: TimeoutSchedule may only be set in DTLS")
-	}
-	if c.config.Bugs.PacketAdaptor == nil {
-		return errors.New("tls: TimeoutSchedule set without PacketAdapter")
-	}
-	for _, timeout := range c.config.Bugs.TimeoutSchedule {
-		// Simulate a timeout.
-		packets, err := c.config.Bugs.PacketAdaptor.SendReadTimeout(timeout)
-		if err != nil {
-			return err
-		}
-		for _, packet := range packets {
-			if err := c.skipPacket(packet); err != nil {
-				return err
-			}
-		}
-		if resendFunc != nil {
-			resendFunc()
-		}
 	}
 	return nil
 }
@@ -1687,7 +1594,7 @@ func (c *Conn) Write(b []byte) (int, error) {
 
 	var m int
 	if len(b) > 1 && c.vers <= VersionTLS10 && !c.isDTLS {
-		if _, ok := c.out.cipher.(cipher.BlockMode); ok {
+		if _, ok := c.out.epoch.cipher.(cipher.BlockMode); ok {
 			n, err := c.writeRecord(recordTypeApplicationData, b[:1])
 			if err != nil {
 				return n, c.out.setErrorLocked(err)
@@ -1744,7 +1651,8 @@ func (c *Conn) processTLS13NewSessionTicket(newSessionTicket *newSessionTicketMs
 	if !ok || !c.config.Bugs.UseFirstSessionTicket {
 		c.config.ClientSessionCache.Put(cacheKey, session)
 	}
-	return nil
+
+	return c.ackHandshake()
 }
 
 func (c *Conn) handlePostHandshakeMessage() error {
@@ -1781,13 +1689,17 @@ func (c *Conn) handlePostHandshakeMessage() error {
 		if c.config.Bugs.RejectUnsolicitedKeyUpdate {
 			return errors.New("tls: unexpected KeyUpdate message")
 		}
-		if err := c.useInTrafficSecret(encryptionApplication, c.in.wireVersion, c.cipherSuite, updateTrafficSecret(c.cipherSuite.hash(), c.wireVersion, c.in.trafficSecret, c.isDTLS)); err != nil {
+		epoch := c.in.epoch.epoch + 1
+		if epoch == 0 {
+			return errors.New("tls: too many KeyUpdates")
+		}
+		if err := c.useInTrafficSecret(epoch, c.in.wireVersion, c.cipherSuite, updateTrafficSecret(c.cipherSuite.hash(), c.wireVersion, c.in.trafficSecret, c.isDTLS)); err != nil {
 			return err
 		}
 		if keyUpdate.keyUpdateRequest == keyUpdateRequested {
 			c.keyUpdateRequested = true
 		}
-		return nil
+		return c.ackHandshake()
 	}
 
 	c.sendAlert(alertUnexpectedMessage)
@@ -1835,7 +1747,12 @@ func (c *Conn) ReadKeyUpdateACK() error {
 		return errors.New("tls: received invalid KeyUpdate message")
 	}
 
-	return c.useInTrafficSecret(encryptionApplication, c.in.wireVersion, c.cipherSuite, updateTrafficSecret(c.cipherSuite.hash(), c.wireVersion, c.in.trafficSecret, c.isDTLS))
+	epoch := c.in.epoch.epoch + 1
+	if epoch == 0 {
+		return errors.New("tls: too many KeyUpdates")
+	}
+
+	return c.useInTrafficSecret(epoch, c.in.wireVersion, c.cipherSuite, updateTrafficSecret(c.cipherSuite.hash(), c.wireVersion, c.in.trafficSecret, c.isDTLS))
 }
 
 func (c *Conn) Renegotiate() error {
@@ -1866,7 +1783,7 @@ func (c *Conn) Read(b []byte) (n int, err error) {
 	// CBC IV. So this loop ignores a limited number of empty records.
 	const maxConsecutiveEmptyRecords = 100
 	for emptyRecordCount := 0; emptyRecordCount <= maxConsecutiveEmptyRecords; emptyRecordCount++ {
-		for c.input == nil && c.in.err == nil {
+		for c.input.Len() == 0 && c.in.err == nil {
 			if err := c.readRecord(recordTypeApplicationData); err != nil {
 				// Soft error, like EAGAIN
 				return 0, err
@@ -1884,9 +1801,8 @@ func (c *Conn) Read(b []byte) (n int, err error) {
 		}
 
 		n, err = c.input.Read(b)
-		if c.input.off >= len(c.input.data) || c.isDTLS {
-			c.in.freeBlock(c.input)
-			c.input = nil
+		if c.input.Len() == 0 || c.isDTLS {
+			c.input.Reset()
 		}
 
 		// If a close-notify alert is waiting, read it so that
@@ -1900,9 +1816,8 @@ func (c *Conn) Read(b []byte) (n int, err error) {
 		// request.
 		// See https://codereview.appspot.com/76400046
 		// and http://golang.org/issue/3514
-		if ri := c.rawInput; ri != nil &&
-			n != 0 && err == nil &&
-			c.input == nil && len(ri.data) > 0 && recordType(ri.data[0]) == recordTypeAlert {
+		if ri := c.rawInput.Bytes(); !c.isDTLS && n != 0 && err == nil &&
+			c.input.Len() == 0 && len(ri) > 0 && recordType(ri[0]) == recordTypeAlert {
 			if recErr := c.readRecord(recordTypeApplicationData); recErr != nil {
 				err = recErr // will be io.EOF on closeNotify
 			}
@@ -2184,6 +2099,10 @@ func (c *Conn) sendKeyUpdateLocked(keyUpdateRequest byte) error {
 	if c.vers < VersionTLS13 {
 		return errors.New("tls: attempted to send KeyUpdate before TLS 1.3")
 	}
+	epoch := c.out.epoch.epoch + 1
+	if epoch == 0 {
+		return errors.New("tls: too many KeyUpdates")
+	}
 
 	m := keyUpdateMsg{
 		keyUpdateRequest: keyUpdateRequest,
@@ -2198,7 +2117,7 @@ func (c *Conn) sendKeyUpdateLocked(keyUpdateRequest byte) error {
 		// TODO(crbug.com/42290594): Properly implement KeyUpdate. Right
 		// now we only support sending KeyUpdate to test that we drop
 		// post-HS messages on the floor (instead of erroring).
-		c.useOutTrafficSecret(encryptionApplication, c.out.wireVersion, c.cipherSuite, updateTrafficSecret(c.cipherSuite.hash(), c.wireVersion, c.out.trafficSecret, c.isDTLS))
+		c.useOutTrafficSecret(epoch, c.out.wireVersion, c.cipherSuite, updateTrafficSecret(c.cipherSuite.hash(), c.wireVersion, c.out.trafficSecret, c.isDTLS))
 	}
 	return nil
 }
