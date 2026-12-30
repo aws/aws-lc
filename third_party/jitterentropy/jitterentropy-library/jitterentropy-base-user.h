@@ -87,7 +87,6 @@
 
 #ifdef __MACH__
 #include <assert.h>
-#include <CoreServices/CoreServices.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <unistd.h>
