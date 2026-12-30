@@ -593,6 +593,10 @@ OPENSSL_EXPORT int SSL_set_mtu(SSL *ssl, unsigned mtu);
 // recommendation of RFC 6347 (see section 4.2.4.1). However, there may exist
 // situations where a shorter timeout would be beneficial, such as for
 // time-sensitive applications.
+//
+// If |ssl| is an open connection, this function may update currently running
+// timers and may make them expire. Callers should call
+// |DTLSv1_get_timeout| for an updated timeout and reschedule accordingly.
 OPENSSL_EXPORT void DTLSv1_set_initial_timeout_duration(SSL *ssl,
                                                         unsigned duration_ms);
 
