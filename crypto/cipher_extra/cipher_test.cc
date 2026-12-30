@@ -2487,6 +2487,52 @@ TEST(CipherTest, CopyErrorPathReleasesCipherData) {
                                 key.data(), nullptr, 1));
 }
 
+TEST(CipherTest, NullIVReinit) {
+  struct {
+    const EVP_CIPHER *cipher;
+    bool resets_iv;
+  } kTests[] = {
+      {EVP_aes_128_cbc(), true},
+      {EVP_aes_128_ctr(), false},
+      {EVP_aes_128_ofb(), true},
+  };
+  const uint8_t kKey[16] = {0};
+  const uint8_t kIV[16] = {1};
+  const uint8_t kInput[17] = {0};
+
+  for (const auto &t : kTests) {
+    SCOPED_TRACE(EVP_CIPHER_nid(t.cipher));
+    for (int encrypt : {0, 1}) {
+      SCOPED_TRACE(encrypt);
+      bssl::UniquePtr<EVP_CIPHER_CTX> ctx(EVP_CIPHER_CTX_new());
+      ASSERT_TRUE(ctx);
+      ASSERT_TRUE(EVP_CipherInit_ex(ctx.get(), t.cipher, nullptr, kKey, kIV,
+                                    encrypt));
+      ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
+
+      uint8_t first[sizeof(kInput)];
+      int out_len = 0;
+      ASSERT_TRUE(EVP_CipherUpdate(ctx.get(), first, &out_len, kInput,
+                                   sizeof(kInput)));
+      ASSERT_GT(out_len, 0);
+      const int first_len = out_len;
+
+      ASSERT_TRUE(EVP_CipherInit_ex(ctx.get(), nullptr, nullptr, nullptr,
+                                    nullptr, -1));
+      uint8_t second[sizeof(kInput)];
+      ASSERT_TRUE(EVP_CipherUpdate(ctx.get(), second, &out_len, kInput,
+                                   sizeof(kInput)));
+      ASSERT_EQ(first_len, out_len);
+
+      if (t.resets_iv) {
+        EXPECT_EQ(Bytes(first, first_len), Bytes(second, out_len));
+      } else {
+        EXPECT_NE(Bytes(first, first_len), Bytes(second, out_len));
+      }
+    }
+  }
+}
+
 TEST(CipherTest, AESXTSRejectsMultipleDataUnitsWithoutReinit) {
   std::vector<uint8_t> key(64, 0);
   key[32] = 1;
