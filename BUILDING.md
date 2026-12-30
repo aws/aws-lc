@@ -441,25 +441,20 @@ Configure device permissions accordingly, and for containers the corresponding
 device access rules. A root-only `/dev/vmclock0` is not usable by an
 unprivileged process; AWS-LC will try SysGenID instead.
 
-## Effect on Entropy Source Selection
+## VM Clones and the Guest Kernel RNG
 
-VM UBE detection also selects the default entropy source, in both FIPS and
-non-FIPS builds. If the SysGenID backend initializes, AWS-LC seeds from the
-operating system instead of CPU Jitter. Otherwise, including when vmclock is
-the active backend, AWS-LC uses CPU Jitter.
+VM UBE detection triggers DRBG reseeds. It does not affect which entropy source
+is used.
 
-vmclock does not switch off CPU Jitter. Its counter can change before the guest
-kernel has reseeded its RNG, so a clone that seeds only from the operating
-system can reseed to the same DRBG state as its siblings.
+The vmclock counter can change before the guest kernel has reseeded its RNG. In
+that window, clones that reseed only from the operating system can reach the same
+DRBG state and produce matching output until their next reseed. This affects
+builds with `DISABLE_CPU_JITTER_ENTROPY=ON` (the default for non-FIPS builds) on
+CPUs without RDRAND or RNDR. On CPUs that support either instruction, AWS-LC
+also mixes its output into every randomness request.
 
-SysGenID counts as initialized only if the process can open, map, and validate
-its device. Previously, a SysGenID device that merely existed was enough to
-switch off CPU Jitter. As a result:
-
-- A process that can see `/dev/sysgenid` but cannot open it now uses CPU
-  Jitter, whether or not vmclock is usable.
-- The entropy source depends on device permissions, so root and unprivileged
-  processes on the same host can use different sources.
+To add an entropy source that is independent of the kernel RNG on such hosts,
+build with `-DDISABLE_CPU_JITTER_ENTROPY=OFF`.
 
 ## Testing VM UBE Detection
 
