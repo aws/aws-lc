@@ -278,12 +278,17 @@ func (hc *halfConn) useTrafficSecret(version uint16, suite *cipherSuite, secret 
 	}
 }
 
-// resetCipher changes the cipher state back to no encryption to be able
+// resetCipher resets the cipher state back to no encryption to be able
 // to send an unencrypted ClientHello in response to HelloRetryRequest
 // after 0-RTT data was rejected.
 func (hc *halfConn) resetCipher() {
+	// In all cases, the cipher is set to nil so that second ClientHello
+	// will be sent with no encryption (instead of with early data keys).
 	hc.cipher = nil
-	hc.incEpoch()
+	// TODO(crbug.com/42290594): When handling 0-RTT rejections in DTLS, we
+	// need to reset the epoch to 0 and reset the sequence number to where
+	// it was prior to sending early data (this is different than resetting
+	// it to 0).
 }
 
 // incSeq increments the sequence number.
@@ -1544,8 +1549,8 @@ func (c *Conn) readHandshake() (interface{}, error) {
 
 	if data[0] == typeServerHello && len(data) >= 38 {
 		vers := uint16(data[4])<<8 | uint16(data[5])
-		if vers == VersionTLS12 && bytes.Equal(data[6:38], tls13HelloRetryRequest) {
-			m = new(helloRetryRequestMsg)
+		if (vers == VersionDTLS12 || vers == VersionTLS12) && bytes.Equal(data[6:38], tls13HelloRetryRequest) {
+			m = &helloRetryRequestMsg{isDTLS: c.isDTLS}
 		}
 	}
 
@@ -2189,7 +2194,12 @@ func (c *Conn) sendKeyUpdateLocked(keyUpdateRequest byte) error {
 	if err := c.flushHandshake(); err != nil {
 		return err
 	}
-	c.useOutTrafficSecret(encryptionApplication, c.out.wireVersion, c.cipherSuite, updateTrafficSecret(c.cipherSuite.hash(), c.wireVersion, c.out.trafficSecret, c.isDTLS))
+	if !c.isDTLS {
+		// TODO(crbug.com/42290594): Properly implement KeyUpdate. Right
+		// now we only support sending KeyUpdate to test that we drop
+		// post-HS messages on the floor (instead of erroring).
+		c.useOutTrafficSecret(encryptionApplication, c.out.wireVersion, c.cipherSuite, updateTrafficSecret(c.cipherSuite.hash(), c.wireVersion, c.out.trafficSecret, c.isDTLS))
+	}
 	return nil
 }
 
@@ -2204,4 +2214,11 @@ func (c *Conn) sendFakeEarlyData(len int) error {
 	payload[4] = byte(len)
 	_, err := c.conn.Write(payload)
 	return err
+}
+
+func (c *Conn) usesEndOfEarlyData() bool {
+	if c.isClient && c.config.Bugs.SendEndOfEarlyDataInQUICAndDTLS {
+		return true
+	}
+	return c.config.Bugs.MockQUICTransport == nil && !c.isDTLS
 }

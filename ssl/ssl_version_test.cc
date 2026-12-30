@@ -85,6 +85,10 @@ class SSLVersionTest
 
   uint16_t version() const { return getVersionParam().version; }
 
+  bool is_tls13() const {
+    return version() == TLS1_3_VERSION || version() == DTLS1_3_VERSION;
+  }
+
   bool is_dtls() const {
     return getVersionParam().ssl_method == VersionParam::is_dtls;
   }
@@ -485,11 +489,6 @@ static int SwitchSessionIDContextSNI(SSL *ssl, int *out_alert, void *arg) {
 }
 
 TEST_P(SSLVersionTest, SessionIDContext) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   static const uint8_t kContext1[] = {1};
   static const uint8_t kContext2[] = {2};
 
@@ -674,11 +673,6 @@ static bool GetServerTicketTime(long *out, const SSL_SESSION *session) {
 }
 
 TEST_P(SSLVersionTest, SessionTimeout) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   for (bool server_test : {false, true}) {
     SCOPED_TRACE(server_test);
 
@@ -691,7 +685,7 @@ TEST_P(SSLVersionTest, SessionTimeout) {
 
     // We are willing to use a longer lifetime for TLS 1.3 sessions as
     // resumptions still perform ECDHE.
-    const time_t timeout = version() == TLS1_3_VERSION
+    const time_t timeout = is_tls13()
                                ? SSL_DEFAULT_SESSION_PSK_DHE_TIMEOUT
                                : SSL_DEFAULT_SESSION_TIMEOUT;
 
@@ -753,7 +747,7 @@ TEST_P(SSLVersionTest, SessionTimeout) {
 
     ASSERT_EQ(session_time, g_current_time.tv_sec);
 
-    if (version() == TLS1_3_VERSION) {
+    if (is_tls13()) {
       // Renewal incorporates fresh key material in TLS 1.3, so we extend the
       // lifetime TLS 1.3.
       g_current_time.tv_sec = new_start_time + timeout - 1;
@@ -820,11 +814,6 @@ TEST_P(SSLVersionTest, DefaultTicketKeyInitialization) {
 }
 
 TEST_P(SSLVersionTest, DefaultTicketKeyRotation) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   static const time_t kStartTime = 1001;
   g_current_time.tv_sec = kStartTime;
 
@@ -1022,8 +1011,7 @@ TEST_P(SSLVersionTest, ALPNCipherAvailable) {
 TEST_P(SSLVersionTest, SSLClearSessionResumption) {
   // Skip this for TLS 1.3. TLS 1.3's ticket mechanism is incompatible with this
   // API pattern.
-  if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_VERSION) {
+  if (is_tls13()) {
     return;
   }
 
@@ -1169,8 +1157,7 @@ TEST_P(SSLVersionTest, SessionCacheThreads) {
   SSL_CTX_set_session_cache_mode(client_ctx_.get(), SSL_SESS_CACHE_BOTH);
   SSL_CTX_set_session_cache_mode(server_ctx_.get(), SSL_SESS_CACHE_BOTH);
 
-  if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_VERSION) {
+  if (is_tls13()) {
     // Our TLS 1.3 implementation does not support stateful resumption.
     ASSERT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
     return;
@@ -1282,11 +1269,6 @@ TEST_P(SSLVersionTest, SessionCacheThreads) {
 }
 
 TEST_P(SSLVersionTest, SessionTicketThreads) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   for (bool renew_ticket : {false, true}) {
     SCOPED_TRACE(renew_ticket);
     ASSERT_NO_FATAL_FAILURE(ResetContexts());
@@ -1596,11 +1578,6 @@ TEST_P(SSLVersionTest, GetServerName) {
   bssl::UniquePtr<SSL_SESSION> session =
       CreateClientSession(client_ctx_.get(), server_ctx_.get(), config);
 
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   // If the client resumes a session with a different name, |SSL_get_servername|
   // must return the new name.
   ASSERT_TRUE(session);
@@ -1624,11 +1601,6 @@ TEST_P(SSLVersionTest, GetState) {
 
 // Test that session cache mode bits are honored in the client session callback.
 TEST_P(SSLVersionTest, ClientSessionCacheMode) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   SSL_CTX_set_session_cache_mode(client_ctx_.get(), SSL_SESS_CACHE_OFF);
   EXPECT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
 
@@ -1716,12 +1688,59 @@ TEST_P(SSLVersionTest, SmallBuffer) {
 }
 
 
-TEST_P(SSLVersionTest, FlushTLS13Tickets) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
+// Test that TLS 1.3 and DTLS 1.3 negotiate the hybrid post-quantum groups, in
+// the first flight and after a HelloRetryRequest.
+TEST_P(SSLVersionTest, NegotiatedHybridGroup) {
+  if (!is_tls13()) {
     return;
   }
+
+  struct {
+    const char *client_groups, *server_groups;
+    uint16_t expected;
+    bool expect_hrr;
+  } kTests[] = {
+      {"X25519MLKEM768", "X25519MLKEM768", SSL_GROUP_X25519_MLKEM768, false},
+      {"SecP256r1MLKEM768", "SecP256r1MLKEM768", SSL_GROUP_SECP256R1_MLKEM768,
+       false},
+      // The client sends a key share for its first choice only, so a server
+      // preferring the other group forces a HelloRetryRequest.
+      {"X25519MLKEM768:SecP256r1MLKEM768", "SecP256r1MLKEM768",
+       SSL_GROUP_SECP256R1_MLKEM768, true},
+  };
+  for (const auto &t : kTests) {
+    SCOPED_TRACE(t.client_groups);
+    SCOPED_TRACE(t.server_groups);
+    ASSERT_NO_FATAL_FAILURE(ResetContexts());
+    ASSERT_TRUE(SSL_CTX_set1_groups_list(client_ctx_.get(), t.client_groups));
+    ASSERT_TRUE(SSL_CTX_set1_groups_list(server_ctx_.get(), t.server_groups));
+    ASSERT_TRUE(Connect());
+    EXPECT_EQ(SSL_get_group_id(client_.get()), t.expected);
+    EXPECT_EQ(SSL_get_group_id(server_.get()), t.expected);
+    EXPECT_EQ(!!SSL_used_hello_retry_request(client_.get()), t.expect_hrr);
+  }
+}
+
+TEST_P(SSLVersionTest, GetTrafficSecrets) {
+  ASSERT_TRUE(Connect());
+
+  Span<const uint8_t> client_read, client_write, server_read, server_write;
+  bool client_ok =
+      SSL_get_traffic_secrets(client_.get(), &client_read, &client_write);
+  bool server_ok =
+      SSL_get_traffic_secrets(server_.get(), &server_read, &server_write);
+  if (!is_dtls() && version() >= TLS1_3_VERSION) {
+    ASSERT_TRUE(client_ok);
+    ASSERT_TRUE(server_ok);
+    EXPECT_EQ(Bytes(client_read), Bytes(server_write));
+    EXPECT_EQ(Bytes(server_read), Bytes(client_write));
+  } else {
+    EXPECT_FALSE(client_ok);
+    EXPECT_FALSE(server_ok);
+  }
+}
+
+TEST_P(SSLVersionTest, FlushTLS13Tickets) {
   enum Mode { kDefault, kContext, kConnection, kClientOnly };
   for (Mode mode : {kDefault, kContext, kConnection, kClientOnly}) {
     SCOPED_TRACE(mode);
@@ -1748,15 +1767,18 @@ TEST_P(SSLVersionTest, FlushTLS13Tickets) {
                       SSL_MODE_FLUSH_TLS13_TICKETS) != 0);
 
     // Before TLS 1.3, tickets are processed within the handshake regardless of
-    // the mode. In TLS 1.3, only the server's mode affects ticket timing.
-    const bool tls13 = !is_dtls() && version() == TLS1_3_VERSION;
+    // the mode. In TLS 1.3, only the server's mode affects ticket timing. DTLS
+    // 1.3 servers always flush their tickets, as QUIC servers do, so the mode
+    // has no effect on when the client sees them.
+    const bool tls13 = is_tls13();
+    const bool flushed = flush || is_dtls();
     EXPECT_EQ(!tls13, g_last_session != nullptr);
-    EXPECT_EQ(tls13 && flush, BIO_pending(SSL_get_rbio(client_.get())) != 0);
+    EXPECT_EQ(tls13 && flushed, BIO_pending(SSL_get_rbio(client_.get())) != 0);
     char buf = 0;
     int ret = SSL_read(client_.get(), &buf, 1);
     ASSERT_EQ(-1, ret);
     ASSERT_EQ(SSL_ERROR_WANT_READ, SSL_get_error(client_.get(), ret));
-    EXPECT_EQ(!tls13 || flush, g_last_session != nullptr);
+    EXPECT_EQ(!tls13 || flushed, g_last_session != nullptr);
   }
 }
 
@@ -2184,11 +2206,6 @@ TEST_P(SSLVersionTest, FlushTLS13TicketsSocketClosed) {
 #endif  // !OPENSSL_NO_SOCK && !OPENSSL_WINDOWS
 
 TEST_P(SSLVersionTest, SessionVersion) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   SSL_CTX_set_session_cache_mode(client_ctx_.get(), SSL_SESS_CACHE_BOTH);
   SSL_CTX_set_session_cache_mode(server_ctx_.get(), SSL_SESS_CACHE_BOTH);
 
@@ -2198,7 +2215,7 @@ TEST_P(SSLVersionTest, SessionVersion) {
   EXPECT_EQ(version(), SSL_SESSION_get_protocol_version(session.get()));
 
   // Sessions in TLS 1.3 and later should be single-use.
-  EXPECT_EQ(version() == TLS1_3_VERSION,
+  EXPECT_EQ(is_tls13(),
             !!SSL_SESSION_should_be_single_use(session.get()));
 
   // Making fake sessions for testing works.
@@ -2373,11 +2390,6 @@ TEST_P(SSLVersionTest, VerifyBeforeCertRequest) {
 
 // Test that ticket-based sessions on the client get fake session IDs.
 TEST_P(SSLVersionTest, FakeIDsForTickets) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   SSL_CTX_set_session_cache_mode(client_ctx_.get(), SSL_SESS_CACHE_BOTH);
   SSL_CTX_set_session_cache_mode(server_ctx_.get(), SSL_SESS_CACHE_BOTH);
 
@@ -2398,8 +2410,7 @@ TEST_P(SSLVersionTest, FakeIDsForTickets) {
 // performing stateful resumption will share an underlying SSL_SESSION object,
 // potentially across threads.
 TEST_P(SSLVersionTest, SessionPropertiesThreads) {
-  if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_VERSION) {
+  if (is_tls13()) {
     // Our TLS 1.3 implementation does not support stateful resumption.
     ASSERT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
     return;
@@ -2607,8 +2618,7 @@ TEST_P(SSLVersionTest, FailedHandshakeVerifiedChain) {
 
 
 TEST_P(SSLVersionTest, SessionMissCache) {
-  if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_VERSION) {
+  if (is_tls13()) {
     // Our TLS 1.3 implementation does not support stateful resumption.
     ASSERT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
     return;
@@ -2656,8 +2666,7 @@ static SSL_SESSION *get_session(SSL *ssl, const unsigned char *id, int idlen,
 }
 
 TEST_P(SSLVersionTest, SessionExternalCacheHit) {
-  if (version() == TLS1_3_VERSION ||
-      version() == DTLS1_3_VERSION) {
+  if (is_tls13()) {
     // Our TLS 1.3 implementation does not support stateful resumption.
     ASSERT_FALSE(CreateClientSession(client_ctx_.get(), server_ctx_.get()));
     return;
@@ -2774,11 +2783,6 @@ TEST_P(SSLVersionTest, DoubleSSLError) {
 }
 
 TEST_P(SSLVersionTest, SameKeyResume) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   uint8_t key[48];
   RAND_bytes(key, sizeof(key));
 
@@ -2827,11 +2831,6 @@ TEST_P(SSLVersionTest, SameKeyResume) {
 }
 
 TEST_P(SSLVersionTest, DifferentKeyNoResume) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   uint8_t key1[48], key2[48];
   RAND_bytes(key1, sizeof(key1));
   RAND_bytes(key2, sizeof(key2));
@@ -2870,11 +2869,6 @@ TEST_P(SSLVersionTest, DifferentKeyNoResume) {
 }
 
 TEST_P(SSLVersionTest, UnrelatedServerNoResume) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   bssl::UniquePtr<SSL_CTX> server_ctx2 = CreateContext();
   ASSERT_TRUE(server_ctx2);
   ASSERT_TRUE(UseCertAndKey(server_ctx2.get()));
@@ -2912,11 +2906,6 @@ static Span<const uint8_t> SessionIDOf(const SSL *ssl) {
 }
 
 TEST_P(SSLVersionTest, TicketSessionIDsMatch) {
-  if (version() == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports NewSessionTickets.
-    return;
-  }
   // This checks that the session IDs at client and server match after a ticket
   // resumption. It's unclear whether this should be true, but Envoy depends
   // on it in their tests so this will give an early signal if we break it.
@@ -2972,12 +2961,6 @@ TEST_P(SSLVersionTest, PeerTmpKey) {
     EXPECT_TRUE(SSL_get_peer_tmp_key(ssl, &key));
     EXPECT_EQ(EVP_PKEY_id(key), EVP_PKEY_X25519);
     bssl::UniquePtr<EVP_PKEY> pkey(key);
-  }
-
-  if (getVersionParam().version == DTLS1_3_VERSION) {
-    // TODO(crbug.com/boringssl/715): Enable the rest of this test for DTLS 1.3
-    // once it supports HelloRetryRequest.
-    return;
   }
 
   // Check that EC Groups for the key exchange also work.
