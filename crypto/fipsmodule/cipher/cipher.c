@@ -398,15 +398,22 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, uint8_t *out, int *out_len,
     return 1;
   }
 
-  if (ctx->flags & EVP_CIPH_NO_PADDING) {
+  if ((ctx->flags & EVP_CIPH_NO_PADDING) && !ctx->final_used) {
     return EVP_EncryptUpdate(ctx, out, out_len, in, in_len);
   }
 
   assert(b <= sizeof(ctx->final));
   int fix_len = 0;
+  uint8_t previous_final[EVP_MAX_BLOCK_LENGTH];
+  uint8_t *out_start = out;
+  const int in_place = ctx->final_used && out == in;
   if (ctx->final_used) {
-    OPENSSL_memcpy(out, ctx->final, b);
-    out += b;
+    if (in_place) {
+      OPENSSL_memcpy(previous_final, ctx->final, b);
+    } else {
+      OPENSSL_memcpy(out, ctx->final, b);
+      out += b;
+    }
     fix_len = 1;
   }
 
@@ -443,6 +450,10 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, uint8_t *out, int *out_len,
   }
 
   if (fix_len) {
+    if (in_place) {
+      OPENSSL_memmove(out_start + b, out_start, *out_len);
+      OPENSSL_memcpy(out_start, previous_final, b);
+    }
     *out_len += b;
   }
 
@@ -481,7 +492,14 @@ int EVP_DecryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *out_len) {
       OPENSSL_PUT_ERROR(CIPHER, CIPHER_R_DATA_NOT_MULTIPLE_OF_BLOCK_LENGTH);
       return 0;
     }
-    *out_len = 0;
+    if (ctx->final_used) {
+      assert(b <= sizeof(ctx->final));
+      OPENSSL_memcpy(out, ctx->final, b);
+      ctx->final_used = 0;
+      *out_len = b;
+    } else {
+      *out_len = 0;
+    }
     goto out;
   }
 
