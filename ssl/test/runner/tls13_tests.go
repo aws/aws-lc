@@ -1640,7 +1640,7 @@ func addTLS13HandshakeTests() {
 	// the 0-RTT epoch, so the error is that the encryption level is rejected
 	// outright.
 	//
-	// TODO(crbug.com/42290594): Test this for DTLS 1.3 as well.
+	// TODO(crbug.com/381113363): Test this for DTLS 1.3 as well.
 	testCases = append(testCases, testCase{
 		protocol: quic,
 		testType: serverTest,

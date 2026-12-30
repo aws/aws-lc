@@ -704,7 +704,7 @@ bool tls13_post_handshake(SSL *ssl, const SSLMessage &msg) {
   }
 
   if (msg.type == SSL3_MT_KEY_UPDATE) {
-    if (ssl->quic_method != nullptr) {
+    if (SSL_is_quic(ssl)) {
       OPENSSL_PUT_ERROR(SSL, ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED);
       ssl_send_alert(ssl, SSL3_AL_FATAL, SSL_AD_UNEXPECTED_MESSAGE);
       return false;
