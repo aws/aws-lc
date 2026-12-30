@@ -27,13 +27,6 @@ Lrcon:
 aes_hw_set_encrypt_key:
 .cfi_startproc
 Lenc_key:
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	adrp	x9,BORINGSSL_function_hit
-	add	x9, x9, :lo12:BORINGSSL_function_hit
-	mov	w10, #1
-	strb	w10, [x9,#3] // kFlag_aes_hw_set_encrypt_key
-#endif
 	// Armv8.3-A PAuth: even though x30 is pushed to stack it is not popped later.
 	AARCH64_VALID_CALL_TARGET
 	stp	x29,x30,[sp,#-16]!
@@ -267,13 +260,6 @@ Ldec_key_abort:
 .align	5
 aes_hw_encrypt:
 .cfi_startproc
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	adrp	x9,BORINGSSL_function_hit
-	add	x9, x9, :lo12:BORINGSSL_function_hit
-	mov	w10, #1
-	strb	w10, [x9,#1] // kFlag_aes_hw_encrypt
-#endif
 	AARCH64_VALID_CALL_TARGET
 	ldr	w3,[x2,#240]
 	ld1	{v0.4s},[x2],#16
@@ -309,13 +295,6 @@ Loop_enc:
 .align	5
 aes_hw_decrypt:
 .cfi_startproc
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	adrp	x9,BORINGSSL_function_hit
-	add	x9, x9, :lo12:BORINGSSL_function_hit
-	mov	w10, #1
-	strb	w10, [x9,#1] // kFlag_aes_hw_encrypt
-#endif
 	AARCH64_VALID_CALL_TARGET
 	ldr	w3,[x2,#240]
 	ld1	{v0.4s},[x2],#16
@@ -654,13 +633,6 @@ Lcbc_abort:
 .align	5
 aes_hw_ctr32_encrypt_blocks:
 .cfi_startproc
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	adrp	x9,BORINGSSL_function_hit
-	add	x9, x9, :lo12:BORINGSSL_function_hit
-	mov	w10, #1
-	strb	w10, [x9] // kFlag_aes_hw_ctr32_encrypt_blocks
-#endif
 	// Armv8.3-A PAuth: even though x30 is pushed to stack it is not popped later.
 	AARCH64_VALID_CALL_TARGET
 	stp	x29,x30,[sp,#-16]!

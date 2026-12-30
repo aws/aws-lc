@@ -12,7 +12,9 @@ None yet.
 
 ## Ciphers (`OSSL_OP_CIPHER`)
 
-None yet.
+| Family | Variants |
+|---|---|
+| AES | `AES-128-ECB`, `AES-192-ECB`, `AES-256-ECB`, `AES-128-CBC`, `AES-192-CBC`, `AES-256-CBC`, `AES-128-CTR`, `AES-192-CTR`, `AES-256-CTR` |
 
 ## Digests (`OSSL_OP_DIGEST`)
 
@@ -34,7 +36,9 @@ None yet.
 
 ## Key Managements (`OSSL_OP_KEYMGMT`)
 
-None yet.
+| Family | Variants |
+|---|---|
+| RSA | `RSA`, `RSA-PSS` |
 
 ## Message Authentication Codes (`OSSL_OP_MAC`)
 
@@ -46,4 +50,6 @@ None yet.
 
 ## Signatures (`OSSL_OP_SIGNATURE`)
 
-None yet.
+| Family | Variants |
+|---|---|
+| RSA | `RSA` |

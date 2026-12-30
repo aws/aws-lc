@@ -4386,6 +4386,7 @@ L009ssse3_00_47:
 	popl	%ebx
 	popl	%ebp
 	ret
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	_sha256_block_data_order_avx
 .private_extern	_sha256_block_data_order_avx
 .align	4
@@ -5590,4 +5591,5 @@ L012avx_00_47:
 	popl	%ebx
 	popl	%ebp
 	ret
+#endif
 #endif  // !defined(OPENSSL_NO_ASM) && defined(OPENSSL_X86) && defined(__APPLE__)

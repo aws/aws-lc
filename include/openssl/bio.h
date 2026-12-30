@@ -139,9 +139,20 @@ OPENSSL_EXPORT long BIO_int_ctrl(BIO *bp, int cmd, long larg, int iarg);
 OPENSSL_EXPORT int BIO_reset(BIO *bio) OPENSSL_WARN_UNUSED_RESULT;
 
 // BIO_eof returns non-zero when |bio| has reached end-of-file. The precise
-// meaning of which depends on the concrete type of |bio|. Note that in the
-// case of BIO_pair this always returns non-zero.
+// meaning depends on the concrete type of |bio|. Socket, file descriptor, and
+// connect BIOs report EOF after a read returns zero without a retry condition.
+// A BIO pair reports EOF after its peer shuts down writes and buffered data
+// has been consumed.
+//
+// TLS uses this control to distinguish unexpected transport EOF from a
+// temporary zero read. Custom transport BIOs should return one from
+// |BIO_CTRL_EOF| only for actual EOF, not when an operation would block.
 OPENSSL_EXPORT int BIO_eof(BIO *bio);
+
+// BIO_FLAGS_IN_EOF records input EOF in socket, file descriptor, and connect
+// BIOs. Custom BIOs must implement |BIO_CTRL_EOF| to report EOF; setting this
+// flag alone does not implement |BIO_eof|.
+#define BIO_FLAGS_IN_EOF 0x800
 
 // BIO_set_flags ORs |flags| with |bio->flags|.
 OPENSSL_EXPORT void BIO_set_flags(BIO *bio, int flags);
@@ -169,6 +180,10 @@ OPENSSL_EXPORT int BIO_should_retry(const BIO *bio);
 // should retry. The operation that caused the error is returned by
 // |BIO_get_retry_reason|.
 OPENSSL_EXPORT int BIO_should_io_special(const BIO *bio);
+
+// BIO_RR_SSL_X509_LOOKUP indicates that an SSL certificate lookup must be
+// retried.
+#define BIO_RR_SSL_X509_LOOKUP 0x01
 
 // BIO_RR_CONNECT indicates that a connect would have blocked
 #define BIO_RR_CONNECT 0x02
@@ -313,18 +328,29 @@ OPENSSL_EXPORT char *BIO_get_callback_arg(const BIO *bio);
 // It returns |bio|. Note that |appended_bio| may be the head of a chain itself
 // and thus this function can be used to join two chains.
 //
-// BIO_push takes ownership of the caller's reference to |appended_bio|.
+// BIO_push takes ownership of the caller's reference to |appended_bio|. After
+// linking, it sends |BIO_CTRL_PUSH| to |bio|.
 OPENSSL_EXPORT BIO *BIO_push(BIO *bio, BIO *appended_bio);
 
-// BIO_pop removes |bio| from the head of a chain and returns the next BIO in
-// the chain, or NULL if there is no next BIO.
+// BIO_pop detaches |bio| from the chain that follows it and returns the next
+// BIO, or NULL if there is no next BIO. Before unlinking, it sends
+// |BIO_CTRL_POP| to |bio|.
 //
-// The caller takes ownership of the chain's reference to |bio|.
+// The caller retains its reference to |bio| and takes ownership of the
+// reference to the returned chain.
 OPENSSL_EXPORT BIO *BIO_pop(BIO *bio);
 
 // BIO_next returns the next BIO in the chain after |bio|, or NULL if there is
 // no such BIO.
 OPENSSL_EXPORT BIO *BIO_next(BIO *bio);
+
+// BIO_do_handshake runs the state machine of |bio| by sending
+// |BIO_C_DO_STATE_MACHINE|. For an SSL BIO this advances the TLS handshake; for
+// a connect BIO it attempts to establish the connection.
+//
+// It returns one on success and a non-positive value otherwise, in which case
+// |BIO_should_retry| indicates whether to retry.
+OPENSSL_EXPORT long BIO_do_handshake(BIO *bio);
 
 // BIO_free_all calls |BIO_free|.
 //
@@ -336,7 +362,7 @@ OPENSSL_EXPORT void BIO_free_all(BIO *bio);
 OPENSSL_EXPORT BIO *BIO_find_type(BIO *bio, int type);
 
 // BIO_copy_next_retry sets the retry flags and |retry_reason| of |bio| from
-// the next BIO in the chain.
+// the next BIO in the chain, or clears them if there is no next BIO.
 OPENSSL_EXPORT void BIO_copy_next_retry(BIO *bio);
 
 
@@ -651,6 +677,9 @@ OPENSSL_EXPORT int BIO_set_nbio(BIO *bio, int on);
 
 // BIO_do_connect connects |bio| if it has not been connected yet. It returns
 // one on success and <= 0 otherwise.
+//
+// This sends the same control as |BIO_do_handshake|, so on the chain returned
+// by |BIO_new_ssl_connect| it also completes the TLS handshake.
 OPENSSL_EXPORT int BIO_do_connect(BIO *bio);
 #endif  // !OPENSSL_NO_SOCK
 
@@ -962,11 +991,19 @@ OPENSSL_EXPORT int BIO_get_init(BIO *bio);
 // BIO_CTRL_GET_CALLBACK returns the callback set by |BIO_CTRL_SET_CALLBACK|.
 #define BIO_CTRL_GET_CALLBACK 15
 
+// BIO_CTRL_PUSH notifies the chain head after |BIO_push| links BIOs. The
+// numeric argument is zero and the pointer argument identifies the BIO whose
+// next pointer changed. The return value is ignored.
+#define BIO_CTRL_PUSH 6
+
+// BIO_CTRL_POP notifies a BIO before |BIO_pop| unlinks its following chain. The
+// numeric argument is zero and the pointer argument identifies the BIO being
+// popped. Filters may forward this notification; the return value is ignored.
+#define BIO_CTRL_POP 7
+
 // The following are never used, but are defined to aid porting existing code.
 #define BIO_CTRL_SET 4
 #define BIO_CTRL_GET 5
-#define BIO_CTRL_PUSH 6
-#define BIO_CTRL_POP 7
 #define BIO_CTRL_DUP 12
 #define BIO_CTRL_SET_FILENAME 30
 
@@ -997,6 +1034,8 @@ OPENSSL_EXPORT void *BIO_get_ex_data(const BIO *bio, int idx);
 // Use |EVP_EncodeBlock| and |EVP_DecodeBase64| instead.
 OPENSSL_EXPORT const BIO_METHOD *BIO_f_base64(void);
 
+// BIO_set_retry_special sets the |BIO_FLAGS_IO_SPECIAL| and
+// |BIO_FLAGS_SHOULD_RETRY| flags on |bio|.
 OPENSSL_EXPORT void BIO_set_retry_special(BIO *bio);
 
 // BIO_set_shutdown sets a method-specific "shutdown" bit on |bio|.

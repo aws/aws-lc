@@ -1065,6 +1065,7 @@ $L$4x_epilogue:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_ChaCha20_ctr32_ssse3_4x:
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 global	ChaCha20_ctr32_avx2
 
 ALIGN	32
@@ -1706,6 +1707,7 @@ $L$8x_epilogue:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_ChaCha20_ctr32_avx2:
+%endif
 EXTERN	__imp_RtlVirtualUnwind
 
 ALIGN	16
@@ -1885,9 +1887,11 @@ ALIGN	4
 	DD	$L$SEH_begin_ChaCha20_ctr32_ssse3_4x wrt ..imagebase
 	DD	$L$SEH_end_ChaCha20_ctr32_ssse3_4x wrt ..imagebase
 	DD	$L$SEH_info_ChaCha20_ctr32_ssse3_4x wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_ChaCha20_ctr32_avx2 wrt ..imagebase
 	DD	$L$SEH_end_ChaCha20_ctr32_avx2 wrt ..imagebase
 	DD	$L$SEH_info_ChaCha20_ctr32_avx2 wrt ..imagebase
+%endif
 section	.xdata rdata align=4
 ALIGN	4
 $L$SEH_info_ChaCha20_ctr32_nohw:
@@ -1905,11 +1909,13 @@ $L$SEH_info_ChaCha20_ctr32_ssse3_4x:
 	DB	9,0,0,0
 	DD	full_handler wrt ..imagebase
 	DD	$L$4x_body wrt ..imagebase,$L$4x_epilogue wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_ChaCha20_ctr32_avx2:
 	DB	9,0,0,0
 	DD	full_handler wrt ..imagebase
 	DD	$L$8x_body wrt ..imagebase,$L$8x_epilogue wrt ..imagebase
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

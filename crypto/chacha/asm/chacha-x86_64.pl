@@ -1136,6 +1136,7 @@ ___
 ########################################################################
 # AVX2 code path
 if ($avx>1) {
+$code.="#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX\n";
 my ($xb0,$xb1,$xb2,$xb3, $xd0,$xd1,$xd2,$xd3,
     $xa0,$xa1,$xa2,$xa3, $xt0,$xt1,$xt2,$xt3)=map("%ymm$_",(0..15));
 my @xx=($xa0,$xa1,$xa2,$xa3, $xb0,$xb1,$xb2,$xb3,
@@ -1776,6 +1777,7 @@ $code.=<<___;
 	ret
 .cfi_endproc
 .size	ChaCha20_ctr32_avx2,.-ChaCha20_ctr32_avx2
+#endif
 ___
 }
 
@@ -2698,9 +2700,11 @@ full_handler:
 	.rva	.LSEH_info_ChaCha20_ctr32_ssse3_4x
 ___
 $code.=<<___ if ($avx>1);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	.rva	.LSEH_begin_ChaCha20_ctr32_avx2
 	.rva	.LSEH_end_ChaCha20_ctr32_avx2
 	.rva	.LSEH_info_ChaCha20_ctr32_avx2
+#endif
 ___
 $code.=<<___ if ($avx>2);
 	.rva	.LSEH_begin_ChaCha20_avx512
@@ -2731,11 +2735,13 @@ $code.=<<___;
 	.rva	.L4x_body,.L4x_epilogue
 ___
 $code.=<<___ if ($avx>1);
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .align	4
 .LSEH_info_ChaCha20_ctr32_avx2:
 	.byte	9,0,0,0
 	.rva	full_handler
 	.rva	.L8x_body,.L8x_epilogue			# HandlerData[]
+#endif
 ___
 $code.=<<___ if ($avx>2);
 .align	4

@@ -2086,6 +2086,8 @@ static bool SpeedScrypt(const std::string &selected) {
 #endif
 
 #if !defined(OPENSSL_BENCHMARK)
+// BoringSSL has removed HRSS.
+#if !defined(BORINGSSL_BENCHMARK)
 static bool SpeedHRSS(const std::string &selected) {
   if (!selected.empty() && selected != "HRSS") {
     return true;
@@ -2139,6 +2141,7 @@ static bool SpeedHRSS(const std::string &selected) {
 
   return true;
 }
+#endif
 
 #if defined(INTERNAL_TOOL)
 static bool SpeedHashToCurve(const std::string &selected) {
@@ -3059,7 +3062,9 @@ bool Speed(const std::vector<std::string> &args) {
        !Speed25519(selected) ||
        !SpeedSPAKE2(selected) ||
        !SpeedRSAKeyGen(true, selected) ||
+#if !defined(BORINGSSL_BENCHMARK)
        !SpeedHRSS(selected) ||
+#endif
        !SpeedHash(EVP_blake2b256(), "BLAKE2b-256", selected) ||
        !SpeedECKeyGenerateKey(true, selected) ||
 #if defined(OPENSSL_IS_AWSLC)

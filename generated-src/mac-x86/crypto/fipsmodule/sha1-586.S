@@ -2597,6 +2597,7 @@ L003done:
 	popl	%ebx
 	popl	%ebp
 	ret
+#ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 .globl	_sha1_block_data_order_avx
 .private_extern	_sha1_block_data_order_avx
 .align	4
@@ -3767,6 +3768,7 @@ L006done:
 	popl	%ebx
 	popl	%ebp
 	ret
+#endif
 .align	6,0x90
 LK_XX_XX:
 .long	1518500249,1518500249,1518500249,1518500249

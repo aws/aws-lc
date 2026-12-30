@@ -1068,13 +1068,6 @@ LK512:
 
 .align	6
 _sha512_block_data_order_hw:
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	adrp	x9,_BORINGSSL_function_hit@PAGE
-	add	x9, x9, _BORINGSSL_function_hit@PAGEOFF
-	mov	w10, #1
-	strb	w10, [x9,#8] // kFlag_sha512_hw
-#endif
 	// Armv8.3-A PAuth: even though x30 is pushed to stack it is not popped later.
 	AARCH64_VALID_CALL_TARGET
 	stp	x29,x30,[sp,#-16]!

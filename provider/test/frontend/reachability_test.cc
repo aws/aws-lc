@@ -29,12 +29,24 @@ struct ReachabilityCell {
 // verbatim. Duplicates stay duplicated so the comparison below detects both
 // missing coverage and accidental registrations.
 constexpr ReachabilityCell kReachabilityCells[] = {
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_128_ECB},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_192_ECB},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_256_ECB},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_128_CBC},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_192_CBC},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_256_CBC},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_128_CTR},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_192_CTR},
+    {OSSL_OP_CIPHER, AWSLC_PROV_NAMES_AES_256_CTR},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_224},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_256},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_384},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_512},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_512_224},
     {OSSL_OP_DIGEST, AWSLC_PROV_NAMES_SHA2_512_256},
+    {OSSL_OP_KEYMGMT, AWSLC_PROV_NAMES_RSA},
+    {OSSL_OP_KEYMGMT, AWSLC_PROV_NAMES_RSA_PSS},
+    {OSSL_OP_SIGNATURE, AWSLC_PROV_NAMES_RSA},
 };
 
 std::vector<std::string> SplitNames(const std::string &names) {
@@ -139,6 +151,35 @@ TEST_P(ReachabilityTest, ResolvesUnderEveryAdvertisedName) {
         ASSERT_TRUE(md) << "advertised name '" << name << "' did not resolve";
         EXPECT_STREQ(kProviderName,
                      OSSL_PROVIDER_get0_name(EVP_MD_get0_provider(md.get())));
+        break;
+      }
+      case OSSL_OP_CIPHER: {
+        CipherPtr cipher(
+            EVP_CIPHER_fetch(libctx(), name.c_str(), kRequireAwslc));
+        ASSERT_TRUE(cipher) << "advertised name '" << name
+                            << "' did not resolve";
+        EXPECT_EQ(kProviderName, ProviderOf(cipher.get()));
+        break;
+      }
+      case OSSL_OP_KEYMGMT: {
+        EVP_KEYMGMT *keymgmt =
+            EVP_KEYMGMT_fetch(libctx(), name.c_str(), kRequireAwslc);
+        ASSERT_NE(nullptr, keymgmt)
+            << "advertised name '" << name << "' did not resolve";
+        EXPECT_STREQ(kProviderName, OSSL_PROVIDER_get0_name(
+                                        EVP_KEYMGMT_get0_provider(keymgmt)));
+        EVP_KEYMGMT_free(keymgmt);
+        break;
+      }
+      case OSSL_OP_SIGNATURE: {
+        EVP_SIGNATURE *signature =
+            EVP_SIGNATURE_fetch(libctx(), name.c_str(), kRequireAwslc);
+        ASSERT_NE(nullptr, signature)
+            << "advertised name '" << name << "' did not resolve";
+        EXPECT_STREQ(
+            kProviderName,
+            OSSL_PROVIDER_get0_name(EVP_SIGNATURE_get0_provider(signature)));
+        EVP_SIGNATURE_free(signature);
         break;
       }
       default:

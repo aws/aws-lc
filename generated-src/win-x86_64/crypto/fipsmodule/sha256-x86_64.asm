@@ -1799,10 +1799,6 @@ $L$SEH_begin_sha256_block_data_order_hw:
 
 
 
-%ifdef BORINGSSL_DISPATCH_TEST
-EXTERN	BORINGSSL_function_hit
-	mov	BYTE[((BORINGSSL_function_hit+6))],1
-%endif
 _CET_ENDBR
 	lea	rsp,[((-88))+rsp]
 	movaps	XMMWORD[(-8-80)+rax],xmm6
@@ -3157,6 +3153,7 @@ $L$epilogue_ssse3:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_sha256_block_data_order_ssse3:
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 global	sha256_block_data_order_avx
 
 ALIGN	64
@@ -4252,6 +4249,7 @@ $L$epilogue_avx:
 	DB	0F3h,0C3h		;repret
 
 $L$SEH_end_sha256_block_data_order_avx:
+%endif
 EXTERN	__imp_RtlVirtualUnwind
 
 ALIGN	16
@@ -4301,7 +4299,7 @@ se_handler:
 	mov	QWORD[240+r8],r15
 
 	lea	r10,[$L$epilogue]
-	cmp	rbx,r10
+	cmp	QWORD[248+r8],r10
 	jb	NEAR $L$in_prologue
 
 	lea	rsi,[((64+32))+rsi]
@@ -4391,9 +4389,11 @@ ALIGN	4
 	DD	$L$SEH_begin_sha256_block_data_order_ssse3 wrt ..imagebase
 	DD	$L$SEH_end_sha256_block_data_order_ssse3 wrt ..imagebase
 	DD	$L$SEH_info_sha256_block_data_order_ssse3 wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 	DD	$L$SEH_begin_sha256_block_data_order_avx wrt ..imagebase
 	DD	$L$SEH_end_sha256_block_data_order_avx wrt ..imagebase
 	DD	$L$SEH_info_sha256_block_data_order_avx wrt ..imagebase
+%endif
 section	.xdata rdata align=4
 ALIGN	4
 $L$SEH_info_sha256_block_data_order_nohw:
@@ -4409,11 +4409,13 @@ $L$SEH_info_sha256_block_data_order_ssse3:
 	DB	9,0,0,0
 	DD	se_handler wrt ..imagebase
 	DD	$L$prologue_ssse3 wrt ..imagebase,$L$epilogue_ssse3 wrt ..imagebase
+%ifndef MY_ASSEMBLER_IS_TOO_OLD_FOR_AVX
 ALIGN	4
 $L$SEH_info_sha256_block_data_order_avx:
 	DB	9,0,0,0
 	DD	se_handler wrt ..imagebase
 	DD	$L$prologue_avx wrt ..imagebase,$L$epilogue_avx wrt ..imagebase
+%endif
 %else
 ; Work around https://bugzilla.nasm.us/show_bug.cgi?id=3392738
 ret

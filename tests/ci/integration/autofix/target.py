@@ -6,6 +6,7 @@ import shlex
 from pathlib import Path
 from typing import Annotated, Literal, Self
 
+import yaml
 from pydantic import BaseModel, Field
 
 from .git import Repo
@@ -13,6 +14,7 @@ from .git import Repo
 # Allow only characters that cannot break out of a shell word, because downstream tests can rewrite the report.
 ShellSafe = Annotated[str, Field(pattern=r"^[A-Za-z0-9._:-]*$")]
 _RUN_AS_USER = "./.github/actions/codebuild-docker-run/run-as-user.sh"
+_OMNIBUS = Path(".github/workflows/integration_omnibus.yml")
 
 
 class Environment(BaseModel, frozen=True):
@@ -65,6 +67,23 @@ class IntegrationTarget(BaseModel):
             except (ValueError, IndexError) as error:
                 logging.warning("skipping a bad integration-failure.txt: %s", error)
         return list(targets.values())
+
+    def other_versions(self, checkout: Path) -> list[Self]:
+        """Return the other versions of this integration that CI tests, so the replay can check the fix on them too.
+
+        For example, librelp main returns librelp v1.15.0, because both share the runner and patch folder.
+        """
+        matrix = yaml.safe_load((checkout / _OMNIBUS).read_text())["jobs"]["integrations"]["strategy"]["matrix"]
+        others: dict[str, Self] = {}
+        for job in matrix["include"]:
+            runner, *args = shlex.split(job["run"])
+            version = shlex.join(args)
+            if Path(runner) != self.runner or version == self.version:
+                continue
+            if version not in others:
+                others[version] = self.model_copy(update={"version": version, "repos": [], "environments": []})
+            others[version].environments.append(Environment.model_validate({"job_id": 0, "env_vars": {}} | job))
+        return list(others.values())
 
     @property
     def dir_name(self) -> str:

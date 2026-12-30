@@ -8,7 +8,6 @@
 #include <openssl/crypto.h>
 
 #include "internal.h"
-#include "../../../ube/vm_ube_detect.h"
 
 #define MAX_MULTIPLE_FROM_RNG 16
 
@@ -196,34 +195,13 @@ TEST(EntropySources, Configuration) {
   uint8_t buf[1];
   ASSERT_TRUE(RAND_bytes(buf, sizeof(buf)));
 
-// VM UBE detection is only defined for Linux. So, only strongly assert on
-// that kernel.
-#if defined(AWSLC_VM_UBE_TESTING) && defined(OPENSSL_LINUX) && \
-    !defined(AWSLC_TEST_VMCLOCK)
-  // SysGenID-only test build: SysGenID opts out of CPU Jitter.
-  EXPECT_EQ(OPT_OUT_CPU_JITTER_ENTROPY_SOURCE, get_entropy_source_method_id_FOR_TESTING());
-
-// vmclock detects UBEs but does not opt out of CPU Jitter.
-#elif defined(AWSLC_VM_UBE_TESTING) && defined(OPENSSL_LINUX) && \
-    !defined(DISABLE_CPU_JITTER_ENTROPY)
-  EXPECT_EQ(TREE_DRBG_JITTER_ENTROPY_SOURCE, get_entropy_source_method_id_FOR_TESTING());
-
-// If entropy build configuration choose to explicitly opt-out of CPU Jitter
-// Entropy
-#elif defined(DISABLE_CPU_JITTER_ENTROPY)
-  EXPECT_EQ(OPT_OUT_CPU_JITTER_ENTROPY_SOURCE, get_entropy_source_method_id_FOR_TESTING());
-
+// CPU Jitter Entropy is opt-in and |DISABLE_CPU_JITTER_ENTROPY| is the opt-out
+// of that opt-in. The build rejects the opt-out for FIPS builds, so the
+// configuration is fully determined at compile-time.
+#if defined(DISABLE_CPU_JITTER_ENTROPY)
+  EXPECT_EQ(0, FIPS_mode()) << "CPU Jitter Entropy cannot be disabled in a FIPS build";
+  EXPECT_EQ(OPERATING_SYSTEM_ENTROPY_SOURCE, get_entropy_source_method_id_FOR_TESTING());
 #else
-  int expected_entropy_source_id = TREE_DRBG_JITTER_ENTROPY_SOURCE;
-  if (CRYPTO_get_vm_ube_sysgenid_active()) {
-    expected_entropy_source_id = OPT_OUT_CPU_JITTER_ENTROPY_SOURCE;
-  }
-
-  EXPECT_EQ(expected_entropy_source_id, get_entropy_source_method_id_FOR_TESTING());
-
-  // For FIPS build we can strongly assert.
-  if (FIPS_mode() == 1 && CRYPTO_get_vm_ube_sysgenid_active() != 1) {
-    EXPECT_NE(OPT_OUT_CPU_JITTER_ENTROPY_SOURCE, get_entropy_source_method_id_FOR_TESTING());
-  }
+  EXPECT_EQ(TREE_DRBG_JITTER_ENTROPY_SOURCE, get_entropy_source_method_id_FOR_TESTING());
 #endif
 }

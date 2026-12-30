@@ -135,6 +135,18 @@ TEST(ObjTest, TestSignatureAlgorithms) {
   ASSERT_TRUE(OBJ_find_sigid_by_algs(&sign_nid, NID_sha256, NID_rsaEncryption));
   ASSERT_EQ(sign_nid, NID_sha256WithRSAEncryption);
   ASSERT_FALSE(OBJ_find_sigid_by_algs(&sign_nid, NID_dsa, NID_rsaEncryption));
+
+  // Every digest RSA PKCS#1 signs with has a signature algorithm that maps
+  // back to it.
+  for (int md_nid : {NID_md5, NID_sha1, NID_sha224, NID_sha256, NID_sha384,
+                     NID_sha512, NID_sha512_224, NID_sha512_256, NID_sha3_224,
+                     NID_sha3_256, NID_sha3_384, NID_sha3_512}) {
+    SCOPED_TRACE(OBJ_nid2sn(md_nid));
+    ASSERT_TRUE(OBJ_find_sigid_by_algs(&sign_nid, md_nid, NID_rsaEncryption));
+    ASSERT_TRUE(OBJ_find_sigid_algs(sign_nid, &digest_nid, &pkey_nid));
+    EXPECT_EQ(md_nid, digest_nid);
+    EXPECT_EQ(NID_rsaEncryption, pkey_nid);
+  }
 }
 
 static bool ExpectObj2Txt(const uint8_t *der, size_t der_len,

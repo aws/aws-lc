@@ -806,10 +806,6 @@ L$schedule_mangle_both:
 _vpaes_set_encrypt_key:
 
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	movb	$1,_BORINGSSL_function_hit+5(%rip)
-#endif
 
 	movl	%esi,%eax
 	shrl	$5,%eax
@@ -856,10 +852,6 @@ _CET_ENDBR
 _vpaes_encrypt:
 
 _CET_ENDBR
-#ifdef BORINGSSL_DISPATCH_TEST
-
-	movb	$1,_BORINGSSL_function_hit+4(%rip)
-#endif
 	movdqu	(%rdi),%xmm0
 	call	_vpaes_preheat
 	call	_vpaes_encrypt_core

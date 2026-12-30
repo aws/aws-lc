@@ -15,6 +15,7 @@ static const argument_t kArguments[] = {
   { "-inform", kOptionalArgument, "Input format (PEM or DER), default PEM" },
   { "-outform", kOptionalArgument, "Output format (PEM or DER), default PEM" },
   { "-out", kOptionalArgument, "Output file, default stdout" },
+  { "-passin", kOptionalArgument, "Input file pass phrase source" },
   { "-pubin", kBooleanArgument, "Read only public components from input" },
   { "-pubout", kBooleanArgument, "Output only public components" },
   { "-noout", kBooleanArgument, "Don't output the key in encoded form" },
@@ -70,6 +71,7 @@ int pkeyTool(const args_list_t &args) {
   }
 
   std::string in_path, out_path, inform, outform;
+  Password passin;
   bool pubin = false, pubout = false;
   bool noout = false, text = false, textpub = false;
   int input_format = FORMAT_PEM;
@@ -79,6 +81,8 @@ int pkeyTool(const args_list_t &args) {
   GetString(&out_path, "-out", "", parsed_args);
   GetString(&inform, "-inform", "", parsed_args);
   GetString(&outform, "-outform", "", parsed_args);
+  // OpenSSL 1.1.1 uses the last -passin.
+  GetLastString(&passin.get(), "-passin", "", parsed_args);
   GetBoolArgument(&pubin, "-pubin", parsed_args);
   GetBoolArgument(&pubout, "-pubout", parsed_args);
   GetBoolArgument(&noout, "-noout", parsed_args);
@@ -127,16 +131,51 @@ int pkeyTool(const args_list_t &args) {
     textpub = true;
   }
 
-  // Set up input file
-  ScopedFILE in_file;
+  if (HasArgument(parsed_args, "-passin") &&
+      !pass_util::ExtractPassword(passin)) {
+    fprintf(stderr, "Error: Failed to extract password\n");
+    return kToolExitFailure;
+  }
+
+  // Set up input. Stdin may be a pipe, so the key is read in a single pass.
+  const char *in_name = in_path.empty() ? "stdin" : in_path.c_str();
+  bssl::UniquePtr<BIO> in_bio;
   if (in_path.empty()) {
-    in_file.reset(stdin);
+    in_bio.reset(BIO_new_fp(stdin, BIO_NOCLOSE));
   } else {
-    in_file.reset(fopen(in_path.c_str(), "rb"));
-    if (!in_file) {
-      fprintf(stderr, "Error: unable to load key from '%s'\n", in_path.c_str());
-      return kToolExitFailure;
+    in_bio.reset(BIO_new_file(in_path.c_str(), "rb"));
+  }
+  if (!in_bio) {
+    fprintf(stderr, "Error: unable to load key from '%s'\n", in_name);
+    return kToolExitFailure;
+  }
+
+  // Load the key before opening the output, so that a failure such as a wrong
+  // pass phrase does not create or truncate the output file. Like OpenSSL
+  // 1.1.1, prompt if -passin is omitted or resolves to empty, and DER input
+  // must be unencrypted.
+  char *password = passin.empty() ? nullptr : &passin.get()[0];
+  bssl::UniquePtr<EVP_PKEY> pkey;
+  if (pubin) {
+    if (input_format == FORMAT_DER) {
+      pkey.reset(d2i_PUBKEY_bio(in_bio.get(), nullptr));
+    } else {
+      pkey.reset(PEM_read_bio_PUBKEY(in_bio.get(), nullptr, nullptr, password));
     }
+  } else {
+    if (input_format == FORMAT_DER) {
+      pkey.reset(d2i_PrivateKey_bio(in_bio.get(), nullptr));
+    } else {
+      pkey.reset(
+          PEM_read_bio_PrivateKey(in_bio.get(), nullptr, nullptr, password));
+    }
+  }
+
+  if (!pkey) {
+    fprintf(stderr, "Error: error reading %s key from '%s'\n",
+            pubin ? "public" : "private", in_name);
+    ERR_print_errors_fp(stderr);
+    return kToolExitFailure;
   }
 
   // The output gets private material from an encoded private key, or from
@@ -158,29 +197,6 @@ int pkeyTool(const args_list_t &args) {
 
   if (!output_bio) {
     fprintf(stderr, "Error: unable to create output BIO\n");
-    return kToolExitFailure;
-  }
-
-  // Load the key
-  bssl::UniquePtr<EVP_PKEY> pkey;
-  if (pubin) {
-    if (input_format == FORMAT_DER) {
-      pkey.reset(d2i_PUBKEY_fp(in_file.get(), nullptr));
-    } else {
-      pkey.reset(PEM_read_PUBKEY(in_file.get(), nullptr, nullptr, nullptr));
-    }
-  } else {
-    if (input_format == FORMAT_DER) {
-      pkey.reset(d2i_PrivateKey_fp(in_file.get(), nullptr));
-    } else {
-      pkey.reset(PEM_read_PrivateKey(in_file.get(), nullptr, nullptr, nullptr));
-    }
-  }
-
-  if (!pkey) {
-    fprintf(stderr, "Error: error reading %s key from '%s'\n", 
-            pubin ? "public" : "private", in_path.empty() ? "stdin" : in_path.c_str());
-    ERR_print_errors_fp(stderr);
     return kToolExitFailure;
   }
 

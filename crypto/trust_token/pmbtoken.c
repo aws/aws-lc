@@ -13,7 +13,6 @@
 #include <openssl/sha.h>
 
 #include "../ec_extra/internal.h"
-#include "../fipsmodule/bn/internal.h"
 #include "../fipsmodule/ec/internal.h"
 
 #include "internal.h"

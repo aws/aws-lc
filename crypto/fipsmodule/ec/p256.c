@@ -274,7 +274,9 @@ static void ec_GFp_nistp256_point_mul_public(const EC_GROUP *group,
                                              const EC_SCALAR *g_scalar,
                                              const EC_JACOBIAN *p,
                                              const EC_SCALAR *p_scalar) {
-  fiat_p256_felem res[3], tmp[3];
+  // |ec_nistp_scalar_mul_public| leaves |res| unchanged if both scalars are
+  // zero, so start it at the point at infinity.
+  fiat_p256_felem res[3] = {{0}, {0}, {0}}, tmp[3];
   fiat_p256_from_generic(tmp[0], &p->X);
   fiat_p256_from_generic(tmp[1], &p->Y);
   fiat_p256_from_generic(tmp[2], &p->Z);

@@ -25,6 +25,16 @@ static int pem_password_callback(char *buf, int size, int rwflag, void *userdata
   return (int)BUF_strlcpy(buf, data, size);
 }
 
+TEST(PEMTest, DefaultCallbackErrorsAndEmptyPassword) {
+  char buf[4];
+  EXPECT_EQ(-1, PEM_def_callback(nullptr, sizeof(buf), 0, nullptr));
+  EXPECT_EQ(-1, PEM_def_callback(buf, 0, 0, nullptr));
+  EXPECT_EQ(-1, PEM_def_callback(buf, sizeof(buf), 0,
+                                 const_cast<char *>("test")));
+  EXPECT_EQ(0, PEM_def_callback(buf, sizeof(buf), 0,
+                                const_cast<char *>("")));
+}
+
 // Test that implausible ciphers, notably an IV-less RC4, aren't allowed in PEM.
 // This is a regression test for https://github.com/openssl/openssl/issues/6347,
 // though our fix differs from upstream.
