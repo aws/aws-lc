@@ -192,16 +192,22 @@ int CRYPTO_set_thread_local(thread_local_data_t index, void *value,
 }
 
 int AWSLC_thread_local_clear(void) {
+  // This may be the process's first use of thread-local data, so synchronize
+  // with |thread_local_init| before reading the key.
+  CRYPTO_once(&g_thread_local_init_once, thread_local_init);
   if (!g_thread_local_key_created) {
     return 1;
   }
   void *pointers = pthread_getspecific(g_thread_local_key);
-  thread_local_destructor(pointers);
-  // By setting the value NULL, thread_local_destructor will not be called when
-  // this thread dies.
+  if (pointers == NULL) {
+    return 1;
+  }
+  // Detach the data before freeing it, so |thread_local_destructor| will not be
+  // called again when this thread dies.
   if (0 != pthread_setspecific(g_thread_local_key, NULL)) {
     return 0;
   }
+  thread_local_destructor(pointers);
   return 1;
 }
 

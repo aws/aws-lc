@@ -152,3 +152,10 @@ int OPENSSL_init_crypto(uint64_t opts, const OPENSSL_INIT_SETTINGS *settings) {
 void OPENSSL_init(void) {}
 
 void OPENSSL_cleanup(void) {}
+
+void OPENSSL_thread_stop(void) {
+  // |AWSLC_thread_local_clear| is declared but not defined without threads.
+#if defined(OPENSSL_THREADS)
+  AWSLC_thread_local_clear();
+#endif
+}
