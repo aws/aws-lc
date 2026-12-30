@@ -18,7 +18,6 @@ extern const BIO_METHOD g_async_bio_method;
 
 struct AsyncBio {
   bool datagram;
-  bool enforce_write_quota;
   size_t read_quota;
   size_t write_quota;
 };
@@ -34,10 +33,6 @@ static int AsyncWrite(BIO *bio, const char *in, int inl) {
   AsyncBio *a = GetData(bio);
   if (a == NULL || bio->next_bio == NULL) {
     return 0;
-  }
-
-  if (!a->enforce_write_quota) {
-    return BIO_write(bio->next_bio, in, inl);
   }
 
   BIO_clear_retry_flags(bio);
@@ -87,11 +82,21 @@ static int AsyncRead(BIO *bio, char *out, int outl) {
 }
 
 static long AsyncCtrl(BIO *bio, int cmd, long num, void *ptr) {
+  AsyncBio *a = GetData(bio);
   if (bio->next_bio == NULL) {
     return 0;
   }
   BIO_clear_retry_flags(bio);
+  // Model an async flush as consuming one byte of write quota.
+  if (cmd == BIO_CTRL_FLUSH && a->write_quota == 0) {
+    BIO_set_retry_write(bio);
+    errno = EAGAIN;
+    return -1;
+  }
   long ret = BIO_ctrl(bio->next_bio, cmd, num, ptr);
+  if (cmd == BIO_CTRL_FLUSH && ret > 0) {
+    a->write_quota--;
+  }
   BIO_copy_next_retry(bio);
   return ret;
 }
@@ -101,7 +106,6 @@ static int AsyncNew(BIO *bio) {
   if (a == NULL) {
     return 0;
   }
-  a->enforce_write_quota = true;
   bio->init = 1;
   bio->ptr = (char *)a;
   return 1;
@@ -168,12 +172,4 @@ void AsyncBioAllowWrite(BIO *bio, size_t count) {
     return;
   }
   a->write_quota += count;
-}
-
-void AsyncBioEnforceWriteQuota(BIO *bio, bool enforce) {
-  AsyncBio *a = GetData(bio);
-  if (a == NULL) {
-    return;
-  }
-  a->enforce_write_quota = enforce;
 }
