@@ -653,6 +653,7 @@ AWS_LC_1.0 {
       bssl::tls1_get_default_grouplist*;
       bssl::x509_to_buffer*;
       tls_print_all_supported_cipher_suites*;
+      bssl::DTLSMessageBitmap::*;
       bssl::SSLBuffer::*;
       bssl::SSLKeyShare::*;
     };
