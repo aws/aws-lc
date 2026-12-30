@@ -11,7 +11,12 @@
 #include <gtest/gtest.h>
 
 #include <openssl/crypto.h>
+#include <openssl/err.h>
 #include <openssl/rand.h>
+
+#if defined(OPENSSL_PTHREADS)
+#include <pthread.h>
+#endif
 
 #include "test/test_util.h"
 
@@ -162,6 +167,37 @@ TEST(ThreadTest, ClearThreadLocal) {
   thread.join();
   EXPECT_EQ(2u, destructor_calls);
 }
+
+#if defined(OPENSSL_PTHREADS)
+static pthread_key_t g_late_key;
+
+// LateDestructor runs at thread exit after AWS-LC's own thread-local
+// destructor, because |g_late_key| is created later, and calls back in. The
+// destructor order is glibc's; POSIX leaves it unspecified. A stale cache shows
+// up as a use after free under AddressSanitizer.
+static void LateDestructor(void *arg) {
+  uint8_t buf[8];
+  RAND_bytes(buf, sizeof(buf));
+  ERR_clear_error();
+  CRYPTO_get_thread_local(OPENSSL_THREAD_LOCAL_TEST);
+}
+
+TEST(ThreadTest, ThreadLocalAfterDestructor) {
+  uint8_t buf[8];
+  ASSERT_TRUE(RAND_bytes(buf, sizeof(buf)));
+  ASSERT_EQ(0, pthread_key_create(&g_late_key, LateDestructor));
+  for (int i = 0; i < 4; i++) {
+    std::thread thread([] {
+      pthread_setspecific(g_late_key, &g_late_key);
+      uint8_t buf2[8];
+      RAND_bytes(buf2, sizeof(buf2));
+      ERR_clear_error();
+    });
+    thread.join();
+  }
+  pthread_key_delete(g_late_key);
+}
+#endif
 
 #if defined(OPENSSL_WINDOWS_THREADS) && GTEST_HAS_DEATH_TEST
 TEST(ThreadDeathTest, Shutdown) {

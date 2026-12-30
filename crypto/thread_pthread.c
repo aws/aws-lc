@@ -107,6 +107,28 @@ void CRYPTO_once(CRYPTO_once_t *once, void (*init)(void)) {
   }
 }
 
+// C23 makes |thread_local| a keyword. <threads.h> is not used for the C11
+// spelling because macOS and glibc before 2.28 do not ship it.
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L
+#define OPENSSL_THREAD_LOCAL thread_local
+#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#define OPENSSL_THREAD_LOCAL _Thread_local
+#elif defined(__GNUC__) || defined(__clang__)
+#define OPENSSL_THREAD_LOCAL __thread
+#endif
+
+#if defined(OPENSSL_THREAD_LOCAL)
+// g_thread_local_cache mirrors this thread's |g_thread_local_key| value so the
+// common lookup skips |pthread_once| and |pthread_getspecific|. It is cleared
+// whenever that value is freed.
+static OPENSSL_THREAD_LOCAL void **g_thread_local_cache = NULL;
+#define THREAD_LOCAL_CACHE_GET() g_thread_local_cache
+#define THREAD_LOCAL_CACHE_SET(p) (g_thread_local_cache = (p))
+#else
+#define THREAD_LOCAL_CACHE_GET() NULL
+#define THREAD_LOCAL_CACHE_SET(p)
+#endif
+
 static pthread_mutex_t g_destructors_lock = PTHREAD_MUTEX_INITIALIZER;
 static thread_local_destructor_t g_destructors[NUM_OPENSSL_THREAD_LOCALS];
 
@@ -116,6 +138,7 @@ static void thread_local_destructor(void *arg) {
   if (arg == NULL) {
     return;
   }
+  THREAD_LOCAL_CACHE_SET(NULL);
 
   thread_local_destructor_t destructors[NUM_OPENSSL_THREAD_LOCALS];
   if (pthread_mutex_lock(&g_destructors_lock) != 0) {
@@ -145,15 +168,21 @@ static void thread_local_init(void) {
 }
 
 void *CRYPTO_get_thread_local(thread_local_data_t index) {
+  void **pointers = THREAD_LOCAL_CACHE_GET();
+  if (pointers != NULL) {
+    return pointers[index];
+  }
+
   CRYPTO_once(&g_thread_local_init_once, thread_local_init);
   if (!g_thread_local_key_created) {
     return NULL;
   }
 
-  void **pointers = pthread_getspecific(g_thread_local_key);
+  pointers = pthread_getspecific(g_thread_local_key);
   if (pointers == NULL) {
     return NULL;
   }
+  THREAD_LOCAL_CACHE_SET(pointers);
   return pointers[index];
 }
 
@@ -178,6 +207,7 @@ int CRYPTO_set_thread_local(thread_local_data_t index, void *value,
       destructor(value);
       return 0;
     }
+    THREAD_LOCAL_CACHE_SET(pointers);
   }
 
   if (pthread_mutex_lock(&g_destructors_lock) != 0) {
@@ -196,12 +226,14 @@ int AWSLC_thread_local_clear(void) {
     return 1;
   }
   void *pointers = pthread_getspecific(g_thread_local_key);
-  thread_local_destructor(pointers);
   // By setting the value NULL, thread_local_destructor will not be called when
-  // this thread dies.
+  // this thread dies. As at thread exit, the value is NULL while the
+  // destructors run, so one that calls back in cannot cache the array that is
+  // about to be freed.
   if (0 != pthread_setspecific(g_thread_local_key, NULL)) {
     return 0;
   }
+  thread_local_destructor(pointers);
   return 1;
 }
 
@@ -217,6 +249,7 @@ int AWSLC_thread_local_shutdown(void) {
   }
 
   g_thread_local_key_created = 0;
+  THREAD_LOCAL_CACHE_SET(NULL);
   return 1;
 }
 
