@@ -234,12 +234,12 @@ static int SSL3_STATE_to_bytes(SSL3_STATE *in, uint16_t protocol_version,
       !CBB_add_asn1_octet_string(&s3, in->send_alert, SSL3_SEND_ALERT_SIZE) ||
       !CBB_add_asn1_int64(&s3, in->rwstate) ||
       !CBB_add_asn1_int64(&s3, in->early_data_reason) ||
-      !CBB_add_asn1_octet_string(&s3, in->previous_client_finished,
-                                 in->previous_client_finished_len) ||
-      !CBB_add_asn1_uint64(&s3, in->previous_client_finished_len) ||
-      !CBB_add_asn1_octet_string(&s3, in->previous_server_finished,
-                                 in->previous_server_finished_len) ||
-      !CBB_add_asn1_uint64(&s3, in->previous_server_finished_len) ||
+      !CBB_add_asn1_octet_string(&s3, in->previous_client_finished.data(),
+                                 in->previous_client_finished.size()) ||
+      !CBB_add_asn1_uint64(&s3, in->previous_client_finished.size()) ||
+      !CBB_add_asn1_octet_string(&s3, in->previous_server_finished.data(),
+                                 in->previous_server_finished.size()) ||
+      !CBB_add_asn1_uint64(&s3, in->previous_server_finished.size()) ||
       !CBB_add_asn1_uint64(&s3, in->empty_record_count) ||
       !CBB_add_asn1_uint64(&s3, in->warning_alert_count) ||
       !CBB_add_asn1_uint64(&s3, in->total_renegotiations)) {
@@ -358,40 +358,40 @@ static int SSL3_STATE_to_bytes(SSL3_STATE *in, uint16_t protocol_version,
     }
 
     if (!CBB_add_asn1(&s3, &child, kS3WriteTrafficSecretTag) ||
-        !CBB_add_asn1_octet_string(&child, in->write_traffic_secret,
-                                   in->write_traffic_secret_len)) {
+        !CBB_add_asn1_octet_string(&child, in->write_traffic_secret.data(),
+                                   in->write_traffic_secret.size())) {
       OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
       return 0;
     }
 
     if (!CBB_add_asn1(&s3, &child, kS3WriteTrafficSecretLenTag) ||
-        !CBB_add_asn1_uint64(&child, in->write_traffic_secret_len)) {
+        !CBB_add_asn1_uint64(&child, in->write_traffic_secret.size())) {
       OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
       return 0;
     }
 
     if (!CBB_add_asn1(&s3, &child, kS3ReadTrafficSecretTag) ||
-        !CBB_add_asn1_octet_string(&child, in->read_traffic_secret,
-                                   in->read_traffic_secret_len)) {
+        !CBB_add_asn1_octet_string(&child, in->read_traffic_secret.data(),
+                                   in->read_traffic_secret.size())) {
       OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
       return 0;
     }
 
     if (!CBB_add_asn1(&s3, &child, kS3ReadTrafficSecretLenTag) ||
-        !CBB_add_asn1_uint64(&child, in->read_traffic_secret_len)) {
+        !CBB_add_asn1_uint64(&child, in->read_traffic_secret.size())) {
       OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
       return 0;
     }
 
     if (!CBB_add_asn1(&s3, &child, kS3ExporterSecretTag) ||
-        !CBB_add_asn1_octet_string(&child, in->exporter_secret,
-                                   in->exporter_secret_len)) {
+        !CBB_add_asn1_octet_string(&child, in->exporter_secret.data(),
+                                   in->exporter_secret.size())) {
       OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
       return 0;
     }
 
     if (!CBB_add_asn1(&s3, &child, kS3ExporterSecretLenTag) ||
-        !CBB_add_asn1_uint64(&child, in->exporter_secret_len)) {
+        !CBB_add_asn1_uint64(&child, in->exporter_secret.size())) {
       OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
       return 0;
     }
@@ -750,9 +750,9 @@ static int SSL3_STATE_from_bytes(SSL *ssl, CBS *cbs, const SSL_CTX *ctx) {
       return 0;
     }
 
-    OPENSSL_memcpy(out->exporter_secret, CBS_data(&exporter_secret),
-                   exporter_secret_len);
-    out->exporter_secret_len = exporter_secret_len;
+    // |exporter_secret_len| was bounded by |SSL_MAX_MD_SIZE| above.
+    out->exporter_secret.CopyFrom(
+        MakeConstSpan(CBS_data(&exporter_secret), exporter_secret_len));
 
     out->hs_buf.reset(BUF_MEM_new());
     if (hs_buf_present) {
@@ -854,10 +854,11 @@ static int SSL3_STATE_from_bytes(SSL *ssl, CBS *cbs, const SSL_CTX *ctx) {
   out->read_sequence = CRYPTO_load_u64_be(CBS_data(&read_seq));
   out->write_sequence = CRYPTO_load_u64_be(CBS_data(&write_seq));
   OPENSSL_memcpy(out->send_alert, CBS_data(&send_alert), SSL3_SEND_ALERT_SIZE);
-  OPENSSL_memcpy(out->previous_client_finished,
-                 CBS_data(&previous_client_finished), previous_client_finished_len);
-  OPENSSL_memcpy(out->previous_server_finished,
-                 CBS_data(&previous_server_finished), previous_server_finished_len);
+  // The lengths were bounded by |PREV_FINISHED_MAX_SIZE| above.
+  out->previous_client_finished.CopyFrom(MakeConstSpan(
+      CBS_data(&previous_client_finished), previous_client_finished_len));
+  out->previous_server_finished.CopyFrom(MakeConstSpan(
+      CBS_data(&previous_server_finished), previous_server_finished_len));
   out->early_data_reason =
       static_cast<ssl_early_data_reason_t>(early_data_reason);
   out->rwstate = rwstate;
@@ -866,8 +867,6 @@ static int SSL3_STATE_from_bytes(SSL *ssl, CBS *cbs, const SSL_CTX *ctx) {
     ssl->session = UpRef(out->established_session);
   }
   out->channel_id_valid = !!channel_id_valid;
-  out->previous_client_finished_len = previous_client_finished_len;
-  out->previous_server_finished_len = previous_server_finished_len;
   out->v2_hello_done = true;
   out->initial_handshake_complete = true;
   out->empty_record_count = empty_record_count;

@@ -117,8 +117,7 @@ UniquePtr<CERT> ssl_cert_dup(CERT *cert) {
   ret->signed_cert_timestamp_list = UpRef(cert->signed_cert_timestamp_list);
   ret->ocsp_response = UpRef(cert->ocsp_response);
 
-  ret->sid_ctx_length = cert->sid_ctx_length;
-  OPENSSL_memcpy(ret->sid_ctx, cert->sid_ctx, sizeof(ret->sid_ctx));
+  ret->sid_ctx = cert->sid_ctx;
 
   if (cert->dc) {
     ret->dc = cert->dc->Dup();
