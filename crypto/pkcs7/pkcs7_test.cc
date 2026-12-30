@@ -1708,6 +1708,35 @@ TEST(PKCS7Test, DataInitFinal) {
   EXPECT_FALSE(PKCS7_dataFinal(p7.get(), bio.get()));
 }
 
+TEST(PKCS7Test, EncryptRejectsAEADCipher) {
+  static const uint8_t kPlaintext[] = "plaintext";
+
+  bssl::UniquePtr<RSA> rsa(RSA_new());
+  ASSERT_TRUE(rsa);
+  ASSERT_TRUE(RSA_generate_key_fips(rsa.get(), 2048, nullptr));
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+  ASSERT_TRUE(pkey);
+  ASSERT_TRUE(EVP_PKEY_set1_RSA(pkey.get(), rsa.get()));
+
+  bssl::UniquePtr<BIO> bio(BIO_new_mem_buf(kPEMCert, strlen(kPEMCert)));
+  ASSERT_TRUE(bio);
+  bssl::UniquePtr<STACK_OF(X509)> certs(sk_X509_new_null());
+  ASSERT_TRUE(certs);
+  ASSERT_TRUE(PKCS7_get_PEM_certificates(certs.get(), bio.get()));
+  ASSERT_EQ(1U, sk_X509_num(certs.get()));
+  X509 *cert = sk_X509_value(certs.get(), 0);
+  ASSERT_TRUE(X509_set_pubkey(cert, pkey.get()));
+
+  bio.reset(BIO_new_mem_buf(kPlaintext, sizeof(kPlaintext)));
+  ASSERT_TRUE(bio);
+  bssl::UniquePtr<PKCS7> p7(
+      PKCS7_encrypt(certs.get(), bio.get(), EVP_aes_128_gcm(), /*flags*/ 0));
+  EXPECT_FALSE(p7);
+  EXPECT_EQ(PKCS7_R_UNSUPPORTED_CIPHER_TYPE,
+            ERR_GET_REASON(ERR_peek_error()));
+  ERR_clear_error();
+}
+
 TEST(PKCS7Test, TestEnveloped) {
   bssl::UniquePtr<PKCS7> p7;
   bssl::UniquePtr<BIO> bio;
