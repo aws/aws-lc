@@ -196,12 +196,14 @@ int AWSLC_thread_local_clear(void) {
     return 1;
   }
   void *pointers = pthread_getspecific(g_thread_local_key);
-  thread_local_destructor(pointers);
-  // By setting the value NULL, thread_local_destructor will not be called when
-  // this thread dies.
+  // Detach the data before freeing it, as thread_win.c does. If detaching
+  // fails, the data is still bound and intact, rather than freed while the key
+  // still points to it. Once the value is NULL, |thread_local_destructor| will
+  // not be called when this thread dies.
   if (0 != pthread_setspecific(g_thread_local_key, NULL)) {
     return 0;
   }
+  thread_local_destructor(pointers);
   return 1;
 }
 

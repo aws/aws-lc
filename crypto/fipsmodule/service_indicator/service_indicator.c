@@ -99,7 +99,9 @@ void FIPS_service_indicator_update_state(void) {
 // should not under/overflow in normal operation. They are still checked and
 // errors added to facilitate testing in service_indicator_test.cc This should
 // only happen if lock/unlock are called in an incorrect order or multiple times
-// in the same function.
+// in the same function. An unlock with no counted lock is ignored rather than
+// treated as an error, because a failed lock does not count (see
+// |FIPS_service_indicator_unlock_state|).
 void FIPS_service_indicator_lock_state(void) {
   struct fips_service_indicator_state *indicator = service_indicator_get();
   if (indicator == NULL) {
@@ -127,8 +129,12 @@ void FIPS_service_indicator_unlock_state(void) {
     return;
   }
 
-  if (indicator->lock_state == 0) {
-    abort();
+  // If |service_indicator_get| failed in the matching
+  // |FIPS_service_indicator_lock_state|, that call returned without counting a
+  // lock. A service called in between may then have allocated the indicator,
+  // unlocked, so |lock_state| can be zero here. There is no lock to release.
+  if (indicator->lock_state == STATE_UNLOCKED) {
+    return;
   }
 
   indicator->lock_state--;
