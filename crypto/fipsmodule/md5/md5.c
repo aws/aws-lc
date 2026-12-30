@@ -51,7 +51,21 @@ int MD5_Init_from_state(MD5_CTX *md5, const uint8_t h[MD5_CHAINING_LENGTH],
   return 1;
 }
 
-#if defined(MD5_ASM)
+#if defined(MD5_ASM) && defined(OPENSSL_AARCH64)
+// The AArch64 |md5_block_asm_data_order| keeps the block count in a 32-bit
+// register, so it cannot be given 2^32 or more blocks in one call. Pass it at
+// most 2^31 blocks at a time.
+static void md5_block_data_order(uint32_t *state, const uint8_t *data,
+                                 size_t num) {
+  const size_t kMaxBlocks = (size_t)1 << 31;
+  while (num > kMaxBlocks) {
+    md5_block_asm_data_order(state, data, kMaxBlocks);
+    data += kMaxBlocks * MD5_CBLOCK;
+    num -= kMaxBlocks;
+  }
+  md5_block_asm_data_order(state, data, num);
+}
+#elif defined(MD5_ASM)
 #define md5_block_data_order md5_block_asm_data_order
 #else
 static void md5_block_data_order(uint32_t *state, const uint8_t *data,
