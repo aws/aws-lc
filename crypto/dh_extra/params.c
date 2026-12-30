@@ -196,6 +196,7 @@ static int int_dh_param_copy(DH *to, const DH *from, int is_x942) {
       !int_dh_bn_cpy(&to->g, from->g)) {
     return 0;
   }
+  to->priv_length = from->priv_length;
 
   if (!is_x942) {
     return 1;
