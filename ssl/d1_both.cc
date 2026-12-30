@@ -249,27 +249,18 @@ static DTLSIncomingMessage *dtls1_get_incoming_message(
 ssl_open_record_t dtls1_open_handshake(SSL *ssl, size_t *out_consumed,
                                        uint8_t *out_alert, Span<uint8_t> in) {
   uint8_t type;
+  DTLSRecordNumber record_number;
   Span<uint8_t> record;
-  auto ret = dtls_open_record(ssl, &type, &record, out_consumed, out_alert, in);
+  auto ret = dtls_open_record(ssl, &type, &record_number, &record, out_consumed,
+                              out_alert, in);
   if (ret != ssl_open_record_success) {
     return ret;
   }
 
   switch (type) {
     case SSL3_RT_APPLICATION_DATA:
-      // Unencrypted application data records are always illegal.
-      //
-      // TODO(crbug.com/42290594): Revisit both of these checks for DTLS 1.3.
-      // Many more epochs cannot have application data, and there is a key
-      // change immediately before the first application data record.
-      if (ssl->d1->read_epoch.epoch == 0) {
-        OPENSSL_PUT_ERROR(SSL, SSL_R_UNEXPECTED_RECORD);
-        *out_alert = SSL_AD_UNEXPECTED_MESSAGE;
-        return ssl_open_record_error;
-      }
-
-      // Out-of-order application data may be received between ChangeCipherSpec
-      // and finished. Discard it.
+      // In DTLS 1.2, out-of-order application data may be received between
+      // ChangeCipherSpec and Finished. Discard it.
       return ssl_open_record_discard;
 
     case SSL3_RT_CHANGE_CIPHER_SPEC:
@@ -340,9 +331,28 @@ ssl_open_record_t dtls1_open_handshake(SSL *ssl, size_t *out_consumed,
       return ssl_open_record_error;
     }
 
-    if (msg_hdr.seq < ssl->d1->handshake_read_seq ||
-        msg_hdr.seq - ssl->d1->handshake_read_seq >= SSL_MAX_HANDSHAKE_FLIGHT) {
-      // Ignore fragments from the past, or ones too far in the future.
+    if (msg_hdr.seq < ssl->d1->handshake_read_seq) {
+      // Ignore fragments from the past. This is a retransmit of data we already
+      // received.
+      //
+      // TODO(crbug.com/42290594): Use this to drive retransmits.
+      continue;
+    }
+
+    if (ssl->d1->next_read_epoch != nullptr) {
+      // Any any time, we only expect new messages in one epoch. If
+      // |next_read_epoch| is set, we've started a new epoch but haven't
+      // received records in it yet. (Once a record is received in the new
+      // epoch, |next_read_epoch| becomes the current read epoch.) This new
+      // fragment is in the old epoch, but we expect handshake messages to be in
+      // the next epoch, so this is an error.
+      OPENSSL_PUT_ERROR(SSL, SSL_R_EXCESS_HANDSHAKE_DATA);
+      *out_alert = SSL_AD_UNEXPECTED_MESSAGE;
+      return ssl_open_record_error;
+    }
+
+    if (msg_hdr.seq - ssl->d1->handshake_read_seq >= SSL_MAX_HANDSHAKE_FLIGHT) {
+      // Ignore fragments too far in the future.
       continue;
     }
 
@@ -471,7 +481,7 @@ void dtls_clear_unused_write_epochs(SSL *ssl) {
         // TODO(crbug.com/42290594): Epoch 1 (0-RTT) should be retained until
         // epoch 3 (app data) is available.
         for (const auto &msg : ssl->d1->outgoing_messages) {
-          if (msg.epoch == write_epoch->epoch) {
+          if (msg.epoch == write_epoch->epoch()) {
             return false;
           }
         }
@@ -530,7 +540,7 @@ static bool add_outgoing(SSL *ssl, bool is_ccs, Array<uint8_t> data) {
 
   DTLSOutgoingMessage msg;
   msg.data = std::move(data);
-  msg.epoch = ssl->d1->write_epoch.epoch;
+  msg.epoch = ssl->d1->write_epoch.epoch();
   msg.is_ccs = is_ccs;
   if (!ssl->d1->outgoing_messages.TryPushBack(std::move(msg))) {
     assert(false);
@@ -546,6 +556,11 @@ bool dtls1_add_message(SSL *ssl, Array<uint8_t> data) {
 }
 
 bool dtls1_add_change_cipher_spec(SSL *ssl) {
+  // DTLS 1.3 disables compatibility mode, which means that DTLS 1.3 never sends
+  // a ChangeCipherSpec message.
+  if (ssl_protocol_version(ssl) > TLS1_2_VERSION) {
+    return true;
+  }
   return add_outgoing(ssl, true /* ChangeCipherSpec */, Array<uint8_t>());
 }
 
@@ -582,8 +597,8 @@ enum seal_result_t {
 // seal_next_message seals |msg|, which must be the next message, to |out|. If
 // progress was made, it returns |seal_partial| or |seal_success| and sets
 // |*out_len| to the number of bytes written.
-static enum seal_result_t seal_next_message(SSL *ssl, uint8_t *out,
-                                            size_t *out_len, size_t max_out,
+static enum seal_result_t seal_next_message(SSL *ssl, Span<uint8_t> out,
+                                            size_t *out_len,
                                             const DTLSOutgoingMessage *msg) {
   assert(ssl->d1->outgoing_written < ssl->d1->outgoing_messages.size());
   assert(msg == &ssl->d1->outgoing_messages[ssl->d1->outgoing_written]);
@@ -594,11 +609,12 @@ static enum seal_result_t seal_next_message(SSL *ssl, uint8_t *out,
   if (msg->is_ccs) {
     // Check there is room for the ChangeCipherSpec.
     static const uint8_t kChangeCipherSpec[1] = {SSL3_MT_CCS};
-    if (max_out < sizeof(kChangeCipherSpec) + overhead) {
+    if (out.size() < sizeof(kChangeCipherSpec) + overhead) {
       return seal_no_progress;
     }
 
-    if (!dtls_seal_record(ssl, out, out_len, max_out,
+    DTLSRecordNumber record_number;
+    if (!dtls_seal_record(ssl, &record_number, out.data(), out_len, out.size(),
                           SSL3_RT_CHANGE_CIPHER_SPEC, kChangeCipherSpec,
                           sizeof(kChangeCipherSpec), msg->epoch)) {
       return seal_error;
@@ -610,34 +626,34 @@ static enum seal_result_t seal_next_message(SSL *ssl, uint8_t *out,
   }
 
   // DTLS messages are serialized as a single fragment in |msg|.
-  CBS cbs, body;
+  CBS cbs(msg->data), body;
   struct hm_header_st hdr;
-  CBS_init(&cbs, msg->data.data(), msg->data.size());
-  if (!dtls1_parse_fragment(&cbs, &hdr, &body) ||
-      hdr.frag_off != 0 ||
-      hdr.frag_len != CBS_len(&body) ||
+  if (!dtls1_parse_fragment(&cbs, &hdr, &body) ||  //
+      hdr.frag_off != 0 ||                         //
+      hdr.frag_len != CBS_len(&body) ||            //
       hdr.msg_len != CBS_len(&body) ||
-      !CBS_skip(&body, ssl->d1->outgoing_offset) ||
+      !CBS_skip(&body, ssl->d1->outgoing_offset) ||  //
       CBS_len(&cbs) != 0) {
     OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
     return seal_error;
   }
 
   // Determine how much progress can be made.
-  if (max_out < DTLS1_HM_HEADER_LENGTH + 1 + overhead || max_out < prefix) {
+  if (out.size() < DTLS1_HM_HEADER_LENGTH + 1 + overhead ||
+      out.size() < prefix) {
     return seal_no_progress;
   }
   size_t todo = CBS_len(&body);
-  if (todo > max_out - DTLS1_HM_HEADER_LENGTH - overhead) {
-    todo = max_out - DTLS1_HM_HEADER_LENGTH - overhead;
+  if (todo > out.size() - DTLS1_HM_HEADER_LENGTH - overhead) {
+    todo = out.size() - DTLS1_HM_HEADER_LENGTH - overhead;
   }
 
   // Assemble a fragment, to be sealed in-place.
   ScopedCBB cbb;
   CBB child;
-  uint8_t *frag = out + prefix;
-  size_t max_frag = max_out - prefix, frag_len;
-  if (!CBB_init_fixed(cbb.get(), frag, max_frag) ||
+  Span<uint8_t> frag = out.subspan(prefix);
+  size_t frag_len;
+  if (!CBB_init_fixed(cbb.get(), frag.data(), frag.size()) ||
       !CBB_add_u8(cbb.get(), hdr.type) ||
       !CBB_add_u24(cbb.get(), hdr.msg_len) ||
       !CBB_add_u16(cbb.get(), hdr.seq) ||
@@ -649,11 +665,13 @@ static enum seal_result_t seal_next_message(SSL *ssl, uint8_t *out,
     return seal_error;
   }
 
-  ssl_do_msg_callback(ssl, 1 /* write */, SSL3_RT_HANDSHAKE,
-                      MakeSpan(frag, frag_len));
+  frag = frag.first(frag_len);
+  ssl_do_msg_callback(ssl, 1 /* write */, SSL3_RT_HANDSHAKE, frag);
 
-  if (!dtls_seal_record(ssl, out, out_len, max_out, SSL3_RT_HANDSHAKE,
-                        out + prefix, frag_len, msg->epoch)) {
+  DTLSRecordNumber record_number;
+  if (!dtls_seal_record(ssl, &record_number, out.data(), out_len, out.size(),
+                        SSL3_RT_HANDSHAKE, frag.data(), frag.size(),
+                        msg->epoch)) {
     return seal_error;
   }
 
@@ -670,8 +688,7 @@ static enum seal_result_t seal_next_message(SSL *ssl, uint8_t *out,
 // seal_next_packet writes as much of the next flight as possible to |out| and
 // advances |ssl->d1->outgoing_written| and |ssl->d1->outgoing_offset| as
 // appropriate.
-static bool seal_next_packet(SSL *ssl, uint8_t *out, size_t *out_len,
-                             size_t max_out) {
+static bool seal_next_packet(SSL *ssl, Span<uint8_t> out, size_t *out_len) {
   bool made_progress = false;
   size_t total = 0;
   assert(ssl->d1->outgoing_written < ssl->d1->outgoing_messages.size());
@@ -680,7 +697,7 @@ static bool seal_next_packet(SSL *ssl, uint8_t *out, size_t *out_len,
     const DTLSOutgoingMessage *msg =
         &ssl->d1->outgoing_messages[ssl->d1->outgoing_written];
     size_t len;
-    enum seal_result_t ret = seal_next_message(ssl, out, &len, max_out, msg);
+    enum seal_result_t ret = seal_next_message(ssl, out, &len, msg);
     switch (ret) {
       case seal_error:
         return false;
@@ -690,8 +707,7 @@ static bool seal_next_packet(SSL *ssl, uint8_t *out, size_t *out_len,
 
       case seal_partial:
       case seal_success:
-        out += len;
-        max_out -= len;
+        out = out.subspan(len);
         total += len;
         made_progress = true;
 
@@ -736,7 +752,7 @@ static int send_flight(SSL *ssl) {
     uint32_t old_offset = ssl->d1->outgoing_offset;
 
     size_t packet_len;
-    if (!seal_next_packet(ssl, packet.data(), &packet_len, packet.size())) {
+    if (!seal_next_packet(ssl, MakeSpan(packet), &packet_len)) {
       return -1;
     }
 
