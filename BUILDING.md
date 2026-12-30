@@ -369,7 +369,7 @@ consumers can discard unused code at link time:
 
 Linker garbage collection can more than halve the resulting binary. The extra
 section headers make `libcrypto.a` larger, so measure the linked binary rather
-than the archive. Pass `-DENABLE_FUNCTION_SECTIONS=0` to disable these flags.
+than the archive.
 
 Some APIs retain large lookup tables. `EVP_parse_public_key` and
 `X509_get_pubkey` retain the method table for every supported key type,
