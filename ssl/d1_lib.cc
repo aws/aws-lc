@@ -27,7 +27,8 @@ DTLS1_STATE::DTLS1_STATE()
       sending_flight(false),
       sending_ack(false),
       pending_flush(false),
-      queued_key_update(QueuedKeyUpdate::kNone) {}
+      queued_key_update(QueuedKeyUpdate::kNone),
+      key_update_response_owed(false) {}
 
 DTLS1_STATE::~DTLS1_STATE() {}
 
