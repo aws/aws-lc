@@ -250,10 +250,9 @@ which is already well below the minimum acceptable key size for RSA.
 #define BN_PRIME_CHECKS_BLINDED 16
 
 static int probable_prime(BIGNUM *rnd, int bits);
-static int probable_prime_dh(BIGNUM *rnd, int bits, const BIGNUM *add,
-                             const BIGNUM *rem, BN_CTX *ctx);
-static int probable_prime_dh_safe(BIGNUM *rnd, int bits, const BIGNUM *add,
-                                  const BIGNUM *rem, BN_CTX *ctx);
+static int probable_prime_dh(BIGNUM *rnd, int bits, int safe,
+                             const BIGNUM *add, const BIGNUM *rem,
+                             BIGNUM *start, int first_call, BN_CTX *ctx);
 
 BN_GENCB *BN_GENCB_new(void) { return OPENSSL_zalloc(sizeof(BN_GENCB)); }
 
@@ -293,9 +292,9 @@ void *BN_GENCB_get_arg(const BN_GENCB *callback) { return callback->arg; }
 
 int BN_generate_prime_ex(BIGNUM *ret, int bits, int safe, const BIGNUM *add,
                          const BIGNUM *rem, BN_GENCB *cb) {
-  BIGNUM *t;
+  BIGNUM *t, *start;
   int found = 0;
-  int i, j, c1 = 0;
+  int i, j, c1 = 0, first_call = 1;
   BN_CTX *ctx;
   int checks = BN_prime_checks_for_size(bits);
 
@@ -315,7 +314,8 @@ int BN_generate_prime_ex(BIGNUM *ret, int bits, int safe, const BIGNUM *add,
   }
   BN_CTX_start(ctx);
   t = BN_CTX_get(ctx);
-  if (!t) {
+  start = BN_CTX_get(ctx);
+  if (start == NULL) {
     goto err;
   }
 
@@ -326,15 +326,11 @@ loop:
       goto err;
     }
   } else {
-    if (safe) {
-      if (!probable_prime_dh_safe(ret, bits, add, rem, ctx)) {
-        goto err;
-      }
-    } else {
-      if (!probable_prime_dh(ret, bits, add, rem, ctx)) {
-        goto err;
-      }
+    if (!probable_prime_dh(ret, bits, safe, add, rem, start, first_call,
+                           ctx)) {
+      goto err;
     }
+    first_call = 0;
   }
 
   if (!BN_GENCB_call(cb, BN_GENCB_GENERATED, c1++)) {
@@ -858,129 +854,167 @@ static int probable_prime(BIGNUM *rnd, int bits) {
   return 1;
 }
 
-static int probable_prime_dh(BIGNUM *rnd, int bits, const BIGNUM *add,
-                             const BIGNUM *rem, BN_CTX *ctx) {
-  int ret = 0;
-  BIGNUM *t1;
+static int probable_prime_dh(BIGNUM *rnd, int bits, int safe,
+                             const BIGNUM *add, const BIGNUM *rem,
+                             BIGNUM *start, int first_call, BN_CTX *ctx) {
+  int ret = 0, forced_candidate = 0;
+  BIGNUM *mod, *residue, *first, *lower, *q, *gcd, *q_step, *q_residue,
+      *q_gcd, *forced;
 
   BN_CTX_start(ctx);
-  if ((t1 = BN_CTX_get(ctx)) == NULL) {
-    goto err;
-  }
-
-  if (!BN_rand(rnd, bits, BN_RAND_TOP_ONE, BN_RAND_BOTTOM_ODD)) {
-    goto err;
-  }
-
-  // we need ((rnd-rem) % add) == 0
-
-  if (!BN_mod(t1, rnd, add, ctx)) {
-    goto err;
-  }
-  if (!BN_sub(rnd, rnd, t1)) {
-    goto err;
-  }
-  if (rem == NULL) {
-    if (!BN_add_word(rnd, 1)) {
-      goto err;
-    }
-  } else {
-    if (!BN_add(rnd, rnd, rem)) {
-      goto err;
-    }
-  }
-  // we now have a random number 'rand' to test.
-
-  const size_t num_primes = num_trial_division_primes(rnd);
-loop:
-  for (size_t i = 1; i < num_primes; i++) {
-    // check that rnd is a prime
-    if (bn_mod_u16_consttime(rnd, kPrimes[i]) <= 1) {
-      if (!BN_add(rnd, rnd, add)) {
-        goto err;
-      }
-      goto loop;
-    }
-  }
-
-  ret = 1;
-
-err:
-  BN_CTX_end(ctx);
-  return ret;
-}
-
-static int probable_prime_dh_safe(BIGNUM *p, int bits, const BIGNUM *padd,
-                                  const BIGNUM *rem, BN_CTX *ctx) {
-  int ret = 0;
-  BIGNUM *t1, *qadd, *q;
-
-  bits--;
-  BN_CTX_start(ctx);
-  t1 = BN_CTX_get(ctx);
+  mod = BN_CTX_get(ctx);
+  residue = BN_CTX_get(ctx);
+  first = BN_CTX_get(ctx);
+  lower = BN_CTX_get(ctx);
   q = BN_CTX_get(ctx);
-  qadd = BN_CTX_get(ctx);
-  if (qadd == NULL) {
+  gcd = BN_CTX_get(ctx);
+  q_step = BN_CTX_get(ctx);
+  q_residue = BN_CTX_get(ctx);
+  q_gcd = BN_CTX_get(ctx);
+  forced = BN_CTX_get(ctx);
+  if (forced == NULL || BN_is_negative(add)) {
     goto err;
   }
-
-  if (!BN_rshift1(qadd, padd)) {
-    goto err;
-  }
-
-  if (!BN_rand(q, bits, BN_RAND_TOP_ONE, BN_RAND_BOTTOM_ODD)) {
-    goto err;
-  }
-
-  // we need ((rnd-rem) % add) == 0
-  if (!BN_mod(t1, q, qadd, ctx)) {
-    goto err;
-  }
-
-  if (!BN_sub(q, q, t1)) {
+  if (BN_is_zero(add)) {
+    OPENSSL_PUT_ERROR(BN, BN_R_DIV_BY_ZERO);
     goto err;
   }
 
   if (rem == NULL) {
-    if (!BN_add_word(q, 1)) {
+    if (!BN_set_word(residue, safe ? 3 : 1)) {
+      goto err;
+    }
+  } else if (!BN_copy(residue, rem)) {
+    goto err;
+  }
+  if (!BN_nnmod(residue, residue, add, ctx) ||
+      !BN_one(lower) ||
+      !BN_lshift(lower, lower, bits - 1) ||
+      !BN_copy(first, lower) ||
+      !BN_nnmod(mod, first, add, ctx) ||
+      !BN_sub(first, first, mod) ||
+      !BN_add(first, first, residue)) {
+    goto err;
+  }
+  if (BN_cmp(first, lower) < 0 && !BN_add(first, first, add)) {
+    goto err;
+  }
+  if (BN_num_bits(first) != (unsigned)bits ||
+      !BN_gcd(gcd, add, residue, ctx)) {
+    goto err;
+  }
+
+  BN_zero(forced);
+  if (!BN_is_one(gcd) && !BN_copy(forced, gcd)) {
+    goto err;
+  }
+
+  if (safe) {
+    if (!BN_copy(q_residue, residue)) {
+      goto err;
+    }
+    if (BN_is_odd(add)) {
+      if (!BN_is_odd(q_residue) &&
+          !BN_add(q_residue, q_residue, add)) {
+        goto err;
+      }
+      if (!BN_copy(q_step, add)) {
+        goto err;
+      }
+    } else {
+      if (!BN_is_odd(q_residue)) {
+        goto err;
+      }
+      if (!BN_rshift1(q_step, add)) {
+        goto err;
+      }
+    }
+    if (!BN_sub_word(q_residue, 1) ||
+        !BN_rshift1(q_residue, q_residue) ||
+        !BN_gcd(q_gcd, q_step, q_residue, ctx)) {
+      goto err;
+    }
+    if (!BN_is_one(q_gcd)) {
+      if (!BN_lshift1(q, q_gcd) || !BN_add_word(q, 1)) {
+        goto err;
+      }
+      if (!BN_is_zero(forced) && BN_cmp(forced, q) != 0) {
+        goto err;
+      }
+      if (!BN_copy(forced, q)) {
+        goto err;
+      }
+    }
+  }
+
+  if (!BN_is_zero(forced)) {
+    if (!BN_nnmod(mod, forced, add, ctx) || BN_cmp(mod, residue) != 0 ||
+        BN_num_bits(forced) != (unsigned)bits || !first_call ||
+        !BN_copy(rnd, forced) || !BN_copy(start, rnd)) {
+      goto err;
+    }
+    forced_candidate = 1;
+  } else if (first_call) {
+    if (!BN_rand(rnd, bits, BN_RAND_TOP_ONE, BN_RAND_BOTTOM_ODD) ||
+        !BN_nnmod(mod, rnd, add, ctx) ||
+        !BN_sub(rnd, rnd, mod) ||
+        !BN_add(rnd, rnd, residue)) {
+      goto err;
+    }
+    if (BN_cmp(rnd, lower) < 0 && !BN_add(rnd, rnd, add)) {
+      goto err;
+    }
+    if (BN_num_bits(rnd) != (unsigned)bits && !BN_copy(rnd, first)) {
+      goto err;
+    }
+    if (!BN_copy(start, rnd)) {
       goto err;
     }
   } else {
-    if (!BN_rshift1(t1, rem)) {
+    if (!BN_add(rnd, rnd, add)) {
       goto err;
     }
-    if (!BN_add(q, q, t1)) {
+    if (BN_num_bits(rnd) != (unsigned)bits && !BN_copy(rnd, first)) {
+      goto err;
+    }
+    if (BN_cmp(rnd, start) == 0) {
       goto err;
     }
   }
 
-  // we now have a random number 'rand' to test.
-  if (!BN_lshift1(p, q)) {
-    goto err;
-  }
-  if (!BN_add_word(p, 1)) {
-    goto err;
-  }
-
-  const size_t num_primes = num_trial_division_primes(p);
 loop:
-  for (size_t i = 1; i < num_primes; i++) {
-    // check that p and q are prime
-    // check that for p and q
-    // gcd(p-1,primes) == 1 (except for 2)
-    if (bn_mod_u16_consttime(p, kPrimes[i]) == 0 ||
-        bn_mod_u16_consttime(q, kPrimes[i]) == 0) {
-      if (!BN_add(p, p, padd)) {
-        goto err;
+  if (BN_is_odd(rnd) || BN_is_word(rnd, 2)) {
+    if (safe && !BN_rshift1(q, rnd)) {
+      goto err;
+    }
+
+    int composite = 0;
+    const size_t num_primes = num_trial_division_primes(rnd);
+    for (size_t i = 1; i < num_primes; i++) {
+      if ((bn_mod_u16_consttime(rnd, kPrimes[i]) == 0 &&
+           !BN_is_word(rnd, kPrimes[i])) ||
+          (safe && bn_mod_u16_consttime(q, kPrimes[i]) == 0 &&
+           !BN_is_word(q, kPrimes[i]))) {
+        composite = 1;
+        break;
       }
-      if (!BN_add(q, q, qadd)) {
-        goto err;
-      }
-      goto loop;
+    }
+    if (!composite) {
+      ret = 1;
+      goto err;
     }
   }
 
-  ret = 1;
+  if (forced_candidate || !BN_add(rnd, rnd, add)) {
+    goto err;
+  }
+  if (BN_num_bits(rnd) != (unsigned)bits && !BN_copy(rnd, first)) {
+    goto err;
+  }
+  if (BN_cmp(rnd, start) == 0) {
+    goto err;
+  }
+  goto loop;
 
 err:
   BN_CTX_end(ctx);
