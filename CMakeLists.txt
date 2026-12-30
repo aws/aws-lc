@@ -453,7 +453,10 @@ if(ENABLE_CRYPTO_POLICIES)
   endif()
 endif()
 
-if(NOT DISABLE_PERL)
+if(DISABLE_PERL)
+  # Hide a PERL_EXECUTABLE cached by an earlier configure or a parent project.
+  set(PERL_EXECUTABLE "")
+else()
   find_package(Perl REQUIRED)
 endif()
 
