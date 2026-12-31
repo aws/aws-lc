@@ -2171,6 +2171,27 @@ static bool ext_early_data_add_serverhello(SSL_HANDSHAKE *hs, CBB *out) {
 //
 // https://tools.ietf.org/html/rfc8446#section-4.2.8
 
+// hybrid_reuses_component returns true if |hybrid_id| is a hybrid group with
+// |component_id| as a component, and that component's key can be offered as a
+// standalone key share by |SSLKeyShare::OfferComponent|. See
+// draft-ietf-tls-hybrid-design section 3.2.
+static bool hybrid_reuses_component(uint16_t hybrid_id, uint16_t component_id) {
+  if (component_id != SSL_GROUP_X25519) {
+    return false;
+  }
+  for (const HybridGroup &hybrid : HybridGroups()) {
+    if (hybrid.group_id != hybrid_id) {
+      continue;
+    }
+    for (uint16_t id : hybrid.component_group_ids) {
+      if (id == component_id) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 bool ssl_setup_key_shares(SSL_HANDSHAKE *hs, uint16_t override_group_id) {
   SSL *const ssl = hs->ssl;
   hs->key_shares[0].reset();
@@ -2218,6 +2239,30 @@ bool ssl_setup_key_shares(SSL_HANDSHAKE *hs, uint16_t override_group_id) {
   }
 
   CBB key_exchange;
+  if (second_group_id != 0 &&
+      hybrid_reuses_component(second_group_id, group_id)) {
+    // The second share is a hybrid and the first is its classical component.
+    // Generate the hybrid first so the component key can be shared, but keep
+    // the entries in preference order.
+    bssl::ScopedCBB hybrid_public;
+    hs->key_shares[1] = SSLKeyShare::Create(second_group_id);
+    if (!hs->key_shares[1] ||  //
+        !CBB_init(hybrid_public.get(), 1300) ||
+        !hs->key_shares[1]->Offer(hybrid_public.get()) ||
+        !CBB_add_u16(cbb.get(), group_id) ||
+        !CBB_add_u16_length_prefixed(cbb.get(), &key_exchange) ||
+        !hs->key_shares[1]->OfferComponent(group_id, &key_exchange,
+                                           &hs->key_shares[0]) ||
+        !hs->key_shares[0] ||  //
+        !CBB_add_u16(cbb.get(), second_group_id) ||
+        !CBB_add_u16_length_prefixed(cbb.get(), &key_exchange) ||
+        !CBB_add_bytes(&key_exchange, CBB_data(hybrid_public.get()),
+                       CBB_len(hybrid_public.get()))) {
+      return false;
+    }
+    return CBBFinishArray(cbb.get(), &hs->key_share_bytes);
+  }
+
   hs->key_shares[0] = SSLKeyShare::Create(group_id);
   if (!hs->key_shares[0] ||  //
       !CBB_add_u16(cbb.get(), group_id) ||
@@ -2227,12 +2272,24 @@ bool ssl_setup_key_shares(SSL_HANDSHAKE *hs, uint16_t override_group_id) {
   }
 
   if (second_group_id != 0) {
-    hs->key_shares[1] = SSLKeyShare::Create(second_group_id);
-    if (!hs->key_shares[1] ||  //
-        !CBB_add_u16(cbb.get(), second_group_id) ||
-        !CBB_add_u16_length_prefixed(cbb.get(), &key_exchange) ||
-        !hs->key_shares[1]->Offer(&key_exchange)) {
-      return false;
+    if (hybrid_reuses_component(group_id, second_group_id)) {
+      // The second share is the classical component of the first. Reuse the
+      // component's key rather than generating another.
+      if (!CBB_add_u16(cbb.get(), second_group_id) ||
+          !CBB_add_u16_length_prefixed(cbb.get(), &key_exchange) ||
+          !hs->key_shares[0]->OfferComponent(second_group_id, &key_exchange,
+                                             &hs->key_shares[1]) ||
+          !hs->key_shares[1]) {
+        return false;
+      }
+    } else {
+      hs->key_shares[1] = SSLKeyShare::Create(second_group_id);
+      if (!hs->key_shares[1] ||  //
+          !CBB_add_u16(cbb.get(), second_group_id) ||
+          !CBB_add_u16_length_prefixed(cbb.get(), &key_exchange) ||
+          !hs->key_shares[1]->Offer(&key_exchange)) {
+        return false;
+      }
     }
   }
 
