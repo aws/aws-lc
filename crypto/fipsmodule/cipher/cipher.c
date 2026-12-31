@@ -404,6 +404,7 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, uint8_t *out, int *out_len,
 
   assert(b <= sizeof(ctx->final));
   int fix_len = 0;
+  int ret = 0;
   uint8_t previous_final[EVP_MAX_BLOCK_LENGTH];
   uint8_t *out_start = out;
   const int in_place = ctx->final_used && out == in;
@@ -427,7 +428,7 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, uint8_t *out, int *out_len,
   }
 
   if (!EVP_EncryptUpdate(ctx, out, out_len, in, in_len - hold)) {
-    return 0;
+    goto out;
   }
 
   // Decrypt the withheld block into |ctx->final| rather than |out|, so bytes
@@ -437,14 +438,14 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, uint8_t *out, int *out_len,
     int final_len;
     if (!EVP_EncryptUpdate(ctx, ctx->final, &final_len, in + in_len - hold,
                            hold)) {
-      return 0;
+      goto out;
     }
     assert(final_len == (int)b);
     assert(ctx->buf_len == 0);
     if (final_len != (int)b || ctx->buf_len != 0) {
       OPENSSL_PUT_ERROR(CIPHER, ERR_R_INTERNAL_ERROR);
       ctx->poisoned = 1;
-      return 0;
+      goto out;
     }
     ctx->final_used = 1;
   }
@@ -457,10 +458,17 @@ int EVP_DecryptUpdate(EVP_CIPHER_CTX *ctx, uint8_t *out, int *out_len,
     *out_len += b;
   }
 
-  return 1;
+  ret = 1;
+
+out:
+  if (in_place) {
+    OPENSSL_cleanse(previous_final, sizeof(previous_final));
+  }
+  return ret;
 }
 
-int EVP_DecryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out, int *out_len) {
+int EVP_DecryptFinal_ex(EVP_CIPHER_CTX *ctx, unsigned char *out,
+                        int *out_len) {
   SET_DIT_AUTO_RESET;
   int i, n;
   unsigned int b;
