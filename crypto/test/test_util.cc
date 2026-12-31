@@ -3,6 +3,9 @@
 
 #include "test_util.h"
 
+#include <errno.h>
+#include <stdio.h>
+
 #include <fstream>
 #include <ostream>
 #include <inttypes.h>
@@ -555,8 +558,15 @@ bool forkAndRunTest(std::function<bool()> child_func,
     exit(success ? 0 : 1);
   } else if (pid > 0) { // Parent
     bool parent_success = parent_func();
-    int status;
-    waitpid(pid, &status, 0);
+    int status = 0;
+    pid_t ret;
+    do {
+      ret = waitpid(pid, &status, 0);
+    } while (ret < 0 && errno == EINTR);
+    if (ret != pid) {
+      perror("waitpid");
+      return false;
+    }
     return parent_success && WIFEXITED(status) && WEXITSTATUS(status) == 0;
   }
 
