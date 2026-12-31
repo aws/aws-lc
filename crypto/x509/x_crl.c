@@ -25,7 +25,8 @@ static int setup_idp(X509_CRL *crl, ISSUING_DIST_POINT *idp);
 ASN1_SEQUENCE(X509_REVOKED) = {
     ASN1_SIMPLE(X509_REVOKED, serialNumber, ASN1_INTEGER),
     ASN1_SIMPLE(X509_REVOKED, revocationDate, ASN1_TIME),
-    ASN1_SEQUENCE_OF_OPT(X509_REVOKED, extensions, X509_EXTENSION),
+    AWSLC_ASN1_SEQUENCE_OF_OPT_NONEMPTY(X509_REVOKED, extensions,
+                                         X509_EXTENSION),
 } ASN1_SEQUENCE_END(X509_REVOKED)
 
 static int crl_lookup(X509_CRL *crl, X509_REVOKED **ret,
@@ -59,7 +60,8 @@ ASN1_SEQUENCE_enc(X509_CRL_INFO, enc, crl_inf_cb) = {
     ASN1_SIMPLE(X509_CRL_INFO, lastUpdate, ASN1_TIME),
     ASN1_OPT(X509_CRL_INFO, nextUpdate, ASN1_TIME),
     ASN1_SEQUENCE_OF_OPT(X509_CRL_INFO, revoked, X509_REVOKED),
-    ASN1_EXP_SEQUENCE_OF_OPT(X509_CRL_INFO, extensions, X509_EXTENSION, 0),
+    AWSLC_ASN1_EXP_SEQUENCE_OF_OPT_NONEMPTY(X509_CRL_INFO, extensions,
+                                             X509_EXTENSION, 0),
 } ASN1_SEQUENCE_END_enc(X509_CRL_INFO, X509_CRL_INFO)
 
 static int crl_parse_entry_extensions(X509_CRL *crl) {

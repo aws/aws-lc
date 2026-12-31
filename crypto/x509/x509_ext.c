@@ -30,19 +30,8 @@ X509_EXTENSION *X509_CRL_get_ext(const X509_CRL *x, int loc) {
   return (X509v3_get_ext(x->crl->extensions, loc));
 }
 
-static X509_EXTENSION *delete_ext(STACK_OF(X509_EXTENSION) **extensions,
-                                  int loc) {
-  X509_EXTENSION *ret = X509v3_delete_ext(*extensions, loc);
-  if (ret != NULL && *extensions != NULL &&
-      sk_X509_EXTENSION_num(*extensions) == 0) {
-    sk_X509_EXTENSION_free(*extensions);
-    *extensions = NULL;
-  }
-  return ret;
-}
-
 X509_EXTENSION *X509_CRL_delete_ext(X509_CRL *x, int loc) {
-  return delete_ext(&x->crl->extensions, loc);
+  return (X509v3_delete_ext(x->crl->extensions, loc));
 }
 
 void *X509_CRL_get_ext_d2i(const X509_CRL *crl, int nid, int *out_critical,
@@ -80,7 +69,7 @@ X509_EXTENSION *X509_get_ext(const X509 *x, int loc) {
 }
 
 X509_EXTENSION *X509_delete_ext(X509 *x, int loc) {
-  return delete_ext(&x->cert_info->extensions, loc);
+  return (X509v3_delete_ext(x->cert_info->extensions, loc));
 }
 
 int X509_add_ext(X509 *x, const X509_EXTENSION *ex, int loc) {
@@ -121,7 +110,7 @@ X509_EXTENSION *X509_REVOKED_get_ext(const X509_REVOKED *x, int loc) {
 }
 
 X509_EXTENSION *X509_REVOKED_delete_ext(X509_REVOKED *x, int loc) {
-  return delete_ext(&x->extensions, loc);
+  return (X509v3_delete_ext(x->extensions, loc));
 }
 
 int X509_REVOKED_add_ext(X509_REVOKED *x, const X509_EXTENSION *ex, int loc) {
