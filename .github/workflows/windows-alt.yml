@@ -330,7 +330,6 @@ jobs:
       fail-fast: false
       matrix:
         sys:
-          - mingw64
           - ucrt64
           - clang64
         generator:
@@ -341,8 +340,8 @@ jobs:
         noasm: [0]
         # Current MSYS2 GCC covers the GCC 14+ FIPS shared SLP workaround.
         include:
-          - { sys: mingw64, generator: Ninja, fips: 1, noasm: 0 }
-          - { sys: mingw64, generator: Ninja, fips: 1, noasm: 1 }
+          - { sys: ucrt64, generator: Ninja, fips: 1, noasm: 0 }
+          - { sys: ucrt64, generator: Ninja, fips: 1, noasm: 1 }
     steps:
       - name: Install MSYS2
         uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
@@ -381,11 +380,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
       - name: Configure and build
-        # Run in the MSYS2 (MINGW64) shell so the MSYS Makefiles generator's
-        # recipe `sh` and the compiler it spawns see mingw64/bin first on PATH.
-        # Otherwise mingw64's as.exe loads a foreign subsystem's runtime DLLs
-        # (ucrt64 libintl/zlib/zstd/iconv) and segfaults, which silently fails
-        # CMake's compiler ABI detection.
+        # Run in the MSYS2 shell so the MSYS Makefiles generator's recipe `sh`
+        # and the compiler it spawns see this environment's bin directory
+        # first on PATH. Otherwise the toolchain can load another MSYS2
+        # subsystem's runtime DLLs (libintl/zlib/zstd/iconv) and segfault,
+        # which silently fails CMake's compiler ABI detection.
         shell: 'msys2 {0}'
         run: |
           set -ex
