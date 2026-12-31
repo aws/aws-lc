@@ -47,6 +47,10 @@ size_t ec_point_to_bytes(const EC_GROUP *group, const EC_AFFINE *point,
                          point_conversion_form_t form, uint8_t *buf,
                          size_t len) {
   size_t output_len = ec_point_byte_len(group, form);
+  if (output_len == 0) {
+    // |ec_point_byte_len| already pushed |EC_R_INVALID_FORM|.
+    return 0;
+  }
   if (len < output_len) {
     OPENSSL_PUT_ERROR(EC, EC_R_BUFFER_TOO_SMALL);
     return 0;
