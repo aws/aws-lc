@@ -18,6 +18,7 @@
 
 #include "internal.h"
 #include "../bytestring/internal.h"
+#include "../fipsmodule/service_indicator/internal.h"
 #include "../internal.h"
 
 
@@ -318,6 +319,9 @@ int pkcs8_pbe_decrypt(uint8_t **out, size_t *out_len, CBS *algorithm,
   EVP_CIPHER_CTX ctx;
   EVP_CIPHER_CTX_init(&ctx);
 
+  // The KDF and cipher must not mark password-based decryption as approved.
+  FIPS_service_indicator_lock_state();
+
   CBS obj;
   if (!CBS_get_asn1(algorithm, &obj, CBS_ASN1_OBJECT)) {
     OPENSSL_PUT_ERROR(PKCS8, PKCS8_R_DECODE_ERROR);
@@ -365,6 +369,7 @@ int pkcs8_pbe_decrypt(uint8_t **out, size_t *out_len, CBS *algorithm,
 err:
   OPENSSL_free(buf);
   EVP_CIPHER_CTX_cleanup(&ctx);
+  FIPS_service_indicator_unlock_state();
   return ret;
 }
 
@@ -404,6 +409,10 @@ int PKCS8_marshal_encrypted_private_key(CBB *out, int pbe_nid,
   size_t plaintext_len = 0;
   EVP_CIPHER_CTX ctx;
   EVP_CIPHER_CTX_init(&ctx);
+
+  // The RNG, KDF, and cipher must not mark password-based encryption as
+  // approved.
+  FIPS_service_indicator_lock_state();
 
   // Generate a random salt if necessary.
   if (salt == NULL) {
@@ -483,5 +492,6 @@ err:
   OPENSSL_free(plaintext);
   OPENSSL_free(salt_buf);
   EVP_CIPHER_CTX_cleanup(&ctx);
+  FIPS_service_indicator_unlock_state();
   return ret;
 }

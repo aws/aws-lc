@@ -182,6 +182,9 @@ OPENSSL_EXPORT int HMAC_get_precomputed_key(HMAC_CTX *ctx, uint8_t *out,
 // with calling |HMAC_Init_ex| with the same parameters. It returns one on
 // success or zero on failure.
 //
+// An imported precomputed key does not encode the original key length, so
+// |HMAC_Final| cannot report an approved service for it.
+//
 // Note: Contrary to input keys to |HMAC_Init_ex|, which can be the empty key,
 //   an input precomputed key cannot be empty in an initial call to
 //   |HMAC_Init_from_precomputed_key|. Otherwise, the call fails and returns zero.

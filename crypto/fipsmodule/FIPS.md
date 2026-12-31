@@ -154,22 +154,7 @@ When the counter should be prevented from changing, the lock is set. In order to
 a invoked service is approved, the user would retrieve the current value of the counter,
 call an API, then check if the new counter value is not equal to the previous value.
 
-The following code snippet from `service_indicator.h` shows the macro which performs the sequence of calls mentioned above.
-
-```c++
-#define CALL_SERVICE_AND_CHECK_APPROVED(approved, func)             \
-  do {                                                              \
-    (approved) = AWSLC_NOT_APPROVED;                                \
-    int before = FIPS_service_indicator_before_call();              \
-    func;                                                           \
-    int after = FIPS_service_indicator_after_call();                \
-    if (before != after) {                                          \
-        assert(before + 1 == after);                                \
-        (approved) = AWSLC_APPROVED;                                \
-    }                                                               \
- }                                                                  \
- while(0)
-```
+Use `CALL_SERVICE_AND_CHECK_APPROVED` from [`<openssl/service_indicator.h>`](../../include/openssl/service_indicator.h) around a single service call. The macro reads the linked library's indicator; the application does not need to define `BORINGSSL_FIPS`. Check the service's return value separately. For compatibility, a non-FIPS library always reports `AWSLC_APPROVED`, so this result is not a substitute for checking `FIPS_mode()`.
 Please review the correct [FIPS Security Policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp4631.pdf)
 to determine which APIs, algorithms, and parameters are approved.
 

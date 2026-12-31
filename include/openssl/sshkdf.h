@@ -35,7 +35,11 @@ extern "C" {
 //
 // |xcghash| is produced during the SSH Diffie-Hellman exchange.
 //
-// SSHKDF is only FIPS 140-3 Approved for use in SSH.
+// SSHKDF is only FIPS 140-3 Approved for use in SSH. A successful call
+// increments the service indicator only if |out_len| is nonzero, |evp_md| is
+// SHA-1, SHA-224, SHA-256, SHA-384, or SHA-512, and |key_len| is at least 18
+// bytes: a 14-byte shared secret plus the four-byte length prefix of its SSH
+// encoding. These conditions affect reporting only.
 OPENSSL_EXPORT int SSHKDF(const EVP_MD *evp_md,
                           const uint8_t *key, size_t key_len,
                           const uint8_t *xcghash, size_t xcghash_len,

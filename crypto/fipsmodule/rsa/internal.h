@@ -226,6 +226,17 @@ int rsa_digestverify_no_self_test(const EVP_MD *md, const uint8_t *input,
 // See the implemetation in |rsa.c| for details.
 int is_public_component_of_rsa_key_good(const RSA *key);
 
+// rsa_public_exponent_is_fips_approved checks the exponent requirement shared
+// by RSA key validation and signature approval. FIPS 186-5, Section 5.4(e),
+// requires an odd exponent with 2^16 < e < 2^256.
+OPENSSL_INLINE int rsa_public_exponent_is_fips_approved(const BIGNUM *e) {
+  if (e == NULL || BN_is_negative(e) || !BN_is_odd(e)) {
+    return 0;
+  }
+  const unsigned bits = BN_num_bits(e);
+  return bits > 16 && bits <= 256;
+}
+
 // RSA_PSS_NO_SALTLEN_MINIMUM, like any negative value, imposes no minimum.
 #define RSA_PSS_NO_SALTLEN_MINIMUM (-1)
 

@@ -15,6 +15,7 @@
 #include <openssl/type_check.h>
 
 #include "../fipsmodule/cipher/internal.h"
+#include "../fipsmodule/service_indicator/internal.h"
 #include "../internal.h"
 #include "internal.h"
 
@@ -106,14 +107,12 @@ static size_t aead_tls_tag_len(const EVP_AEAD_CTX *ctx, const size_t in_len,
   return hmac_len + pad_len;
 }
 
-static int aead_tls_seal_scatter(const EVP_AEAD_CTX *ctx, uint8_t *out,
-                                 uint8_t *out_tag, size_t *out_tag_len,
-                                 const size_t max_out_tag_len,
-                                 const uint8_t *nonce, const size_t nonce_len,
-                                 const uint8_t *in, const size_t in_len,
-                                 const uint8_t *extra_in,
-                                 const size_t extra_in_len, const uint8_t *ad,
-                                 const size_t ad_len) {
+static int aead_tls_seal_scatter_impl(
+    const EVP_AEAD_CTX *ctx, uint8_t *out, uint8_t *out_tag,
+    size_t *out_tag_len, const size_t max_out_tag_len, const uint8_t *nonce,
+    const size_t nonce_len, const uint8_t *in, const size_t in_len,
+    const uint8_t *extra_in, const size_t extra_in_len, const uint8_t *ad,
+    const size_t ad_len) {
   AEAD_TLS_CTX *tls_ctx = (AEAD_TLS_CTX *)ctx->state.ptr;
 
   if (!tls_ctx->cipher_ctx.encrypt) {
@@ -227,10 +226,28 @@ static int aead_tls_seal_scatter(const EVP_AEAD_CTX *ctx, uint8_t *out,
   return 1;
 }
 
-static int aead_tls_open(const EVP_AEAD_CTX *ctx, uint8_t *out, size_t *out_len,
-                         size_t max_out_len, const uint8_t *nonce,
-                         size_t nonce_len, const uint8_t *in, size_t in_len,
-                         const uint8_t *ad, size_t ad_len) {
+static int aead_tls_seal_scatter(const EVP_AEAD_CTX *ctx, uint8_t *out,
+                                 uint8_t *out_tag, size_t *out_tag_len,
+                                 const size_t max_out_tag_len,
+                                 const uint8_t *nonce, const size_t nonce_len,
+                                 const uint8_t *in, const size_t in_len,
+                                 const uint8_t *extra_in,
+                                 const size_t extra_in_len, const uint8_t *ad,
+                                 const size_t ad_len) {
+  // The MAC and cipher must not mark the combined operation as approved.
+  FIPS_service_indicator_lock_state();
+  const int ret = aead_tls_seal_scatter_impl(
+      ctx, out, out_tag, out_tag_len, max_out_tag_len, nonce, nonce_len, in,
+      in_len, extra_in, extra_in_len, ad, ad_len);
+  FIPS_service_indicator_unlock_state();
+  return ret;
+}
+
+static int aead_tls_open_impl(const EVP_AEAD_CTX *ctx, uint8_t *out,
+                              size_t *out_len, size_t max_out_len,
+                              const uint8_t *nonce, size_t nonce_len,
+                              const uint8_t *in, size_t in_len,
+                              const uint8_t *ad, size_t ad_len) {
   AEAD_TLS_CTX *tls_ctx = (AEAD_TLS_CTX *)ctx->state.ptr;
 
   if (tls_ctx->cipher_ctx.encrypt) {
@@ -383,6 +400,18 @@ static int aead_tls_open(const EVP_AEAD_CTX *ctx, uint8_t *out, size_t *out_len,
 
   *out_len = data_len;
   return 1;
+}
+
+static int aead_tls_open(const EVP_AEAD_CTX *ctx, uint8_t *out, size_t *out_len,
+                         size_t max_out_len, const uint8_t *nonce,
+                         size_t nonce_len, const uint8_t *in, size_t in_len,
+                         const uint8_t *ad, size_t ad_len) {
+  // See |aead_tls_seal_scatter|.
+  FIPS_service_indicator_lock_state();
+  const int ret = aead_tls_open_impl(ctx, out, out_len, max_out_len, nonce,
+                                     nonce_len, in, in_len, ad, ad_len);
+  FIPS_service_indicator_unlock_state();
+  return ret;
 }
 
 static int aead_aes_128_cbc_sha1_tls_init(EVP_AEAD_CTX *ctx, const uint8_t *key,

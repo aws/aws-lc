@@ -22,6 +22,7 @@
 #include "internal.h"
 #include "../fipsmodule/bn/internal.h"
 #include "../fipsmodule/dh/internal.h"
+#include "../fipsmodule/service_indicator/internal.h"
 #include "../internal.h"
 
 
@@ -222,6 +223,8 @@ int dsa_internal_paramgen(DSA *dsa, size_t bits, const EVP_MD *evpmd,
     OPENSSL_memcpy(seed, seed_in, seed_len);
   }
 
+  // The RNG and digests must not mark parameter generation as approved.
+  FIPS_service_indicator_lock_state();
   ctx = BN_CTX_new();
   if (ctx == NULL) {
     goto err;
@@ -438,6 +441,7 @@ err:
 
   BN_MONT_CTX_free(mont);
   OPENSSL_cleanse(seed, SHA256_DIGEST_LENGTH);
+  FIPS_service_indicator_unlock_state();
 
   return ok;
 }

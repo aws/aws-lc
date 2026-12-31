@@ -8,6 +8,7 @@
 #include <openssl/sha.h>
 
 #include "../fipsmodule/cipher/internal.h"
+#include "../fipsmodule/service_indicator/internal.h"
 
 
 #define EVP_AEAD_AES_CTR_HMAC_SHA256_TAG_LEN SHA256_DIGEST_LENGTH
@@ -128,12 +129,15 @@ static void hmac_calculate(uint8_t out[SHA256_DIGEST_LENGTH],
 
   SHA256_Update(&sha256, ciphertext, ciphertext_len);
 
+  // The underlying digests must not mark the AEAD operation as approved.
+  FIPS_service_indicator_lock_state();
   uint8_t inner_digest[SHA256_DIGEST_LENGTH];
   SHA256_Final(inner_digest, &sha256);
 
   OPENSSL_memcpy(&sha256, outer_init_state, sizeof(sha256));
   SHA256_Update(&sha256, inner_digest, sizeof(inner_digest));
   SHA256_Final(out, &sha256);
+  FIPS_service_indicator_unlock_state();
 }
 
 static void aead_aes_ctr_hmac_sha256_crypt(

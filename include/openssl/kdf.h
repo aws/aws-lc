@@ -18,6 +18,11 @@ extern "C" {
 // and writes them to |out|. It returns one on success and zero on error.
 // TLS 1.2: https://datatracker.ietf.org/doc/html/rfc5246#section-5
 // TLS 1.{0,1}: https://datatracker.ietf.org/doc/html/rfc4346#section-5
+//
+// A successful call increments the service indicator only if |out_len| is
+// nonzero, |secret_len| is at least 14 bytes, and |digest| is either
+// |EVP_md5_sha1| or, when |label| begins with "extended master secret",
+// SHA-256, SHA-384, or SHA-512. These conditions affect reporting only.
 OPENSSL_EXPORT int CRYPTO_tls1_prf(const EVP_MD *digest,
                                    uint8_t *out, size_t out_len,
                                    const uint8_t *secret, size_t secret_len,
@@ -37,9 +42,12 @@ OPENSSL_EXPORT int CRYPTO_tls1_prf(const EVP_MD *digest,
 // that exceeds any of these upper bounds fails and returns zero. An empty
 // |label| (|label_len == 0|) is permitted to support
 // |SSL_export_keying_material| callers; this matches the long-standing
-// behavior of the equivalent BoringSSL function. Under FIPS, the operation is
-// approved when |digest| is SHA2-256 or SHA2-384. It returns one on success
+// behavior of the equivalent BoringSSL function. It returns one on success
 // and zero on error.
+//
+// A successful call increments the service indicator only if |out_len| is
+// nonzero, |secret_len| is at least 14 bytes, and |digest| is SHA-256 or
+// SHA-384. These conditions affect reporting only.
 OPENSSL_EXPORT int CRYPTO_tls13_hkdf_expand_label(
     uint8_t *out, size_t out_len, const EVP_MD *digest,
     const uint8_t *secret, size_t secret_len,

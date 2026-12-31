@@ -74,6 +74,10 @@ void ed25519_sha512(uint8_t out[SHA512_DIGEST_LENGTH], const void *input1,
 void ED25519_keypair_from_seed(uint8_t out_public_key[ED25519_PUBLIC_KEY_LEN],
   uint8_t out_private_key[ED25519_PRIVATE_KEY_LEN],
   const uint8_t seed[ED25519_SEED_LEN]) {
+  // Deriving a key pair from a caller-supplied seed is not approved. Suppress
+  // the indicator update from |SHA512|.
+  FIPS_service_indicator_lock_state();
+
   // ED25519_keypair already ensures this with the same check, and is also the
   // function that is approved for FIPS (sets the indicator). Ensuring it here
   // for brevity.
@@ -105,6 +109,7 @@ void ED25519_keypair_from_seed(uint8_t out_public_key[ED25519_PUBLIC_KEY_LEN],
     ED25519_PUBLIC_KEY_LEN);
 
   OPENSSL_cleanse(az, sizeof(az));
+  FIPS_service_indicator_unlock_state();
 }
 
 static int ed25519_keypair_pct(uint8_t public_key[ED25519_PUBLIC_KEY_LEN],
@@ -387,7 +392,12 @@ int ED25519ph_sign(uint8_t out_sig[ED25519_SIGNATURE_LEN],
   int res = ED25519ph_sign_no_self_test(out_sig, message, message_len,
                                         private_key, context, context_len);
   FIPS_service_indicator_unlock_state();
-  if (res) {
+  // FIPS 186-5, Section 7.8.1, permits a context of up to 255 octets, but the
+  // EDDSA SigGen certificates for AWS-LC FIPS 4.0.0 list only context length 0
+  // (see policydocs/140sp5595.pdf). Relax this if a later validation covers
+  // more. Verification is not restricted because ACVP defines no context length
+  // for SigVer.
+  if (res && context_len == 0) {
     FIPS_service_indicator_update_state();
   }
   return res;
@@ -415,7 +425,8 @@ int ED25519ph_sign_digest(uint8_t out_sig[ED25519_SIGNATURE_LEN],
   int res = ED25519ph_sign_digest_no_self_test(out_sig, digest, private_key,
                                                context, context_len);
   FIPS_service_indicator_unlock_state();
-  if (res) {
+  // See |ED25519ph_sign| for the context restriction.
+  if (res && context_len == 0) {
     FIPS_service_indicator_update_state();
   }
   return res;
@@ -585,7 +596,10 @@ void X25519_keypair(uint8_t out_public_value[X25519_PUBLIC_VALUE_LEN],
   uint8_t out_private_key[X25519_PRIVATE_KEY_LEN]) {
   SET_DIT_AUTO_RESET;
 
+  // X25519 key generation is not approved, so suppress the RNG's update.
+  FIPS_service_indicator_lock_state();
   AWSLC_ABORT_IF_NOT_ONE(RAND_bytes(out_private_key, X25519_PRIVATE_KEY_LEN));
+  FIPS_service_indicator_unlock_state();
 
   // All X25519 implementations should decode scalars correctly (see
   // https://tools.ietf.org/html/rfc7748#section-5). However, if an

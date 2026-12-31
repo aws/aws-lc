@@ -13,6 +13,7 @@
 
 #include "../fipsmodule/bn/internal.h"
 #include "../fipsmodule/curve25519/internal.h"
+#include "../fipsmodule/service_indicator/internal.h"
 #include "../internal.h"
 #include "./internal.h"
 
@@ -341,6 +342,8 @@ int SPAKE2_generate_msg(SPAKE2_CTX *ctx, uint8_t *out, size_t *out_len,
     return 0;
   }
 
+  // The RNG and digest must not mark SPAKE2 as approved.
+  FIPS_service_indicator_lock_state();
   uint8_t private_tmp[64];
   AWSLC_ABORT_IF_NOT_ONE(RAND_bytes(private_tmp, sizeof(private_tmp)));
   x25519_sc_reduce(private_tmp);
@@ -355,6 +358,7 @@ int SPAKE2_generate_msg(SPAKE2_CTX *ctx, uint8_t *out, size_t *out_len,
   // mask = h(password) * <N or M>.
   uint8_t password_tmp[SHA512_DIGEST_LENGTH];
   SHA512(password, password_len, password_tmp);
+  FIPS_service_indicator_unlock_state();
   OPENSSL_memcpy(ctx->password_hash, password_tmp, sizeof(ctx->password_hash));
   x25519_sc_reduce(password_tmp);
 
@@ -501,7 +505,10 @@ int SPAKE2_process_msg(SPAKE2_CTX *ctx, uint8_t *out_key, size_t *out_key_len,
                             sizeof(ctx->password_hash));
 
   uint8_t key[SHA512_DIGEST_LENGTH];
+  // See |SPAKE2_generate_msg|.
+  FIPS_service_indicator_lock_state();
   SHA512_Final(key, &sha);
+  FIPS_service_indicator_unlock_state();
 
   size_t to_copy = max_out_key_len;
   if (to_copy > sizeof(key)) {

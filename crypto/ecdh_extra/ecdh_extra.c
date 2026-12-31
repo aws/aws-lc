@@ -20,6 +20,7 @@
 #include <openssl/mem.h>
 
 #include "../fipsmodule/ec/internal.h"
+#include "../fipsmodule/service_indicator/internal.h"
 #include "../internal.h"
 
 
@@ -36,7 +37,10 @@ int ECDH_compute_key(void *out, size_t out_len, const EC_POINT *pub_key,
   }
 
   if (kdf != NULL) {
-    if (kdf(buf, buf_len, out, &out_len) == NULL) {
+    FIPS_service_indicator_lock_state();
+    const int kdf_ok = kdf(buf, buf_len, out, &out_len) != NULL;
+    FIPS_service_indicator_unlock_state();
+    if (!kdf_ok) {
       OPENSSL_PUT_ERROR(ECDH, ECDH_R_KDF_FAILED);
       goto end;
     }

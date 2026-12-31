@@ -8,6 +8,8 @@
 #include <openssl/digest.h>
 #include <openssl/err.h>
 
+#include "../fipsmodule/service_indicator/internal.h"
+
 
 int EVP_SignInit_ex(EVP_MD_CTX *ctx, const EVP_MD *type, ENGINE *impl) {
   return EVP_DigestInit_ex(ctx, type, impl);
@@ -28,6 +30,10 @@ int EVP_SignFinal(const EVP_MD_CTX *ctx, uint8_t *sig, unsigned *out_sig_len,
   int ret = 0;
   EVP_MD_CTX tmp_ctx;
   EVP_PKEY_CTX *pkctx = NULL;
+
+  // A legacy signing call must not inherit approval from its digest or raw
+  // signature operation (including custom key methods).
+  FIPS_service_indicator_lock_state();
   size_t sig_len = EVP_PKEY_size(pkey);
 
   // Ensure the final result will fit in |unsigned|.
@@ -39,6 +45,7 @@ int EVP_SignFinal(const EVP_MD_CTX *ctx, uint8_t *sig, unsigned *out_sig_len,
   EVP_MD_CTX_init(&tmp_ctx);
   if (!EVP_MD_CTX_copy_ex(&tmp_ctx, ctx) ||
       !EVP_DigestFinal_ex(&tmp_ctx, m, &m_len)) {
+    EVP_MD_CTX_cleanup(&tmp_ctx);
     goto out;
   }
   EVP_MD_CTX_cleanup(&tmp_ctx);
@@ -55,6 +62,7 @@ int EVP_SignFinal(const EVP_MD_CTX *ctx, uint8_t *sig, unsigned *out_sig_len,
 
 out:
   EVP_PKEY_CTX_free(pkctx);
+  FIPS_service_indicator_unlock_state();
   return ret;
 }
 
@@ -78,6 +86,8 @@ int EVP_VerifyFinal(EVP_MD_CTX *ctx, const uint8_t *sig, size_t sig_len,
   EVP_MD_CTX tmp_ctx;
   EVP_PKEY_CTX *pkctx = NULL;
 
+  // Suppress nested approvals just as in |EVP_SignFinal|.
+  FIPS_service_indicator_lock_state();
   EVP_MD_CTX_init(&tmp_ctx);
   if (!EVP_MD_CTX_copy_ex(&tmp_ctx, ctx) ||
       !EVP_DigestFinal_ex(&tmp_ctx, m, &m_len)) {
@@ -96,5 +106,6 @@ int EVP_VerifyFinal(EVP_MD_CTX *ctx, const uint8_t *sig, size_t sig_len,
 
 out:
   EVP_PKEY_CTX_free(pkctx);
+  FIPS_service_indicator_unlock_state();
   return ret;
 }

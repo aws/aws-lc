@@ -32,6 +32,7 @@
 #include "../ml_kem/ml_kem.h"
 #include "../rand/internal.h"
 #include "../rsa/internal.h"
+#include "../service_indicator/internal.h"
 
 // This should track the biggest input/output used in self_check.c
 #define MAX_HEXDUMP_SIZE (MLDSA44_PRIVATE_KEY_BYTES * 2)
@@ -2447,8 +2448,14 @@ err:
 
 #if defined(BORINGSSL_FIPS)
 
+// The KATs call other services, such as digests. Suppress their indicator
+// updates inside the once callbacks so the already-initialized path needs no
+// lock.
 static void run_self_test_rsa(void) {
-  if (!boringssl_self_test_rsa()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_rsa();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("RSA self tests failed");
   }
 }
@@ -2460,7 +2467,10 @@ void boringssl_ensure_rsa_self_test(void) {
 }
 
 static void run_self_test_ecc(void) {
-  if (!boringssl_self_test_ecc()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_ecc();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("ECC self tests failed");
   }
 }
@@ -2472,7 +2482,10 @@ void boringssl_ensure_ecc_self_test(void) {
 }
 
 static void run_self_test_ffdh(void) {
-  if (!boringssl_self_test_ffdh()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_ffdh();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("FFDH self tests failed");
   }
 }
@@ -2484,7 +2497,10 @@ void boringssl_ensure_ffdh_self_test(void) {
 }
 
 static void run_self_test_ml_kem(void) {
-  if (!boringssl_self_test_ml_kem()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_ml_kem();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("ML-KEM self tests failed");
   }
 }
@@ -2496,7 +2512,10 @@ void boringssl_ensure_ml_kem_self_test(void) {
 }
 
 static void run_self_test_ml_dsa(void) {
-  if (!boringssl_self_test_ml_dsa()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_ml_dsa();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("ML-DSA self tests failed");
   }
 }
@@ -2508,7 +2527,10 @@ void boringssl_ensure_ml_dsa_self_test(void) {
 }
 
 static void run_self_test_eddsa(void) {
-  if (!boringssl_self_test_eddsa()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_eddsa();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("EdDSA self tests failed");
   }
 }
@@ -2520,7 +2542,10 @@ void boringssl_ensure_eddsa_self_test(void) {
 }
 
 static void run_self_test_hasheddsa(void) {
-  if (!boringssl_self_test_hasheddsa()) {
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_hasheddsa();
+  FIPS_service_indicator_unlock_state();
+  if (!ok) {
     AWS_LC_FIPS_failure("EdDSA-ph self tests failed");
   }
 }
@@ -3102,19 +3127,14 @@ err:
 
 // BORINGSSL_self_test does not abort if any tests fail
 int BORINGSSL_self_test(void) {
-  if (!boringssl_self_test_fast() ||
-      // When requested to run self tests, also run the lazy tests.
-      !boringssl_self_test_rsa() ||
-      !boringssl_self_test_ecc() ||
-      !boringssl_self_test_ffdh() ||
-      !boringssl_self_test_ml_kem() ||
-      !boringssl_self_test_ml_dsa() ||
-      !boringssl_self_test_eddsa() ||
-      !boringssl_self_test_hasheddsa()) {
-    return 0;
-  }
-
-  return 1;
+  // Do not report approval for services exercised by the on-demand KATs.
+  FIPS_service_indicator_lock_state();
+  const int ok = boringssl_self_test_fast() && boringssl_self_test_rsa() &&
+                 boringssl_self_test_ecc() && boringssl_self_test_ffdh() &&
+                 boringssl_self_test_ml_kem() && boringssl_self_test_ml_dsa() &&
+                 boringssl_self_test_eddsa() && boringssl_self_test_hasheddsa();
+  FIPS_service_indicator_unlock_state();
+  return ok;
 }
 
 #if defined(BORINGSSL_FIPS)

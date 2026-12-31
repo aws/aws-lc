@@ -123,6 +123,10 @@ OPENSSL_EXPORT int DSA_set0_pqg(DSA *dsa, BIGNUM *p, BIGNUM *q, BIGNUM *g);
 // |BN_generate_prime_ex|, |DSA_generate_parameters_ex| will call it with
 // |event| equal to 2 and 3 at different stages of the process.
 //
+// This function does not increment the service indicator. The indicator is
+// suppressed on the calling thread while |cb| runs; it cannot be used to
+// measure operations inside the callback. The callback must return normally.
+//
 // It returns one on success and zero otherwise.
 OPENSSL_EXPORT int DSA_generate_parameters_ex(DSA *dsa, unsigned bits,
                                               const uint8_t *seed,

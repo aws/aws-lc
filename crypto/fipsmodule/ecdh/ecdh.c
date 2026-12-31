@@ -80,8 +80,8 @@ end:
 
 int ECDH_compute_key_fips(uint8_t *out, size_t out_len, const EC_POINT *pub_key,
                           const EC_KEY *priv_key) {
-  // Lock state here to avoid underlying |SHA*| functions updating the service
-  // indicator state unintentionally.
+  // This legacy hash-after-ECDH operation does not report approval. Keep the
+  // indicator locked so the underlying SHA calls do not report it either.
   FIPS_service_indicator_lock_state();
 
   uint8_t buf[EC_MAX_BYTES];
@@ -114,8 +114,5 @@ int ECDH_compute_key_fips(uint8_t *out, size_t out_len, const EC_POINT *pub_key,
 end:
   OPENSSL_cleanse(buf, sizeof(buf));
   FIPS_service_indicator_unlock_state();
-  if(ret) {
-    ECDH_verify_service_indicator(priv_key);
-  }
   return ret;
 }

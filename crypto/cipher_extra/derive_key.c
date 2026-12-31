@@ -9,6 +9,8 @@
 #include <openssl/mem.h>
 #include <openssl/evp.h>
 
+#include "../fipsmodule/service_indicator/internal.h"
+
 
 int EVP_BytesToKey(const EVP_CIPHER *type, const EVP_MD *md,
                    const uint8_t *salt, const uint8_t *data, size_t data_len,
@@ -29,6 +31,8 @@ int EVP_BytesToKey(const EVP_CIPHER *type, const EVP_MD *md,
     return nkey;
   }
 
+  // The underlying digests must not mark this derivation as approved.
+  FIPS_service_indicator_lock_state();
   EVP_MD_CTX_init(&c);
   for (;;) {
     if (!EVP_DigestInit_ex(&c, md, NULL)) {
@@ -94,5 +98,6 @@ int EVP_BytesToKey(const EVP_CIPHER *type, const EVP_MD *md,
 err:
   EVP_MD_CTX_cleanup(&c);
   OPENSSL_cleanse(md_buf, EVP_MAX_MD_SIZE);
+  FIPS_service_indicator_unlock_state();
   return rv;
 }

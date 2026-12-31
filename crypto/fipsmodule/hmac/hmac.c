@@ -155,7 +155,7 @@ static const HmacMethods *GetInPlaceMethods(const EVP_MD *evp_md) {
   return NULL;
 }
 
-// ctx->state has the following possible states
+// The state bits of |ctx->state| have the following values
 // (Pre/Post conditions):
 // HMAC_STATE_UNINITIALIZED: Uninitialized.
 // HMAC_STATE_INIT_NO_DATA: Initialized with an md and key. No data processed.
@@ -183,8 +183,32 @@ static const HmacMethods *GetInPlaceMethods(const EVP_MD *evp_md) {
 // This really must stay with a zero value.
 OPENSSL_STATIC_ASSERT(HMAC_STATE_UNINITIALIZED == 0, HMAC_STATE_UNINITIALIZED_is_not_zero_t)
 
-// Indicates that a context has the md and methods configured and is ready to use
-#define hmac_ctx_is_initialized(ctx) ((HMAC_STATE_INIT_NO_DATA == (ctx)->state || HMAC_STATE_IN_PROGRESS == (ctx)->state))
+// Keep evidence of a sufficient raw key length in the existing state byte so
+// it is copied with the context without changing the public HMAC_CTX layout.
+#define HMAC_KEY_LENGTH_APPROVED 0x08
+#define HMAC_MIN_APPROVED_KEY_LEN 14
+OPENSSL_STATIC_ASSERT(HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY <
+                          HMAC_KEY_LENGTH_APPROVED,
+                      hmac_key_length_bit_overlaps_state)
+
+static int hmac_ctx_state(const HMAC_CTX *ctx) {
+  return ctx->state & ~HMAC_KEY_LENGTH_APPROVED;
+}
+
+// Change the lifecycle state without changing the key.
+static void hmac_ctx_set_state(HMAC_CTX *ctx, int state) {
+  ctx->state = state | (ctx->state & HMAC_KEY_LENGTH_APPROVED);
+}
+
+static int hmac_ctx_key_length_approved(const HMAC_CTX *ctx) {
+  return (ctx->state & HMAC_KEY_LENGTH_APPROVED) != 0;
+}
+
+// Whether the context has a digest and key and is ready to use.
+static int hmac_ctx_is_initialized(const HMAC_CTX *ctx) {
+  const int state = hmac_ctx_state(ctx);
+  return state == HMAC_STATE_INIT_NO_DATA || state == HMAC_STATE_IN_PROGRESS;
+}
 
 uint8_t *HMAC(const EVP_MD *evp_md, const void *key, size_t key_len,
               const uint8_t *data, size_t data_len, uint8_t *out,
@@ -209,10 +233,11 @@ uint8_t *HMAC(const EVP_MD *evp_md, const void *key, size_t key_len,
 
   FIPS_service_indicator_unlock_state();
 
+  const int key_length_approved = hmac_ctx_key_length_approved(&ctx);
   // Regardless of our success we need to zeroize our working state.
   HMAC_CTX_cleanup(&ctx);
   if (result) {
-    HMAC_verify_service_indicator(evp_md);
+    HMAC_verify_service_indicator(evp_md, key_length_approved);
     return out;
   } else {
     OPENSSL_cleanse(out, EVP_MD_size(evp_md));
@@ -302,7 +327,8 @@ void HMAC_CTX_free(HMAC_CTX *ctx) {
 // It is called as part of the initialization of the ctx (HMAC_Init_*).
 // It returns one on success, and zero otherwise.
 static int hmac_ctx_set_md_methods(HMAC_CTX *ctx, const EVP_MD *md) {
-  if (md && (HMAC_STATE_UNINITIALIZED == ctx->state || ctx->md != md)) {
+  if (md &&
+      (hmac_ctx_state(ctx) == HMAC_STATE_UNINITIALIZED || ctx->md != md)) {
     // The MD has changed
     const HmacMethods *methods = GetInPlaceMethods(md);
     if (methods == NULL) {
@@ -343,9 +369,11 @@ int HMAC_Init_ex(HMAC_CTX *ctx, const void *key, size_t key_len,
     return 0;
   }
 
-  if (HMAC_STATE_READY_NEEDS_INIT == ctx->state ||
-      HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY == ctx->state) {
-    ctx->state = HMAC_STATE_INIT_NO_DATA;  // Mark that init has been called
+  const int state = hmac_ctx_state(ctx);
+  if (state == HMAC_STATE_READY_NEEDS_INIT ||
+      state == HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY) {
+    // Mark that init has been called.
+    hmac_ctx_set_state(ctx, HMAC_STATE_INIT_NO_DATA);
   }
 
   if (hmac_ctx_is_initialized(ctx)) {
@@ -354,13 +382,13 @@ int HMAC_Init_ex(HMAC_CTX *ctx, const void *key, size_t key_len,
     // exist callers which intend the latter, but the former is an awkward edge
     // case. Fix to API to avoid this.
     if (key == NULL && (md == NULL || md == ctx->md)) {
-      if(HMAC_STATE_IN_PROGRESS == ctx->state) {
+      if (state == HMAC_STATE_IN_PROGRESS) {
         // Reinitialize |md_ctx| from |i_ctx| to start fresh with the same key. This
         // is the same behavior as Openssl.
         OPENSSL_memcpy(&ctx->md_ctx, &ctx->i_ctx, sizeof(ctx->i_ctx));
       }
       // If nothing is changing then we can return without doing any further work.
-      ctx->state = HMAC_STATE_INIT_NO_DATA;
+      hmac_ctx_set_state(ctx, HMAC_STATE_INIT_NO_DATA);
       return 1;
     }
   }
@@ -414,6 +442,9 @@ int HMAC_Init_ex(HMAC_CTX *ctx, const void *key, size_t key_len,
 
   OPENSSL_memcpy(&ctx->md_ctx, &ctx->i_ctx, sizeof(ctx->i_ctx));
   ctx->state = HMAC_STATE_INIT_NO_DATA;
+  if (key_len >= HMAC_MIN_APPROVED_KEY_LEN) {
+    ctx->state |= HMAC_KEY_LENGTH_APPROVED;
+  }
 
   result = 1;
 end:
@@ -431,7 +462,7 @@ int HMAC_Update(HMAC_CTX *ctx, const uint8_t *data, size_t data_len) {
   if (!hmac_ctx_is_initialized(ctx)) {
     return 0;
   }
-  ctx->state = HMAC_STATE_IN_PROGRESS;
+  hmac_ctx_set_state(ctx, HMAC_STATE_IN_PROGRESS);
   return ctx->methods->update(&ctx->md_ctx, data, data_len);
 }
 
@@ -461,13 +492,14 @@ int HMAC_Final(HMAC_CTX *ctx, uint8_t *out, unsigned int *out_len) {
   result = methods->finalize(out, &ctx->md_ctx);
   // Wipe out working state by initializing for next use
   OPENSSL_memcpy(&ctx->md_ctx, &ctx->i_ctx, sizeof(ctx->i_ctx));
-  ctx->state = HMAC_STATE_READY_NEEDS_INIT; // Mark that we are ready for use but still need HMAC_Init_ex called.
+  // Require another init before use, but retain the existing key.
+  hmac_ctx_set_state(ctx, HMAC_STATE_READY_NEEDS_INIT);
 end:
   // Cleanse sensitive intermediate inner hash from the stack.
   OPENSSL_cleanse(tmp, sizeof(tmp));
   FIPS_service_indicator_unlock_state();
   if (result) {
-    HMAC_verify_service_indicator(evp_md);
+    HMAC_verify_service_indicator(evp_md, hmac_ctx_key_length_approved(ctx));
     if (out_len) {
       *out_len = hmac_len;
     }
@@ -502,13 +534,14 @@ int HMAC_set_precomputed_key_export(HMAC_CTX *ctx) {
     OPENSSL_PUT_ERROR(HMAC, HMAC_R_PRECOMPUTED_KEY_NOT_SUPPORTED_FOR_DIGEST);
     return 0;
   }
-  if (HMAC_STATE_INIT_NO_DATA != ctx->state &&
-      HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY != ctx->state) {
+  const int state = hmac_ctx_state(ctx);
+  if (state != HMAC_STATE_INIT_NO_DATA &&
+      state != HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY) {
     // HMAC_set_precomputed_key_export can only be called after Hmac_Init_*
     OPENSSL_PUT_ERROR(HMAC, HMAC_R_NOT_CALLED_JUST_AFTER_INIT);
     return 0;
   }
-  ctx->state = HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY;
+  hmac_ctx_set_state(ctx, HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY);
   return 1;
 }
 
@@ -520,7 +553,7 @@ int HMAC_get_precomputed_key(HMAC_CTX *ctx, uint8_t *out, size_t *out_len) {
     return 0;
   }
 
-  if (HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY != ctx->state) {
+  if (hmac_ctx_state(ctx) != HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY) {
     OPENSSL_PUT_ERROR(EVP, HMAC_R_SET_PRECOMPUTED_KEY_EXPORT_NOT_CALLED);
     return 0;
   }
@@ -571,7 +604,7 @@ int HMAC_get_precomputed_key(HMAC_CTX *ctx, uint8_t *out, size_t *out_len) {
   }
 
   // The context is ready to be used to compute HMAC values at this point.
-  ctx->state = HMAC_STATE_INIT_NO_DATA;
+  hmac_ctx_set_state(ctx, HMAC_STATE_INIT_NO_DATA);
 
   return 1;
 }
@@ -598,13 +631,14 @@ int HMAC_Init_from_precomputed_key(HMAC_CTX *ctx,
 
   // A context in either of these states holds a usable key and only needs the
   // init call that the API contract requires.
-  const int needs_init = HMAC_STATE_READY_NEEDS_INIT == ctx->state ||
-                         HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY == ctx->state;
-  if ((needs_init || HMAC_STATE_INIT_NO_DATA == ctx->state) &&
+  const int state = hmac_ctx_state(ctx);
+  const int needs_init = state == HMAC_STATE_READY_NEEDS_INIT ||
+                         state == HMAC_STATE_PRECOMPUTED_KEY_EXPORT_READY;
+  if ((needs_init || state == HMAC_STATE_INIT_NO_DATA) &&
       precomputed_key == NULL && (md == NULL || md == ctx->md)) {
     // If nothing is changing then we can return without doing any further
     // work.
-    ctx->state = HMAC_STATE_INIT_NO_DATA;  // Mark that init has been called
+    hmac_ctx_set_state(ctx, HMAC_STATE_INIT_NO_DATA);
     return 1;
   }
 
@@ -669,6 +703,7 @@ int HMAC_Init_from_precomputed_key(HMAC_CTX *ctx,
   }
 
   OPENSSL_memcpy(&ctx->md_ctx, &ctx->i_ctx, sizeof(ctx->i_ctx));
+  // A newly imported precomputed key does not establish the raw key length.
   ctx->state = HMAC_STATE_INIT_NO_DATA;
 
   result = 1;
