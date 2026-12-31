@@ -1687,7 +1687,7 @@ TEST_F(BNTest, SmallPrime) {
 static void TestConstrainedPrime(int bits, int safe, BN_ULONG add_word,
                                  BN_ULONG rem_word, bool succeeds,
                                  BN_ULONG expected_prime, int expected_generated,
-                                 bool use_rem = true) {
+                                 bool use_rem = true, int expected_error = 0) {
   bssl::UniquePtr<BIGNUM> prime(BN_new());
   bssl::UniquePtr<BIGNUM> add(BN_new());
   bssl::UniquePtr<BIGNUM> rem(BN_new());
@@ -1725,7 +1725,7 @@ static void TestConstrainedPrime(int bits, int safe, BN_ULONG add_word,
     EXPECT_EQ(static_cast<unsigned>(bits), BN_num_bits(prime.get()));
     EXPECT_EQ(rem_word % add_word, BN_mod_word(prime.get(), add_word));
   } else {
-    EXPECT_EQ(0u, ERR_peek_error());
+    EXPECT_EQ(expected_error, ERR_GET_REASON(ERR_peek_last_error()));
   }
 }
 
@@ -1746,7 +1746,8 @@ TEST_F(BNTest, GenerateConstrainedSafePrimeEqualsTrialDivisor) {
 }
 
 TEST_F(BNTest, GenerateConstrainedSafePrimeImpossibleSubgroup) {
-  TestConstrainedPrime(64, 1, 12, 7, false, 0, 0);
+  TestConstrainedPrime(64, 1, 12, 7, false, 0, 0, true,
+                       BN_R_INVALID_RANGE);
 }
 
 TEST_F(BNTest, GenerateConstrainedPrimeWithZeroAdd) {
@@ -1761,12 +1762,32 @@ TEST_F(BNTest, GenerateConstrainedPrimeWithZeroAdd) {
   EXPECT_EQ(BN_R_DIV_BY_ZERO, ERR_GET_REASON(ERR_peek_last_error()));
 }
 
+TEST_F(BNTest, GenerateConstrainedPrimeWithNegativeAdd) {
+  bssl::UniquePtr<BIGNUM> prime(BN_new());
+  bssl::UniquePtr<BIGNUM> add(BN_new());
+  ASSERT_TRUE(prime);
+  ASSERT_TRUE(add);
+  ASSERT_TRUE(BN_set_word(add.get(), 3));
+  BN_set_negative(add.get(), 1);
+
+  ERR_clear_error();
+  EXPECT_FALSE(BN_generate_prime_ex(prime.get(), 8, 0, add.get(), nullptr,
+                                    nullptr));
+  EXPECT_EQ(BN_R_NEGATIVE_NUMBER, ERR_GET_REASON(ERR_peek_last_error()));
+}
+
+TEST_F(BNTest, GenerateConstrainedPrimeContinuesAfterPrimalityFailure) {
+  TestConstrainedPrime(32, 0, 1999996460, 200005203, false, 0, 2, true,
+                       BN_R_TOO_MANY_ITERATIONS);
+}
+
 TEST_F(BNTest, GenerateConstrainedPrimeResidueOne) {
   TestConstrainedPrime(4, 0, 3, 1, true, 13, 1);
 }
 
 TEST_F(BNTest, GenerateConstrainedPrimeBelowRequestedRange) {
-  TestConstrainedPrime(3, 0, 6, 3, false, 0, 0);
+  TestConstrainedPrime(3, 0, 6, 3, false, 0, 0, true,
+                       BN_R_INVALID_RANGE);
 }
 
 TEST_F(BNTest, GenerateConstrainedSafePrimeEqualsTrialDivisors) {
@@ -1774,15 +1795,18 @@ TEST_F(BNTest, GenerateConstrainedSafePrimeEqualsTrialDivisors) {
 }
 
 TEST_F(BNTest, GenerateConstrainedPrimeOnlyCandidateIsComposite) {
-  TestConstrainedPrime(4, 0, 8, 1, false, 0, 0);
+  TestConstrainedPrime(4, 0, 8, 1, false, 0, 0, true,
+                       BN_R_TOO_MANY_ITERATIONS);
 }
 
 TEST_F(BNTest, GenerateConstrainedSafePrimeOnlyCandidateIsEven) {
-  TestConstrainedPrime(3, 1, 4, 2, false, 0, 0);
+  TestConstrainedPrime(3, 1, 4, 2, false, 0, 0, true,
+                       BN_R_INVALID_RANGE);
 }
 
 TEST_F(BNTest, GenerateConstrainedSafePrimeWithCompositeSubgroup) {
-  TestConstrainedPrime(5, 1, 32, 17, false, 0, 1);
+  TestConstrainedPrime(5, 1, 32, 17, false, 0, 1, true,
+                       BN_R_INVALID_RANGE);
 }
 
 TEST_F(BNTest, GenerateConstrainedPrimeNormalizesRemainder) {

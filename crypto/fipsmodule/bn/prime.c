@@ -872,7 +872,11 @@ static int probable_prime_dh(BIGNUM *rnd, int bits, int safe,
   q_residue = BN_CTX_get(ctx);
   q_gcd = BN_CTX_get(ctx);
   forced = BN_CTX_get(ctx);
-  if (forced == NULL || BN_is_negative(add)) {
+  if (forced == NULL) {
+    goto err;
+  }
+  if (BN_is_negative(add)) {
+    OPENSSL_PUT_ERROR(BN, BN_R_NEGATIVE_NUMBER);
     goto err;
   }
   if (BN_is_zero(add)) {
@@ -899,8 +903,10 @@ static int probable_prime_dh(BIGNUM *rnd, int bits, int safe,
   if (BN_cmp(first, lower) < 0 && !BN_add(first, first, add)) {
     goto err;
   }
-  if (BN_num_bits(first) != (unsigned)bits ||
-      !BN_gcd(gcd, add, residue, ctx)) {
+  if (BN_num_bits(first) != (unsigned)bits) {
+    goto invalid_range;
+  }
+  if (!BN_gcd(gcd, add, residue, ctx)) {
     goto err;
   }
 
@@ -923,7 +929,7 @@ static int probable_prime_dh(BIGNUM *rnd, int bits, int safe,
       }
     } else {
       if (!BN_is_odd(q_residue)) {
-        goto err;
+        goto invalid_range;
       }
       if (!BN_rshift1(q_step, add)) {
         goto err;
@@ -939,7 +945,7 @@ static int probable_prime_dh(BIGNUM *rnd, int bits, int safe,
         goto err;
       }
       if (!BN_is_zero(forced) && BN_cmp(forced, q) != 0) {
-        goto err;
+        goto invalid_range;
       }
       if (!BN_copy(forced, q)) {
         goto err;
@@ -948,9 +954,14 @@ static int probable_prime_dh(BIGNUM *rnd, int bits, int safe,
   }
 
   if (!BN_is_zero(forced)) {
-    if (!BN_nnmod(mod, forced, add, ctx) || BN_cmp(mod, residue) != 0 ||
-        BN_num_bits(forced) != (unsigned)bits || !first_call ||
-        !BN_copy(rnd, forced) || !BN_copy(start, rnd)) {
+    if (!BN_nnmod(mod, forced, add, ctx)) {
+      goto err;
+    }
+    if (BN_cmp(mod, residue) != 0 ||
+        BN_num_bits(forced) != (unsigned)bits || !first_call) {
+      goto invalid_range;
+    }
+    if (!BN_copy(rnd, forced) || !BN_copy(start, rnd)) {
       goto err;
     }
     forced_candidate = 1;
@@ -978,7 +989,7 @@ static int probable_prime_dh(BIGNUM *rnd, int bits, int safe,
       goto err;
     }
     if (BN_cmp(rnd, start) == 0) {
-      goto err;
+      goto exhausted;
     }
   }
 
@@ -1005,16 +1016,26 @@ loop:
     }
   }
 
-  if (forced_candidate || !BN_add(rnd, rnd, add)) {
+  if (forced_candidate) {
+    goto exhausted;
+  }
+  if (!BN_add(rnd, rnd, add)) {
     goto err;
   }
   if (BN_num_bits(rnd) != (unsigned)bits && !BN_copy(rnd, first)) {
     goto err;
   }
   if (BN_cmp(rnd, start) == 0) {
-    goto err;
+    goto exhausted;
   }
   goto loop;
+
+invalid_range:
+  OPENSSL_PUT_ERROR(BN, BN_R_INVALID_RANGE);
+  goto err;
+
+exhausted:
+  OPENSSL_PUT_ERROR(BN, BN_R_TOO_MANY_ITERATIONS);
 
 err:
   BN_CTX_end(ctx);
