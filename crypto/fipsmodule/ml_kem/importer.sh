@@ -14,7 +14,7 @@
 #
 # ```
 # rm -rf ./mlkem # Remove any previous import
-# ./import.sh
+# ./importer.sh
 # ```
 #
 # This imports github.com/pq-code-package/mlkem-native/main and
@@ -24,7 +24,7 @@
 # upstream repository (for example, to your fork of mlkem-native), use
 #
 # ```
-# GITHUB_REPOSITORY={YOUR REPOSITORY} GITHUB_SHA={COMMIT_HASH} ./import.sh [--force]
+# GITHUB_REPOSITORY={YOUR REPOSITORY} GITHUB_SHA={COMMIT_HASH} ./importer.sh [--force]
 # ```
 #
 
@@ -74,7 +74,7 @@ echo "Pull source code from remote repository..."
 
 # Copy mlkem-native source tree -- C source
 mkdir $SRC
-cp $TMP/mlkem/src/* $SRC
+find "$TMP/mlkem/src" -maxdepth 1 -type f -exec cp {} "$SRC" \;
 
 # Copy AArch64 backend
 mkdir -p $SRC/native/aarch64/src
@@ -93,7 +93,7 @@ cp $TMP/mlkem/src/native/x86_64/meta.h $SRC/native/x86_64
 cp $TMP/mlkem/src/native/x86_64/src/* $SRC/native/x86_64/src
 
 # We use the custom `mlkem_native_config.h`, so can remove the default one
-rm $SRC/config.h
+rm -f "$SRC/config.h"
 
 # Copy formatting file
 cp $TMP/.clang-format $SRC
@@ -146,6 +146,8 @@ for file in $SRC/native/aarch64/src/*.S $SRC/native/x86_64/src/*.S; do
   # guard collapses and the body is included unconditionally.
   sed -e ':a' -e 'N' -e '$!ba' -e 's/\\\n/ /g' "$file" | \
     unifdef -D$backend_define \
+            -DMLK_SYS_AARCH64_NEON \
+            -DMLK_SYS_X86_64_AVX2 \
             -UMLK_CONFIG_MULTILEVEL_NO_SHARED \
             -DMLK_CONFIG_MULTILEVEL_WITH_SHARED \
             -UMLK_CONFIG_NO_KEYPAIR_API \

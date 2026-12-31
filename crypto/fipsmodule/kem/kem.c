@@ -12,6 +12,7 @@
 #include <openssl/evp_errors.h>
 #include <openssl/mem.h>
 
+#include "../../internal.h"
 #include "../cpucap/internal.h"
 #include "../service_indicator/internal.h"
 
@@ -460,7 +461,8 @@ static int kem_check_pct(const KEM_KEY *key, const uint8_t *coins) {
   }
 
   // Only a shared-secret mismatch means the key pair itself failed the PCT.
-  if (CRYPTO_memcmp(ss_enc, ss_dec, kem->shared_secret_len) != 0) {
+  if (constant_time_declassify_int(
+          CRYPTO_memcmp(ss_enc, ss_dec, kem->shared_secret_len)) != 0) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_KEM_PCT_FAILED);
     goto cleanup;
   }

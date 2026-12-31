@@ -29,6 +29,11 @@
 #define MLK_CONFIG_KEYGEN_PCT
 #endif
 
+// Enable the Valgrind annotations before the first include of mlkem/sys.h.
+#if defined(BORINGSSL_CONSTANT_TIME_VALIDATION)
+#define MLK_CONFIG_CT_TESTING_ENABLED
+#endif
+
 // Map the CPU capability function to the ones used by AWS-LC.
 #define MLK_CONFIG_CUSTOM_CAPABILITY_FUNC
 #if !defined(__ASSEMBLER__)
@@ -62,12 +67,6 @@ static MLK_INLINE int mlk_break_pct(void) {
 }
 #endif // !__ASSEMBLER__
 #endif // BORINGSSL_FIPS_BREAK_TESTS
-
-// Enable valgrind-based assertions in mlkem-native through macro
-// from AWS-LC/BoringSSL.
-#if defined(BORINGSSL_CONSTANT_TIME_VALIDATION)
-#define MLK_CONFIG_CT_TESTING_ENABLED
-#endif
 
 // Map zeroization function to the one used by AWS-LC
 #define MLK_CONFIG_CUSTOM_ZEROIZE
@@ -113,13 +112,12 @@ static MLK_INLINE void *mlk_memset(void *s, int c, size_t n) {
 }
 #endif // !__ASSEMBLER__
 
-#if defined(OPENSSL_NO_ASM)
-#define MLK_CONFIG_NO_ASM
-#endif
-
-// Enable AArch64 arithmetic backend and set path
+// OPENSSL_NO_ASM disables native arithmetic. Keep the empty inline asm
+// value barriers on GCC and Clang, as AWS-LC does in crypto/internal.h.
+#if !defined(OPENSSL_NO_ASM)
 #define MLK_CONFIG_USE_NATIVE_BACKEND_ARITH
 #define MLK_CONFIG_ARITH_BACKEND_FILE "../mlkem_native_backend.h"
+#endif
 
 // We require all of ML-KEM-512/768/1024
 //

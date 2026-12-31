@@ -108,12 +108,11 @@ cp $TMP/.clang-format $SRC
 # Process mldsa_native_bcm.c
 # ================================================================
 
-# Copy and statically simplify BCM file
-# The static simplification is not necessary, but improves readability
-# by removing directives related to the FIPS-202 backend that we provide
-# via our own glue layer.
+# AWS-LC supplies FIPS-202 and imports only AArch64 and x86_64 native
+# arithmetic. Drop the RV32IM source includes so RV32 uses portable C.
 unifdef -DMLD_CONFIG_FIPS202_CUSTOM_HEADER                             \
         -UMLD_CONFIG_USE_NATIVE_BACKEND_FIPS202                        \
+        -UMLD_SYS_RISCV32                                              \
         $TMP/mldsa/mldsa_native.c                                      \
         > $SRC/mldsa_native_bcm.c
 
@@ -159,6 +158,8 @@ for file in $SRC/native/aarch64/src/*.S $SRC/native/x86_64/src/*.S; do
   # the whole guard collapses and the body is included unconditionally.
   sed -e ':a' -e 'N' -e '$!ba' -e 's/\\\n/ /g' "$file" | \
     unifdef -D$backend_define \
+            -DMLD_SYS_AARCH64_NEON \
+            -DMLD_SYS_X86_64_AVX2 \
             -UMLD_CONFIG_MULTILEVEL_NO_SHARED \
             -DMLD_CONFIG_MULTILEVEL_WITH_SHARED \
             -UMLD_CONFIG_NO_KEYPAIR_API \
