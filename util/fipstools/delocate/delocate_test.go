@@ -97,6 +97,45 @@ func TestDelocate(t *testing.T) {
 	}
 }
 
+// TestRelroInstruction covers instructions referencing a relro entry that must
+// be rejected. The delocator replaces the load with the address of the function
+// the entry relocates to, so it can only do so for instructions whose semantics
+// it knows how to reproduce.
+func TestRelroInstruction(t *testing.T) {
+	tests := []struct {
+		instr string
+		ok    bool
+	}{
+		{"movq .L0(%rip), %xmm0", true},
+		{"movq .L0(%rip), %rax", true},
+		{"movhps .L0(%rip), %xmm0", true},
+		{"movlps .L0(%rip), %xmm0", true},
+		// A partial vector load into a general purpose register is not valid.
+		{"movhps .L0(%rip), %rax", false},
+		// The relro entry must be the source operand.
+		{"movhps %xmm0, .L0(%rip)", false},
+		{"movq %xmm0, .L0(%rip)", false},
+		// Instructions with other semantics must not be rewritten into a movq.
+		{"movdqa .L0(%rip), %xmm0", false},
+		{"punpcklqdq .L0(%rip), %xmm0", false},
+		{"movhpd .L0(%rip), %xmm0", false},
+	}
+	for _, test := range tests {
+		contents := "\t.text\nfoo:\n\tmovq %rax, %rbx\n\t" + test.instr + "\n\tret\n" +
+			"\t.section .data.rel.ro.local,\"aw\"\n\t.align 8\n.L0:\n\t.quad foo\n\t.text\n"
+		asm := Asm{Buffer: contents, Pretty: true}
+		asm.Init()
+		if err := asm.Parse(); err != nil {
+			t.Fatalf("failed to parse %q: %s", contents, err)
+		}
+		inputs := []inputFile{{path: "test.s", contents: contents, ast: asm.AST()}}
+		err := transform(&bytes.Buffer{}, nil, inputs, true)
+		if (err == nil) != test.ok {
+			t.Errorf("transform with %q: got error %v, want ok=%t", test.instr, err, test.ok)
+		}
+	}
+}
+
 // TestRelroSet covers relro .set directives that must be rejected, which the
 // golden files in TestDelocate cannot express. Targets must be plain symbols,
 // and aliases of relro entries must not be redefined.

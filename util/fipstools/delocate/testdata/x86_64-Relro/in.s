@@ -25,6 +25,13 @@ foofoo:
 	movq .LC08(%rip), %xmm8
 	movq .LC09(%rip), %xmm9
 
+	# Partial vector loads must only replace half of the target register. GCC 16
+	# builds a pair of function pointers with movq followed by movhps.
+	movq .LC02(%rip), %xmm0
+	movhps .LC03(%rip), %xmm0
+	movlps .LC04(%rip), %xmm1
+	movhps .LC09(%rip), %xmm10
+
 	# GCC 16 may emit relro and .rodata aliases in the same relro section.
 	.section .data.rel.ro.local,"aw"
 	.align 8
