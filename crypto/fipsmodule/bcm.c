@@ -79,6 +79,7 @@
 #include "cpucap/cpu_aarch64_win.c"
 #include "cpucap/cpu_arm_freebsd.c"
 #include "cpucap/cpu_arm_linux.c"
+#include "cpucap/cpu_arm_qnx.c"
 #include "cpucap/cpu_intel.c"
 #include "cpucap/cpu_ppc64le.c"
 
