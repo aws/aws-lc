@@ -5,6 +5,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <openssl/aead.h>
 #include <openssl/aes.h>
@@ -33,8 +34,9 @@
 #include "../rand/internal.h"
 #include "../rsa/internal.h"
 
-// This should track the biggest input/output used in self_check.c
-#define MAX_HEXDUMP_SIZE (MLDSA44_PRIVATE_KEY_BYTES * 2)
+// This should track the biggest input/output used in self_check.c, plus one
+// byte for the trailing NUL.
+#define MAX_HEXDUMP_SIZE (MLDSA44_PRIVATE_KEY_BYTES * 2 + 1)
 #define ERROR_FORMAT "%s failed.\nExpected:   %s\nCalculated: %s\n"
 // The current max is "ML-KEM-encapsulate-shared-secret\0"
 #define MAX_NAME 33
@@ -54,7 +56,7 @@ static int check_test_optional_abort(const void *expected, const void *actual,
   char actual_hex[MAX_HEXDUMP_SIZE] = {0};
   char error_msg[MAX_ERROR_MSG_SIZE] = {0};
   if (OPENSSL_memcmp(actual, expected, expected_len) != 0) {
-    assert(sizeof(name) < MAX_NAME);
+    assert(strlen(name) < MAX_NAME);
     hexdump(expected_hex, expected, expected_len);
     hexdump(actual_hex, actual, expected_len);
 

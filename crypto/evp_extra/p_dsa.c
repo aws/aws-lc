@@ -122,7 +122,7 @@ static int pkey_dsa_paramgen(EVP_PKEY_CTX *ctx, EVP_PKEY *pkey) {
 end:
   BN_GENCB_free(pkey_ctx_cb);
   if (ret != 1) {
-    OPENSSL_free(dsa);
+    DSA_free(dsa);
   }
 
   return ret;

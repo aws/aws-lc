@@ -58,8 +58,8 @@ ASN1_OBJECT *OBJ_dup(const ASN1_OBJECT *o) {
   r->ln = r->sn = NULL;
 
   // once data is attached to an object, it remains const
-  r->data = OPENSSL_memdup(o->data, o->length);
-  if (o->length != 0 && r->data == NULL) {
+  data = OPENSSL_memdup(o->data, o->length);
+  if (o->length != 0 && data == NULL) {
     goto err;
   }
 
@@ -80,6 +80,7 @@ ASN1_OBJECT *OBJ_dup(const ASN1_OBJECT *o) {
     }
   }
 
+  r->data = data;
   r->sn = sn;
   r->ln = ln;
 

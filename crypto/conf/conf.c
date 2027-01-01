@@ -126,6 +126,9 @@ static CONF_VALUE *NCONF_new_section(const CONF *conf, const char *section) {
 err:
   if (!ok) {
     sk_CONF_VALUE_free(sk);
+    if (v != NULL) {
+      OPENSSL_free(v->section);
+    }
     OPENSSL_free(v);
     v = NULL;
   }
