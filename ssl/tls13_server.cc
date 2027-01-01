@@ -106,14 +106,19 @@ static const SSL_CIPHER *choose_tls13_cipher(const SSL *ssl) {
   const SSLCipherPreferenceList *list =
       ssl->config->tls13_cipher_list ? ssl->config->tls13_cipher_list.get()
                                      : ssl->ctx->tls13_cipher_list.get();
-  const STACK_OF(SSL_CIPHER) *tls13_ciphers =
-      list != nullptr ? list->ciphers.get() : nullptr;
+  if (list == nullptr) {
+    return nullptr;
+  }
 
-  return ssl_choose_tls13_cipher(ssl->client_cipher_suites.get(),
-                                 ssl->config->aes_hw_override
-                                     ? ssl->config->aes_hw_override_value
-                                     : EVP_has_aes_hardware(),
-                                 ssl_protocol_version(ssl), tls13_ciphers);
+  const bool prefer_server_order =
+      list->is_explicit_tls13_config &&
+      (ssl->options & SSL_OP_CIPHER_SERVER_PREFERENCE);
+  const bool has_aes_hw = ssl->config->aes_hw_override
+                              ? ssl->config->aes_hw_override_value
+                              : EVP_has_aes_hardware();
+  return ssl_choose_tls13_cipher(ssl->client_cipher_suites.get(), *list,
+                                ssl_protocol_version(ssl), prefer_server_order,
+                                has_aes_hw);
 }
 
 static bool add_new_session_tickets(SSL_HANDSHAKE *hs, bool *out_sent_tickets) {

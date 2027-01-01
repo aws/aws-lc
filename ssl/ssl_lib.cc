@@ -488,7 +488,7 @@ SSL_CTX *SSL_CTX_new(const SSL_METHOD *method) {
     cipher_rule = TLS13_DEFAULT_CIPHER_LIST_NO_AES_HW;
   }
 
-  if (!SSL_CTX_set_ciphersuites(ret.get(), cipher_rule) ||
+  if (!ssl_ctx_set_ciphersuites(ret.get(), cipher_rule, /*is_explicit=*/false) ||
       !SSL_CTX_set_strict_cipher_list(ret.get(), SSL_DEFAULT_CIPHER_LIST) ||
       // Lock the SSL_CTX to the specified version, for compatibility with
       // legacy uses of SSL_METHOD.
@@ -2257,7 +2257,9 @@ int SSL_set_cipher_list(SSL *ssl, const char *str) {
   return set_ssl_tls12_cipher_list(ssl, str, false /* not strict */);
 }
 
-int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *str) {
+BSSL_NAMESPACE_BEGIN
+
+bool ssl_ctx_set_ciphersuites(SSL_CTX *ctx, const char *str, bool is_explicit) {
   const bool has_aes_hw = ctx->aes_hw_override ? ctx->aes_hw_override_value
                                                : EVP_has_aes_hardware();
 
@@ -2265,18 +2267,24 @@ int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *str) {
   // |SSL_R_NO_CIPHER_MATCH| when |str| selects nothing.
   UniquePtr<SSLCipherPreferenceList> tls13_ciphers;
   if (!ssl_create_cipher_list(&tls13_ciphers, has_aes_hw, str,
-                              false /* not strict */,
-                              true /* only configure TLSv1.3 ciphers */)) {
-    return 0;
+                              /*strict=*/false, /*config_tls13=*/true)) {
+    return false;
   }
 
   // update_cipher_list leaves its destination unchanged on failure. Commit the
   // TLS 1.3 policy only after both parsing and rebuilding the combined list.
   if (!update_cipher_list(ctx->cipher_list, ctx->cipher_list, tls13_ciphers)) {
-    return 0;
+    return false;
   }
+  tls13_ciphers->is_explicit_tls13_config = is_explicit;
   ctx->tls13_cipher_list = std::move(tls13_ciphers);
-  return 1;
+  return true;
+}
+
+BSSL_NAMESPACE_END
+
+int SSL_CTX_set_ciphersuites(SSL_CTX *ctx, const char *str) {
+  return ssl_ctx_set_ciphersuites(ctx, str, /*is_explicit=*/true);
 }
 
 int SSL_set_ciphersuites(SSL *ssl, const char *str) {
@@ -2300,6 +2308,7 @@ int SSL_set_ciphersuites(SSL *ssl, const char *str) {
   if (!update_cipher_list(ssl->config->cipher_list, ciphers, tls13_ciphers)) {
     return 0;
   }
+  tls13_ciphers->is_explicit_tls13_config = true;
   ssl->config->tls13_cipher_list = std::move(tls13_ciphers);
   return 1;
 }

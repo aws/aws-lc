@@ -713,10 +713,11 @@ bool SSLCipherPreferenceList::Init(const SSLCipherPreferenceList& other) {
   Span<const bool> other_flags(other.in_group_flags, size);
   UniquePtr<STACK_OF(SSL_CIPHER)> other_ciphers(sk_SSL_CIPHER_dup(
       other.ciphers.get()));
-  if (!other_ciphers) {
+  if (!other_ciphers || !Init(std::move(other_ciphers), other_flags)) {
     return false;
   }
-  return Init(std::move(other_ciphers), other_flags);
+  is_explicit_tls13_config = other.is_explicit_tls13_config;
+  return true;
 }
 
 void SSLCipherPreferenceList::Remove(const SSL_CIPHER *cipher) {
