@@ -390,6 +390,13 @@ int EVP_PKEY_CTX_kem_set_params(EVP_PKEY_CTX *ctx, int nid) {
     return 0;
   }
 
+  // |ctx->data| is only a |KEM_PKEY_CTX| if |ctx| was created for
+  // |EVP_PKEY_KEM|.
+  if (ctx->pmeth == NULL || ctx->pmeth->pkey_id != EVP_PKEY_KEM) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+    return 0;
+  }
+
   const KEM *kem = KEM_find_kem_by_nid(nid);
   if (kem == NULL) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_UNSUPPORTED_ALGORITHM);

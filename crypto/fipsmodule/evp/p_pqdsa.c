@@ -344,6 +344,13 @@ int EVP_PKEY_CTX_pqdsa_set_params(EVP_PKEY_CTX *ctx, int nid) {
     return 0;
   }
 
+  // |ctx->data| is only a |PQDSA_PKEY_CTX| if |ctx| was created for
+  // |EVP_PKEY_PQDSA|.
+  if (ctx->pmeth == NULL || ctx->pmeth->pkey_id != EVP_PKEY_PQDSA) {
+    OPENSSL_PUT_ERROR(EVP, EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE);
+    return 0;
+  }
+
   const PQDSA *pqdsa = PQDSA_find_dsa_by_nid(nid);
   if (pqdsa == NULL) {
     OPENSSL_PUT_ERROR(EVP, EVP_R_UNSUPPORTED_ALGORITHM);

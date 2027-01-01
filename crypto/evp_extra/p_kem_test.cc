@@ -1151,6 +1151,53 @@ TEST(KEMTest, GetTypeUninitializedKey) {
   ASSERT_EQ(ERR_GET_REASON(ERR_get_error()), EVP_R_NO_PARAMETERS_SET);
 }
 
+// EVP_PKEY_CTX_kem_set_params must reject a context that was not created for
+// |EVP_PKEY_KEM| and leave its data unchanged.
+TEST(KEMTest, SetParamsWrongContextType) {
+  for (int type : {EVP_PKEY_EC, EVP_PKEY_RSA, EVP_PKEY_HKDF, EVP_PKEY_PQDSA}) {
+    SCOPED_TRACE(type);
+    for (int nid : {NID_MLKEM512, NID_MLKEM768, NID_MLKEM1024}) {
+      SCOPED_TRACE(nid);
+      bssl::UniquePtr<EVP_PKEY_CTX> ctx(EVP_PKEY_CTX_new_id(type, nullptr));
+      ASSERT_TRUE(ctx);
+      ASSERT_TRUE(ctx->data);
+      uint8_t before[sizeof(void *)];
+      OPENSSL_memcpy(before, ctx->data, sizeof(before));
+
+      ERR_clear_error();
+      EXPECT_FALSE(EVP_PKEY_CTX_kem_set_params(ctx.get(), nid));
+      EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EVP,
+                              EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE));
+      EXPECT_EQ(Bytes(before),
+                Bytes(static_cast<const uint8_t *>(ctx->data), sizeof(before)));
+    }
+  }
+}
+
+// EVP_PKEY_CTX_kem_set_params must reject a PQDSA context. Key generation on
+// that context must then fail because no PQDSA is set.
+TEST(KEMTest, SetParamsOnPQDSAContext) {
+  for (int nid : {NID_MLKEM512, NID_MLKEM768, NID_MLKEM1024}) {
+    SCOPED_TRACE(nid);
+    bssl::UniquePtr<EVP_PKEY_CTX> ctx(
+        EVP_PKEY_CTX_new_id(EVP_PKEY_PQDSA, nullptr));
+    ASSERT_TRUE(ctx);
+
+    ERR_clear_error();
+    EXPECT_FALSE(EVP_PKEY_CTX_kem_set_params(ctx.get(), nid));
+    EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EVP,
+                            EVP_R_OPERATION_NOT_SUPPORTED_FOR_THIS_KEYTYPE));
+
+    ASSERT_TRUE(EVP_PKEY_keygen_init(ctx.get()));
+    EVP_PKEY *raw = nullptr;
+    EXPECT_FALSE(EVP_PKEY_keygen(ctx.get(), &raw));
+    EXPECT_TRUE(
+        ErrorEquals(ERR_get_error(), ERR_LIB_EVP, EVP_R_NO_PARAMETERS_SET));
+    EXPECT_FALSE(raw);
+    EVP_PKEY_free(raw);
+  }
+}
+
 // Invalid length test vectors - truncated DER structures
 static const uint8_t mlkem512_public_key_invalid_length[] = {
     0x30, 0x16, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03,

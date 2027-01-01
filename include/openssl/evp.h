@@ -989,6 +989,8 @@ OPENSSL_EXPORT int EVP_PKEY_CTX_set_ec_paramgen_curve_nid(EVP_PKEY_CTX *ctx,
 
 // EVP_PKEY_CTX_kem_set_params sets in |ctx| the parameters associated with the
 // KEM defined by the given |nid|. It returns one on success and zero on error.
+// |ctx| must have been created for |EVP_PKEY_KEM| and must not have a key
+// associated with it.
 OPENSSL_EXPORT int EVP_PKEY_CTX_kem_set_params(EVP_PKEY_CTX *ctx, int nid);
 
 // EVP_PKEY_kem_new_raw_public_key generates a new EVP_PKEY object of type
@@ -1044,7 +1046,8 @@ OPENSSL_EXPORT int EVP_PKEY_kem_get_type(const EVP_PKEY *pkey);
 
 // EVP_PKEY_CTX_pqdsa_set_params sets in |ctx| the parameters associated with
 // the signature scheme defined by the given |nid|. It returns one on success
-// and zero on error.
+// and zero on error. |ctx| must have been created for |EVP_PKEY_PQDSA| and must
+// not have a key associated with it.
 OPENSSL_EXPORT int EVP_PKEY_CTX_pqdsa_set_params(EVP_PKEY_CTX *ctx, int nid);
 
 // EVP_PKEY_pqdsa_new_raw_public_key generates a new EVP_PKEY object of type
