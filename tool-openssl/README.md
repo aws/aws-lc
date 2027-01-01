@@ -40,14 +40,17 @@ Differences from OpenSSL: there is no HTTP responder (`-port`) and no outgoing r
 
 ### smime
 
-`smime` supports two bounded forms:
+`smime` supports three bounded forms:
 
 - `-encrypt -binary -aes256 -outform DER -in <input> -out <output>` with one PEM recipient certificate produces RSA-recipient PKCS#7 EnvelopedData encrypted with AES-256-CBC.
+- `-sign -signer <certificate> -inkey <private-key>` reads content from stdin and writes a detached `multipart/signed` S/MIME message to stdout. Text is canonicalized to CRLF and signed with SHA-256. The signer certificate and the `contentType`, `signingTime`, `messageDigest`, and `SMIMECapabilities` authenticated attributes are included.
 - `-verify -certfile <certificates> -nointern -noverify` reads detached `multipart/signed` S/MIME from stdin and writes the content to stdout only after its signature verifies against a certificate in `-certfile`.
+
+Signing advertises only the AES-256-CBC, AES-192-CBC, and AES-128-CBC capabilities implemented by AWS-LC, rather than OpenSSL 1.1.1's legacy DES and RC2 capabilities. Encrypted private keys are rejected rather than prompting because the bounded signing form does not support `-passin`.
 
 Verification accepts one SHA-256 signer, `application/pkcs7-signature` and the legacy `application/x-pkcs7-signature`, requires strict base64 and complete DER input, and rejects malformed or duplicate MIME headers and parts. Input is limited to 20 MiB, extracted content to 16 MiB, and signature DER to 1 MiB.
 
-Signing, decryption, opaque signed messages, certificate-chain verification, other encryption forms, and repeated options are not implemented.
+Decryption, opaque signed messages, certificate-chain verification, other encryption or signing forms, and repeated options are not implemented.
 
 ### x509
 

@@ -10,7 +10,6 @@
 
 #include <gtest/gtest.h>
 #include <openssl/bio.h>
-#include <openssl/base64.h>
 #include <openssl/bytestring.h>
 #include <openssl/obj.h>
 #include <openssl/pem.h>
@@ -62,7 +61,18 @@ static std::string MakeMultipartSigned(const std::string &content,
          signature_base64 + eol + "--" + boundary + "--" + eol;
 }
 
-static bool PushContentType(PKCS7_SIGNER_INFO *signer) {
+static std::string BuildSignedMessage(X509 *cert, EVP_PKEY *key,
+                                      const std::string &content) {
+  const std::vector<uint8_t> content_bytes(content.begin(), content.end());
+  std::vector<uint8_t> signature_der, output;
+  if (!BuildSmimeSignedData(content_bytes, cert, key, &signature_der) ||
+      !WriteSmimeSignedMessage(content_bytes, signature_der, &output)) {
+    return {};
+  }
+  return std::string(output.begin(), output.end());
+}
+
+static bool PushContentTypeForTest(PKCS7_SIGNER_INFO *signer) {
   ASN1_OBJECT *value = OBJ_dup(OBJ_nid2obj(NID_pkcs7_data));
   X509_ATTRIBUTE *attr =
       value == nullptr
@@ -80,22 +90,22 @@ static bool PushContentType(PKCS7_SIGNER_INFO *signer) {
 }
 
 OPENSSL_BEGIN_ALLOW_DEPRECATED
-static std::string BuildSignedMessage(X509 *cert, EVP_PKEY *key,
-                                      const std::string &content,
-                                      const EVP_MD *digest = EVP_sha256()) {
+static std::string BuildSignedMessageWithDigest(X509 *cert, EVP_PKEY *key,
+                                                const std::string &content,
+                                                const EVP_MD *digest) {
   bssl::UniquePtr<PKCS7> p7(PKCS7_new());
   if (!p7 || !PKCS7_set_type(p7.get(), NID_pkcs7_signed) ||
       !PKCS7_content_new(p7.get(), NID_pkcs7_data) ||
       !PKCS7_set_detached(p7.get(), 1)) {
     return {};
   }
-
   bssl::UniquePtr<PKCS7_SIGNER_INFO> signer(PKCS7_SIGNER_INFO_new());
   if (!signer || !PKCS7_SIGNER_INFO_set(signer.get(), cert, key, digest)) {
     return {};
   }
   signer->auth_attr = sk_X509_ATTRIBUTE_new_null();
-  if (signer->auth_attr == nullptr || !PushContentType(signer.get()) ||
+  if (signer->auth_attr == nullptr ||
+      !PushContentTypeForTest(signer.get()) ||
       !PKCS7_add_signer(p7.get(), signer.get())) {
     return {};
   }
@@ -110,9 +120,7 @@ static std::string BuildSignedMessage(X509 *cert, EVP_PKEY *key,
     BIO_free_all(p7_bio);
     return {};
   }
-  OPENSSL_BEGIN_ALLOW_DEPRECATED
   const bool finalized = PKCS7_dataFinal(p7.get(), p7_bio);
-  OPENSSL_END_ALLOW_DEPRECATED
   BIO_free_all(p7_bio);
   if (!finalized) {
     return {};
@@ -204,10 +212,14 @@ TEST(SmimeTest, RejectsMalformedMultipartSigned) {
   std::vector<std::string> malformed = {
       replace_once(valid, "protocol=\"application/x-pkcs7-signature\"",
                    "protocol=\"text/plain\""),
+      replace_once(valid, "micalg=\"sha-256\"", "micalg=\"sha-1\""),
       replace_once(valid, "boundary=\"aws-lc-smime-test-boundary\"",
                    "boundary=\"aws-lc-smime-test-boundary\"; "
                    "boundary=\"duplicate\""),
       replace_once(valid, "MAA=", "MA$="),
+      replace_once(valid,
+                   "--aws-lc-smime-test-boundary\npayload",
+                   "--aws-lc-smime-test-boundary--\npayload"),
       replace_once(valid, "--aws-lc-smime-test-boundary--",
                    "--aws-lc-smime-test-boundary---"),
       valid + "not-whitespace",
@@ -277,6 +289,146 @@ TEST(SmimeTest, VerifiesOnlyWithExternalCertificate) {
   EXPECT_TRUE(verified.empty());
 }
 
+TEST(SmimeTest, CanonicalizesTextForSigning) {
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"", ""},
+      {"text", "text"},
+      {"text\n", "text\r\n"},
+      {"text\r\n", "text\r\n"},
+      {"text\r\r\n", "text\r\n"},
+      {"a\rb", "a\rb"},
+      {"text\r", "text"},
+      {"\n\n", "\r\n\r\n"},
+  };
+  for (const auto &test : cases) {
+    SCOPED_TRACE(test.first);
+    std::vector<uint8_t> input(test.first.begin(), test.first.end());
+    std::vector<uint8_t> output;
+    ASSERT_TRUE(CanonicalizeSmimeText(input, &output));
+    EXPECT_EQ(test.second, std::string(output.begin(), output.end()));
+  }
+}
+
+OPENSSL_BEGIN_ALLOW_DEPRECATED
+TEST(SmimeTest, ProducesExpectedSignedAttributes) {
+  bssl::UniquePtr<X509> cert;
+  bssl::UniquePtr<EVP_PKEY> key;
+  CreateAndSignX509Certificate(cert, &key);
+  ASSERT_TRUE(cert);
+  ASSERT_TRUE(key);
+
+  const std::vector<uint8_t> input = {'c', 'a', 't', 'a', 'l', 'o', 'g', '\n'};
+  std::vector<uint8_t> canonical, signature_der, message;
+  ASSERT_TRUE(CanonicalizeSmimeText(input, &canonical));
+  ASSERT_TRUE(
+      BuildSmimeSignedData(canonical, cert.get(), key.get(), &signature_der));
+  ASSERT_TRUE(WriteSmimeSignedMessage(canonical, signature_der, &message));
+
+  const uint8_t *der = signature_der.data();
+  bssl::UniquePtr<PKCS7> p7(
+      d2i_PKCS7(nullptr, &der, signature_der.size()));
+  ASSERT_TRUE(p7);
+  ASSERT_EQ(signature_der.data() + signature_der.size(), der);
+  ASSERT_TRUE(PKCS7_is_detached(p7.get()));
+  ASSERT_EQ(1u, sk_X509_num(p7->d.sign->cert));
+  STACK_OF(PKCS7_SIGNER_INFO) *signers = PKCS7_get_signer_info(p7.get());
+  ASSERT_EQ(1u, sk_PKCS7_SIGNER_INFO_num(signers));
+  PKCS7_SIGNER_INFO *signer = sk_PKCS7_SIGNER_INFO_value(signers, 0);
+
+  for (int nid : {NID_pkcs9_contentType, NID_pkcs9_signingTime,
+                  NID_pkcs9_messageDigest, NID_SMIMECapabilities}) {
+    SCOPED_TRACE(nid);
+    size_t count = 0;
+    for (size_t i = 0; i < sk_X509_ATTRIBUTE_num(signer->auth_attr); i++) {
+      X509_ATTRIBUTE *attr = sk_X509_ATTRIBUTE_value(signer->auth_attr, i);
+      if (OBJ_obj2nid(X509_ATTRIBUTE_get0_object(attr)) == nid) {
+        count++;
+      }
+    }
+    EXPECT_EQ(1u, count);
+  }
+
+  ASN1_TYPE *content_type =
+      PKCS7_get_signed_attribute(signer, NID_pkcs9_contentType);
+  ASSERT_TRUE(content_type);
+  ASSERT_EQ(V_ASN1_OBJECT, content_type->type);
+  EXPECT_EQ(NID_pkcs7_data, OBJ_obj2nid(content_type->value.object));
+  ASN1_TYPE *signing_time =
+      PKCS7_get_signed_attribute(signer, NID_pkcs9_signingTime);
+  ASSERT_TRUE(signing_time);
+  EXPECT_TRUE(ASN1_TIME_check(signing_time->value.asn1_string));
+  ASN1_TYPE *capabilities =
+      PKCS7_get_signed_attribute(signer, NID_SMIMECapabilities);
+  ASSERT_TRUE(capabilities);
+  EXPECT_EQ(V_ASN1_SEQUENCE, capabilities->type);
+
+  uint8_t expected_digest[EVP_MAX_MD_SIZE];
+  unsigned int expected_digest_len;
+  ASSERT_TRUE(EVP_Digest(canonical.data(), canonical.size(), expected_digest,
+                         &expected_digest_len, EVP_sha256(), nullptr));
+  ASN1_TYPE *digest =
+      PKCS7_get_signed_attribute(signer, NID_pkcs9_messageDigest);
+  ASSERT_TRUE(digest);
+  ASSERT_EQ(V_ASN1_OCTET_STRING, digest->type);
+  EXPECT_EQ(Bytes(expected_digest, expected_digest_len),
+            Bytes(digest->value.octet_string->data,
+                  digest->value.octet_string->length));
+
+  ParsedSmimeSignedMessage parsed;
+  ASSERT_TRUE(ParseSmimeSignedMessage(message, &parsed));
+  EXPECT_EQ(Bytes(canonical), Bytes(parsed.content));
+  bssl::UniquePtr<STACK_OF(X509)> certs(sk_X509_new_null());
+  ASSERT_TRUE(certs);
+  ASSERT_TRUE(X509_up_ref(cert.get()));
+  ASSERT_TRUE(sk_X509_push(certs.get(), cert.get()));
+  std::vector<uint8_t> verified;
+  ASSERT_TRUE(VerifySmimeSignedMessage(parsed, certs.get(), &verified));
+  EXPECT_EQ(Bytes(canonical), Bytes(verified));
+}
+OPENSSL_END_ALLOW_DEPRECATED
+
+TEST(SmimeTest, RejectsMismatchedSigningKey) {
+  bssl::UniquePtr<X509> cert;
+  bssl::UniquePtr<EVP_PKEY> key, other_key;
+  CreateAndSignX509Certificate(cert, &key);
+  bssl::UniquePtr<X509> other_cert;
+  CreateAndSignX509Certificate(other_cert, &other_key);
+  ASSERT_TRUE(cert);
+  ASSERT_TRUE(key);
+  ASSERT_TRUE(other_key);
+  std::vector<uint8_t> signature;
+  EXPECT_FALSE(BuildSmimeSignedData({}, cert.get(), other_key.get(),
+                                    &signature));
+  EXPECT_TRUE(signature.empty());
+}
+
+TEST(SmimeTest, SignRequiresExactForm) {
+  const args_list_t valid = {"-sign", "-signer", "cert", "-inkey", "key"};
+  const std::vector<std::pair<std::string, bool>> required = {
+      {"-sign", false}, {"-signer", true}, {"-inkey", true},
+  };
+  for (const auto &option : required) {
+    SCOPED_TRACE(option.first);
+    args_list_t args = valid;
+    auto it = std::find(args.begin(), args.end(), option.first);
+    ASSERT_NE(args.end(), it);
+    args.erase(it, it + (option.second ? 2 : 1));
+    EXPECT_EQ(kToolExitFailure, smimeTool(args));
+
+    args = valid;
+    auto pos = args.insert(args.end(), option.first);
+    if (option.second) {
+      auto original = std::find(valid.begin(), valid.end(), option.first);
+      args.insert(pos + 1, *(original + 1));
+    }
+    EXPECT_EQ(kToolExitFailure, smimeTool(args));
+  }
+
+  args_list_t args = valid;
+  args.push_back("unexpected");
+  EXPECT_EQ(kToolExitFailure, smimeTool(args));
+}
+
 TEST(SmimeTest, RejectsSignerDigestThatDisagreesWithMicalg) {
   bssl::UniquePtr<X509> cert;
   bssl::UniquePtr<EVP_PKEY> key;
@@ -284,8 +436,8 @@ TEST(SmimeTest, RejectsSignerDigestThatDisagreesWithMicalg) {
   ASSERT_TRUE(cert);
   ASSERT_TRUE(key);
   const std::string content = "PackageSigning catalog\r\n";
-  const std::string input =
-      BuildSignedMessage(cert.get(), key.get(), content, EVP_sha1());
+  const std::string input = BuildSignedMessageWithDigest(
+      cert.get(), key.get(), content, EVP_sha1());
   ASSERT_FALSE(input.empty());
 
   ParsedSmimeSignedMessage parsed;
@@ -564,6 +716,24 @@ TEST_F(SmimeComparisonTest, OpenSslSignsAwsLcVerifies) {
                        ShellEscape(cert_path_) +
                        " -nointern -noverify < " +
                        ShellEscape(signed_path_) + " > " +
+                       ShellEscape(verified_path_);
+  ASSERT_EQ(0, ExecuteCommandExitCode(verify));
+  EXPECT_EQ("test payload\r\n", ReadFileToString(verified_path_));
+}
+
+TEST_F(SmimeComparisonTest, AwsLcSignsOpenSslVerifies) {
+  std::string sign = ShellEscape(tool_) + " smime -sign -signer " +
+                     ShellEscape(cert_path_) + " -inkey " +
+                     ShellEscape(key_path_) + " < " +
+                     ShellEscape(in_path_) + " > " +
+                     ShellEscape(signed_path_);
+  ASSERT_EQ(0, ExecuteCommandExitCode(sign));
+
+  std::string verify = ShellEscape(openssl_) +
+                       " smime -verify -certfile " +
+                       ShellEscape(cert_path_) +
+                       " -nointern -noverify -in " +
+                       ShellEscape(signed_path_) + " -out " +
                        ShellEscape(verified_path_);
   ASSERT_EQ(0, ExecuteCommandExitCode(verify));
   EXPECT_EQ("test payload\r\n", ReadFileToString(verified_path_));
