@@ -506,76 +506,70 @@ static void ecp_nistz256_inv0_mod_ord(const EC_GROUP *group, EC_SCALAR *out,
   // table[i] stores a power of |in| corresponding to the matching enum value.
   enum {
     // The following indices specify the power in binary.
-    i_1 = 0,
-    i_10,
-    i_11,
-    i_101,
-    i_111,
-    i_1010,
-    i_1111,
-    i_10101,
-    i_101010,
-    i_101111,
+    i_10100 = 0,
+    i_11001,
+    i_110010,
+    i_1100101,
+    i_10010111,
+    i_1011110011,
+    i_1100000111,
+    i_10101001111,
+    i_101010101010101,
+    i_101011111100011,
     // The following indices specify 2^N-1, or N ones in a row.
-    i_x6,
-    i_x8,
     i_x16,
     i_x32
   };
-  BN_ULONG table[15][P256_LIMBS];
+  BN_ULONG table[12][P256_LIMBS];
+  BN_ULONG t[P256_LIMBS], x101[P256_LIMBS];
 
+  // This computes |in|^(n-2) with an addition chain of 253 squarings and 28
+  // multiplications (281 operations), compared to 254 squarings and 38
+  // multiplications (292 operations) for the chain from
   // https://briansmith.org/ecc-inversion-addition-chains-01#p256_scalar_inversion
+  // that was used previously. The chain is from
+  // https://github.com/verifyhash/p256-scalar-inv-281 (doi:10.5281/zenodo.25049167).
   //
-  // Even though this code path spares 12 squarings, 4.5%, and 13
-  // multiplications, 25%, the overall sign operation is not that much faster,
-  // not more that 2%. Most of the performance of this function comes from the
-  // scalar operations.
+  // Most of the cost of a signing operation is in the scalar multiplication, so
+  // the effect on the overall sign operation is small.
 
   // Pre-calculate powers.
-  OPENSSL_memcpy(table[i_1], in->words, P256_LIMBS * sizeof(BN_ULONG));
-
-  ecp_nistz256_ord_sqr_mont(table[i_10], table[i_1], 1);
-
-  ecp_nistz256_ord_mul_mont(table[i_11], table[i_1], table[i_10]);
-
-  ecp_nistz256_ord_mul_mont(table[i_101], table[i_11], table[i_10]);
-
-  ecp_nistz256_ord_mul_mont(table[i_111], table[i_101], table[i_10]);
-
-  ecp_nistz256_ord_sqr_mont(table[i_1010], table[i_101], 1);
-
-  ecp_nistz256_ord_mul_mont(table[i_1111], table[i_1010], table[i_101]);
-
-  ecp_nistz256_ord_sqr_mont(table[i_10101], table[i_1010], 1);
-  ecp_nistz256_ord_mul_mont(table[i_10101], table[i_10101], table[i_1]);
-
-  ecp_nistz256_ord_sqr_mont(table[i_101010], table[i_10101], 1);
-
-  ecp_nistz256_ord_mul_mont(table[i_101111], table[i_101010], table[i_101]);
-
-  ecp_nistz256_ord_mul_mont(table[i_x6], table[i_101010], table[i_10101]);
-
-  ecp_nistz256_ord_sqr_mont(table[i_x8], table[i_x6], 2);
-  ecp_nistz256_ord_mul_mont(table[i_x8], table[i_x8], table[i_11]);
-
-  ecp_nistz256_ord_sqr_mont(table[i_x16], table[i_x8], 8);
-  ecp_nistz256_ord_mul_mont(table[i_x16], table[i_x16], table[i_x8]);
-
-  ecp_nistz256_ord_sqr_mont(table[i_x32], table[i_x16], 16);
-  ecp_nistz256_ord_mul_mont(table[i_x32], table[i_x32], table[i_x16]);
+  ecp_nistz256_ord_sqr_mont(t, in->words, 2);                    // 100
+  ecp_nistz256_ord_mul_mont(x101, t, in->words);                 // 101
+  ecp_nistz256_ord_sqr_mont(table[i_10100], x101, 2);
+  ecp_nistz256_ord_mul_mont(table[i_11001], table[i_10100], x101);
+  ecp_nistz256_ord_sqr_mont(table[i_110010], table[i_11001], 1);
+  ecp_nistz256_ord_sqr_mont(t, table[i_110010], 1);              // 1100100
+  ecp_nistz256_ord_mul_mont(table[i_1100101], t, in->words);
+  ecp_nistz256_ord_mul_mont(table[i_10010111], table[i_1100101],
+                            table[i_110010]);
+  ecp_nistz256_ord_sqr_mont(t, table[i_10010111], 2);            // 1001011100
+  ecp_nistz256_ord_mul_mont(table[i_1011110011], t, table[i_10010111]);
+  ecp_nistz256_ord_mul_mont(table[i_1100000111], table[i_1011110011],
+                            table[i_10100]);
+  ecp_nistz256_ord_mul_mont(table[i_10101001111], table[i_1011110011], t);
+  ecp_nistz256_ord_sqr_mont(t, table[i_10101001111], 4);  // 101010011110000
+  ecp_nistz256_ord_mul_mont(table[i_101010101010101], t, table[i_1100101]);
+  ecp_nistz256_ord_mul_mont(table[i_101011111100011], t,
+                            table[i_1011110011]);
+  ecp_nistz256_ord_sqr_mont(t, table[i_101010101010101], 1);
+  ecp_nistz256_ord_mul_mont(table[i_x16], t, table[i_101010101010101]);
+  ecp_nistz256_ord_sqr_mont(t, table[i_x16], 16);
+  ecp_nistz256_ord_mul_mont(table[i_x32], t, table[i_x16]);
 
   // Compute |in| raised to the order-2.
   ecp_nistz256_ord_sqr_mont(out->words, table[i_x32], 64);
   ecp_nistz256_ord_mul_mont(out->words, out->words, table[i_x32]);
   static const struct {
     uint8_t p, i;
-  } kChain[27] = {{32, i_x32},    {6, i_101111}, {5, i_111},    {4, i_11},
-                  {5, i_1111},    {5, i_10101},  {4, i_101},    {3, i_101},
-                  {3, i_101},     {5, i_111},    {9, i_101111}, {6, i_1111},
-                  {2, i_1},       {5, i_1},      {6, i_1111},   {5, i_111},
-                  {4, i_111},     {5, i_111},    {5, i_101},    {3, i_11},
-                  {10, i_101111}, {2, i_11},     {5, i_11},     {5, i_11},
-                  {3, i_1},       {7, i_10101},  {6, i_1111}};
+  } kChain[16] = {{32, i_x32},           {11, i_10101001111},
+                  {5, i_1100000111},     {4, i_x16},
+                  {15, i_101010101010101}, {5, i_1100000111},
+                  {13, i_1011110011},    {7, i_1100101},
+                  {4, i_110010},         {8, i_1011110011},
+                  {9, i_10100},          {6, i_101011111100011},
+                  {6, i_10010111},       {14, i_101011111100011},
+                  {8, i_11001},          {13, i_10101001111}};
   for (size_t i = 0; i < OPENSSL_ARRAY_SIZE(kChain); i++) {
     ecp_nistz256_ord_sqr_mont(out->words, out->words, kChain[i].p);
     ecp_nistz256_ord_mul_mont(out->words, out->words, table[kChain[i].i]);
