@@ -20,26 +20,26 @@ setuptools.setup(
 
     install_requires=[
         # CDK dependencies.
-        "aws-cdk-lib==2.278.0",
+        "aws-cdk-lib==2.279.0",
         "constructs==10.8.1",
         # PyYAML is a YAML parser and emitter for Python. Used to read build_spec.yaml.
-        "pyyaml==6.0.4",
+        "pyyaml==6.0.5",
         # A formatter for Python code.
         "yapf==0.43.0",
         # Introduced by benchmark framework.
-        "boto3==1.44.10",
+        "boto3==1.45.8",
         # Introduced by Android Device Farm CI.
         "requests",
         "arnparse==0.0.2",
-        "urllib3==2.8.0"
+        "urllib3==2.8.1"
     ],
 
     extras_require={
         "autofix": [
             "docker==7.2.0",
             "pydantic==2.14.4",
-            "strands-agents==1.66.0",
-            "strands-harness==0.5.0",
+            "strands-agents==1.71.0",
+            "strands-harness==0.8.0",
         ],
     },
 
