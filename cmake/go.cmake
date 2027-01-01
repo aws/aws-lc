@@ -1,5 +1,8 @@
-if(NOT DISABLE_GO)
-find_program(GO_EXECUTABLE go)
+if(DISABLE_GO)
+  # Hide a GO_EXECUTABLE cached by an earlier configure or a parent project.
+  set(GO_EXECUTABLE "")
+else()
+  find_program(GO_EXECUTABLE go)
 endif()
 
 if(NOT GO_EXECUTABLE AND NOT DISABLE_GO)
