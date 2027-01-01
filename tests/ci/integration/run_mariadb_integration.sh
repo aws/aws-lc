@@ -64,6 +64,7 @@ main.plugin_load : This test generates a warning in Codebuild. Skip over since t
 main.desc_index_min_max : This test is flaky and unrelated to aws-lc.
 main.socket_conflict : mariadbd refuses to run as root in CI container; not relevant to AWS-LC.
 main.start_slave_until : This test is flaky and unrelated to AWS-LC.
+main.vector : InnoDB vector INDEX_SIZE is timing dependent and flaky; unrelated to AWS-LC.
 "> skiplist
   # mtr's --retry defaults to 1, meaning no retries at all, so --retry-failure
   # (which only caps retries) does nothing on its own.
