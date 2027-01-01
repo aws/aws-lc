@@ -40,7 +40,14 @@ Differences from OpenSSL: there is no HTTP responder (`-port`) and no outgoing r
 
 ### smime
 
-`smime` supports only `-encrypt -binary -aes256 -outform DER -in <input> -out <output>` with one PEM recipient certificate. It produces RSA-recipient PKCS#7 EnvelopedData encrypted with AES-256-CBC. Signing, verification, decryption, S/MIME framing, other ciphers, other output formats, stdin/stdout, and repeated options are not implemented.
+`smime` supports two bounded forms:
+
+- `-encrypt -binary -aes256 -outform DER -in <input> -out <output>` with one PEM recipient certificate produces RSA-recipient PKCS#7 EnvelopedData encrypted with AES-256-CBC.
+- `-verify -certfile <certificates> -nointern -noverify` reads detached `multipart/signed` S/MIME from stdin and writes the content to stdout only after its signature verifies against a certificate in `-certfile`.
+
+Verification accepts one SHA-256 signer, `application/pkcs7-signature` and the legacy `application/x-pkcs7-signature`, requires strict base64 and complete DER input, and rejects malformed or duplicate MIME headers and parts. Input is limited to 20 MiB, extracted content to 16 MiB, and signature DER to 1 MiB.
+
+Signing, decryption, opaque signed messages, certificate-chain verification, other encryption forms, and repeated options are not implemented.
 
 ### x509
 

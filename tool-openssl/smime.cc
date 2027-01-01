@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include <openssl/bio.h>
 #include <openssl/evp.h>
@@ -11,41 +12,39 @@
 #include <openssl/x509.h>
 
 #include "internal.h"
+#include "smime_util.h"
 
 static const argument_t kArguments[] = {
     {"-help", kBooleanArgument, "Display option summary"},
     {"-encrypt", kBooleanArgument, "Encrypt input"},
+    {"-verify", kBooleanArgument, "Verify signed input"},
     {"-binary", kBooleanArgument, "Treat input as binary"},
     {"-aes256", kBooleanArgument, "Encrypt with AES-256-CBC"},
+    {"-certfile", kOptionalArgument, "Verification certificates"},
+    {"-nointern", kBooleanArgument, "Ignore embedded signer certificates"},
+    {"-noverify", kBooleanArgument, "Skip certificate chain verification"},
     {"-in", kOptionalArgument, "Input file"},
     {"-out", kOptionalArgument, "Output file"},
     {"-outform", kOptionalArgument, "Output format"},
     {"", kOptionalArgument, "Recipient certificate"},
 };
 
-int smimeTool(const args_list_t &args) {
+static int EncryptSmime(
+    const ordered_args::ordered_args_map_t &parsed_args,
+    const args_list_t &extra_args) {
   using namespace ordered_args;
-  ordered_args_map_t parsed_args;
-  args_list_t extra_args;
-  if (!ParseOrderedKeyValueArguments(parsed_args, extra_args, args,
-                                     kArguments)) {
-    PrintUsage(kArguments);
-    return kToolExitFailure;
-  }
-
-  if (HasArgument(parsed_args, "-help")) {
-    PrintUsage(kArguments);
-    return kToolExitSuccess;
-  }
-
   std::string in_path, out_path, outform;
   GetLastString(&in_path, "-in", "", parsed_args);
   GetLastString(&out_path, "-out", "", parsed_args);
   GetLastString(&outform, "-outform", "", parsed_args);
 
   if (CountArgument(parsed_args, "-encrypt") != 1 ||
+      CountArgument(parsed_args, "-verify") != 0 ||
       CountArgument(parsed_args, "-binary") != 1 ||
       CountArgument(parsed_args, "-aes256") != 1 ||
+      CountArgument(parsed_args, "-certfile") != 0 ||
+      CountArgument(parsed_args, "-nointern") != 0 ||
+      CountArgument(parsed_args, "-noverify") != 0 ||
       CountArgument(parsed_args, "-in") != 1 ||
       CountArgument(parsed_args, "-out") != 1 ||
       CountArgument(parsed_args, "-outform") != 1 || in_path.empty() ||
@@ -70,9 +69,7 @@ int smimeTool(const args_list_t &args) {
   }
   cert.release();
 
-  bssl::UniquePtr<BIO> in(in_path.empty()
-                              ? BIO_new_fp(stdin, BIO_NOCLOSE)
-                              : BIO_new_file(in_path.c_str(), "rb"));
+  bssl::UniquePtr<BIO> in(BIO_new_file(in_path.c_str(), "rb"));
   if (in == nullptr) {
     fprintf(stderr, "Failed to open input\n");
     return kToolExitFailure;
@@ -98,4 +95,100 @@ int smimeTool(const args_list_t &args) {
   }
 
   return kToolExitSuccess;
+}
+
+static bssl::UniquePtr<STACK_OF(X509)> LoadCertificates(
+    const std::string &path) {
+  bssl::UniquePtr<BIO> input(BIO_new_file(path.c_str(), "r"));
+  bssl::UniquePtr<STACK_OF(X509_INFO)> infos(
+      input == nullptr
+          ? nullptr
+          : PEM_X509_INFO_read_bio(input.get(), nullptr, nullptr, nullptr));
+  bssl::UniquePtr<STACK_OF(X509)> certs(sk_X509_new_null());
+  if (infos == nullptr || certs == nullptr) {
+    return nullptr;
+  }
+  for (size_t i = 0; i < sk_X509_INFO_num(infos.get()); i++) {
+    X509 *cert = sk_X509_INFO_value(infos.get(), i)->x509;
+    if (cert != nullptr) {
+      if (!X509_up_ref(cert)) {
+        return nullptr;
+      }
+      if (!sk_X509_push(certs.get(), cert)) {
+        X509_free(cert);
+        return nullptr;
+      }
+    }
+  }
+  if (sk_X509_num(certs.get()) == 0) {
+    return nullptr;
+  }
+  return certs;
+}
+
+static int VerifySmime(
+    const ordered_args::ordered_args_map_t &parsed_args,
+    const args_list_t &extra_args) {
+  using namespace ordered_args;
+  std::string certfile;
+  GetLastString(&certfile, "-certfile", "", parsed_args);
+  if (CountArgument(parsed_args, "-verify") != 1 ||
+      CountArgument(parsed_args, "-encrypt") != 0 ||
+      CountArgument(parsed_args, "-certfile") != 1 || certfile.empty() ||
+      CountArgument(parsed_args, "-nointern") != 1 ||
+      CountArgument(parsed_args, "-noverify") != 1 ||
+      CountArgument(parsed_args, "-binary") != 0 ||
+      CountArgument(parsed_args, "-aes256") != 0 ||
+      CountArgument(parsed_args, "-in") != 0 ||
+      CountArgument(parsed_args, "-out") != 0 ||
+      CountArgument(parsed_args, "-outform") != 0 || !extra_args.empty()) {
+    fprintf(stderr,
+            "Only smime -verify -certfile CERT -nointern -noverify with "
+            "S/MIME input on stdin is supported\n");
+    return kToolExitFailure;
+  }
+
+  std::vector<uint8_t> input;
+  ParsedSmimeSignedMessage message;
+  if (!ReadSmimeInput(stdin, &input) ||
+      !ParseSmimeSignedMessage(input, &message)) {
+    fprintf(stderr, "Failed to parse S/MIME input\n");
+    return kToolExitFailure;
+  }
+
+  bssl::UniquePtr<STACK_OF(X509)> certs = LoadCertificates(certfile);
+  std::vector<uint8_t> verified;
+  if (certs == nullptr ||
+      !VerifySmimeSignedMessage(message, certs.get(), &verified)) {
+    fprintf(stderr, "Verification failure\n");
+    return kToolExitFailure;
+  }
+  if ((!verified.empty() &&
+       fwrite(verified.data(), 1, verified.size(), stdout) != verified.size()) ||
+      fflush(stdout) != 0) {
+    fprintf(stderr, "Failed to write verified content\n");
+    return kToolExitFailure;
+  }
+  fprintf(stderr, "Verification successful\n");
+  return kToolExitSuccess;
+}
+
+int smimeTool(const args_list_t &args) {
+  using namespace ordered_args;
+  ordered_args_map_t parsed_args;
+  args_list_t extra_args;
+  if (!ParseOrderedKeyValueArguments(parsed_args, extra_args, args,
+                                     kArguments)) {
+    PrintUsage(kArguments);
+    return kToolExitFailure;
+  }
+
+  if (HasArgument(parsed_args, "-help")) {
+    PrintUsage(kArguments);
+    return kToolExitSuccess;
+  }
+  if (HasArgument(parsed_args, "-verify")) {
+    return VerifySmime(parsed_args, extra_args);
+  }
+  return EncryptSmime(parsed_args, extra_args);
 }
