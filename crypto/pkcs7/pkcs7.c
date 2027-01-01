@@ -1017,6 +1017,155 @@ STACK_OF(PKCS7_RECIP_INFO) *PKCS7_get_recipient_info(PKCS7 *p7) {
   }
 }
 
+static size_t pkcs7_count_signed_attributes(const PKCS7_SIGNER_INFO *si,
+                                              int nid) {
+  size_t count = 0;
+  for (size_t i = 0; i < sk_X509_ATTRIBUTE_num(si->auth_attr); i++) {
+    X509_ATTRIBUTE *attr = sk_X509_ATTRIBUTE_value(si->auth_attr, i);
+    if (OBJ_obj2nid(X509_ATTRIBUTE_get0_object(attr)) == nid) {
+      count++;
+    }
+  }
+  return count;
+}
+
+static void pkcs7_remove_signed_attributes(PKCS7_SIGNER_INFO *si, int nid) {
+  for (size_t i = sk_X509_ATTRIBUTE_num(si->auth_attr); i > 0; i--) {
+    X509_ATTRIBUTE *attr = sk_X509_ATTRIBUTE_value(si->auth_attr, i - 1);
+    if (OBJ_obj2nid(X509_ATTRIBUTE_get0_object(attr)) == nid) {
+      X509_ATTRIBUTE_free(sk_X509_ATTRIBUTE_delete(si->auth_attr, i - 1));
+    }
+  }
+}
+
+static int pkcs7_add_message_digest(PKCS7_SIGNER_INFO *si,
+                                    const uint8_t *digest,
+                                    size_t digest_len) {
+  if (digest_len > INT_MAX) {
+    return 0;
+  }
+  ASN1_OCTET_STRING *value = ASN1_OCTET_STRING_new();
+  if (value == NULL ||
+      !ASN1_OCTET_STRING_set(value, digest, (int)digest_len)) {
+    ASN1_OCTET_STRING_free(value);
+    return 0;
+  }
+  X509_ATTRIBUTE *attr = X509_ATTRIBUTE_create(
+      NID_pkcs9_messageDigest, V_ASN1_OCTET_STRING, value);
+  if (attr == NULL) {
+    ASN1_OCTET_STRING_free(value);
+    return 0;
+  }
+  if (!sk_X509_ATTRIBUTE_push(si->auth_attr, attr)) {
+    X509_ATTRIBUTE_free(attr);
+    return 0;
+  }
+  return 1;
+}
+
+static int pkcs7_add_signing_time(PKCS7_SIGNER_INFO *si) {
+  const size_t count =
+      pkcs7_count_signed_attributes(si, NID_pkcs9_signingTime);
+  if (count > 1) {
+    return 0;
+  }
+  if (count == 1) {
+    ASN1_TYPE *value =
+        PKCS7_get_signed_attribute(si, NID_pkcs9_signingTime);
+    if (value == NULL ||
+        (value->type != V_ASN1_UTCTIME &&
+         value->type != V_ASN1_GENERALIZEDTIME) ||
+        !ASN1_TIME_check(value->value.asn1_string)) {
+      return 0;
+    }
+    return 1;
+  }
+
+  ASN1_TIME *value = X509_gmtime_adj(NULL, 0);
+  if (value == NULL) {
+    return 0;
+  }
+  const int type = value->type;
+  X509_ATTRIBUTE *attr =
+      X509_ATTRIBUTE_create(NID_pkcs9_signingTime, type, value);
+  if (attr == NULL) {
+    ASN1_TIME_free(value);
+    return 0;
+  }
+  if (!sk_X509_ATTRIBUTE_push(si->auth_attr, attr)) {
+    X509_ATTRIBUTE_free(attr);
+    return 0;
+  }
+  return 1;
+}
+
+static int pkcs7_sign_attributes(PKCS7_SIGNER_INFO *si,
+                                 EVP_MD_CTX *content_digest) {
+  uint8_t digest[EVP_MAX_MD_SIZE];
+  unsigned int digest_len;
+  uint8_t *attributes_der = NULL;
+  uint8_t *signature = NULL;
+  int ret = 0;
+
+  if (!EVP_DigestFinal_ex(content_digest, digest, &digest_len)) {
+    goto out;
+  }
+  pkcs7_remove_signed_attributes(si, NID_pkcs9_messageDigest);
+  if (!pkcs7_add_message_digest(si, digest, digest_len) ||
+      !pkcs7_add_signing_time(si)) {
+    goto out;
+  }
+
+  const int attributes_der_len = ASN1_item_i2d(
+      (ASN1_VALUE *)si->auth_attr, &attributes_der,
+      ASN1_ITEM_rptr(PKCS7_ATTR_SIGN));
+  const uint8_t *attributes_der_ptr = attributes_der;
+  STACK_OF(X509_ATTRIBUTE) *sorted_attributes =
+      attributes_der_len <= 0 || attributes_der == NULL
+          ? NULL
+          : (STACK_OF(X509_ATTRIBUTE) *)ASN1_item_d2i(
+                NULL, &attributes_der_ptr, attributes_der_len,
+                ASN1_ITEM_rptr(PKCS7_ATTR_VERIFY));
+  if (sorted_attributes == NULL ||
+      attributes_der_ptr != attributes_der + attributes_der_len) {
+    sk_X509_ATTRIBUTE_pop_free(sorted_attributes, X509_ATTRIBUTE_free);
+    goto out;
+  }
+  sk_X509_ATTRIBUTE_pop_free(si->auth_attr, X509_ATTRIBUTE_free);
+  si->auth_attr = sorted_attributes;
+
+  const int digest_nid = OBJ_obj2nid(si->digest_alg->algorithm);
+  const EVP_MD *md = EVP_get_digestbynid(digest_nid);
+  EVP_MD_CTX *signing_ctx = EVP_MD_CTX_new();
+  if (attributes_der_len <= 0 || attributes_der == NULL || md == NULL ||
+      signing_ctx == NULL ||
+      !EVP_DigestSignInit(signing_ctx, NULL, md, NULL, si->pkey) ||
+      !EVP_DigestSignUpdate(signing_ctx, attributes_der,
+                            attributes_der_len)) {
+    EVP_MD_CTX_free(signing_ctx);
+    goto out;
+  }
+
+  size_t signature_len = 0;
+  if (!EVP_DigestSignFinal(signing_ctx, NULL, &signature_len) ||
+      signature_len > INT_MAX ||
+      (signature = OPENSSL_malloc(signature_len)) == NULL ||
+      !EVP_DigestSignFinal(signing_ctx, signature, &signature_len)) {
+    EVP_MD_CTX_free(signing_ctx);
+    goto out;
+  }
+  EVP_MD_CTX_free(signing_ctx);
+  ASN1_STRING_set0(si->enc_digest, signature, (int)signature_len);
+  signature = NULL;
+  ret = 1;
+
+out:
+  OPENSSL_cleanse(digest, sizeof(digest));
+  OPENSSL_free(attributes_der);
+  OPENSSL_free(signature);
+  return ret;
+}
+
 int PKCS7_dataFinal(PKCS7 *p7, BIO *bio) {
   GUARD_PTR(p7);
   GUARD_PTR(bio);
@@ -1108,10 +1257,12 @@ int PKCS7_dataFinal(PKCS7 *p7, BIO *bio) {
       if (!EVP_MD_CTX_copy_ex(md_ctx_tmp, md_ctx)) {
         goto err;
       }
-      // We don't currently support signed attributes
       if (sk_X509_ATTRIBUTE_num(si->auth_attr) > 0) {
-        OPENSSL_PUT_ERROR(PKCS7, PKCS7_R_PKCS7_DATASIGN);
-        goto err;
+        if (!pkcs7_sign_attributes(si, md_ctx_tmp)) {
+          OPENSSL_PUT_ERROR(PKCS7, PKCS7_R_PKCS7_DATASIGN);
+          goto err;
+        }
+        continue;
       }
       unsigned char *abuf = NULL;
       unsigned int abuflen = EVP_PKEY_size(si->pkey);
