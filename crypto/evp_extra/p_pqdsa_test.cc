@@ -3070,6 +3070,32 @@ TEST(PQDSAParameterTest, ParsePrivateKeyInconsistentExamples) {
   OPENSSL_free(der_inconsistent);
 }
 
+// An |EVP_PKEY| of type |EVP_PKEY_PQDSA| with no key set fails cleanly in
+// |EVP_PKEY_sign| and |EVP_PKEY_verify|.
+TEST(PQDSAParameterTest, SignVerifyWithoutKey) {
+  bssl::UniquePtr<EVP_PKEY> pkey(EVP_PKEY_new());
+  ASSERT_TRUE(pkey);
+  ASSERT_TRUE(EVP_PKEY_set_type(pkey.get(), EVP_PKEY_PQDSA));
+  uint8_t digest[64] = {0}, sig[16] = {0};
+
+  bssl::UniquePtr<EVP_PKEY_CTX> ctx(EVP_PKEY_CTX_new(pkey.get(), nullptr));
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(EVP_PKEY_sign_init(ctx.get()));
+  size_t sig_len = 0;
+  EXPECT_FALSE(EVP_PKEY_sign(ctx.get(), nullptr, &sig_len, digest,
+                             sizeof(digest)));
+  EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EVP,
+                          EVP_R_OPERATON_NOT_INITIALIZED));
+
+  ctx.reset(EVP_PKEY_CTX_new(pkey.get(), nullptr));
+  ASSERT_TRUE(ctx);
+  ASSERT_TRUE(EVP_PKEY_verify_init(ctx.get()));
+  EXPECT_FALSE(EVP_PKEY_verify(ctx.get(), sig, sizeof(sig), digest,
+                               sizeof(digest)));
+  EXPECT_TRUE(ErrorEquals(ERR_get_error(), ERR_LIB_EVP,
+                          EVP_R_OPERATON_NOT_INITIALIZED));
+}
+
 // Writing |OPENSSL_ia32cap_P| from outside the module is not supported in
 // shared library or FIPS builds.
 #if defined(OPENSSL_X86_64) && !defined(OPENSSL_NO_ASM) && \

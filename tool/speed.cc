@@ -928,7 +928,16 @@ static bool SpeedDigestSignNID(const std::string &name, int nid,
 static bool SpeedDigestSign(const std::string &selected) {
   return SpeedDigestSignNID("MLDSA44", NID_MLDSA44, selected) &&
          SpeedDigestSignNID("MLDSA65", NID_MLDSA65, selected) &&
-         SpeedDigestSignNID("MLDSA87", NID_MLDSA87, selected);
+         SpeedDigestSignNID("MLDSA87", NID_MLDSA87, selected)
+#if AWSLC_API_VERSION > 38
+         && SpeedDigestSignNID("SLH-DSA-SHAKE-128s", NID_SLH_DSA_SHAKE_128s,
+                               selected) &&
+         SpeedDigestSignNID("SLH-DSA-SHAKE-192s", NID_SLH_DSA_SHAKE_192s,
+                            selected) &&
+         SpeedDigestSignNID("SLH-DSA-SHAKE-256s", NID_SLH_DSA_SHAKE_256s,
+                            selected)
+#endif
+      ;
 }
 #endif // AWSLC_API_VERSION > 31
 
