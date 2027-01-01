@@ -161,6 +161,24 @@ TEST(ObjTest, SLHDSANames) {
   }
 }
 
+// SLH-DSA and HashSLH-DSA signature algorithms are their own key types, with
+// no separate digest.
+TEST(ObjTest, SLHDSASignatureAlgorithms) {
+  for (int nid : {NID_SLH_DSA_SHAKE_128s, NID_SLH_DSA_SHAKE_192s,
+                  NID_SLH_DSA_SHAKE_256s, NID_SLH_DSA_SHAKE_128s_WITH_SHAKE128,
+                  NID_SLH_DSA_SHAKE_192s_WITH_SHAKE256,
+                  NID_SLH_DSA_SHAKE_256s_WITH_SHAKE256}) {
+    SCOPED_TRACE(nid);
+    int digest_nid, pkey_nid;
+    ASSERT_TRUE(OBJ_find_sigid_algs(nid, &digest_nid, &pkey_nid));
+    EXPECT_EQ(digest_nid, NID_undef);
+    EXPECT_EQ(pkey_nid, nid);
+    int sign_nid;
+    ASSERT_TRUE(OBJ_find_sigid_by_algs(&sign_nid, NID_undef, nid));
+    EXPECT_EQ(sign_nid, nid);
+  }
+}
+
 TEST(ObjTest, TestSignatureAlgorithms) {
   int digest_nid, pkey_nid;
   ASSERT_TRUE(OBJ_find_sigid_algs(NID_sha256WithRSAEncryption, &digest_nid,
