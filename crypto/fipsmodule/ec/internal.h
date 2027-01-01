@@ -124,6 +124,13 @@ void ec_scalar_from_montgomery(const EC_GROUP *group, EC_SCALAR *r,
 void ec_scalar_mul_montgomery(const EC_GROUP *group, EC_SCALAR *r,
                               const EC_SCALAR *a, const EC_SCALAR *b);
 
+#if defined(OPENSSL_AARCH64) && !defined(OPENSSL_NO_ASM)
+// Montgomery multiplication modulo the P-521 group order, R = 2^576. Inputs
+// must be canonical; the output is canonical and may alias either input.
+void ec_mul_montgomery_n521(BN_ULONG out[9], const BN_ULONG a[9],
+                            const BN_ULONG b[9]);
+#endif
+
 // ec_scalar_inv0_montgomery sets |r| to |a|^-1 where inputs and outputs are in
 // Montgomery form. If |a| is zero, |r| is set to zero.
 void ec_scalar_inv0_montgomery(const EC_GROUP *group, EC_SCALAR *r,

@@ -4,8 +4,10 @@
 #include <openssl/ec.h>
 #include <openssl/err.h>
 #include <openssl/mem.h>
+#include <openssl/nid.h>
 
 #include "internal.h"
+#include "p521_scalar.h"
 #include "../bn/internal.h"
 #include "../../internal.h"
 
@@ -107,12 +109,25 @@ void ec_scalar_select(const EC_GROUP *group, EC_SCALAR *out, BN_ULONG mask,
 
 void ec_scalar_to_montgomery(const EC_GROUP *group, EC_SCALAR *r,
                              const EC_SCALAR *a) {
+#if defined(EC_P521_SCALAR_NO_CARRY)
+  if (group->curve_name == NID_secp521r1) {
+    ec_mul_montgomery_n521(r->words, a->words, group->order.RR.d);
+    return;
+  }
+#endif
   const BIGNUM *order = &group->order.N;
   bn_to_montgomery_small(r->words, a->words, order->width, &group->order);
 }
 
 void ec_scalar_from_montgomery(const EC_GROUP *group, EC_SCALAR *r,
                                const EC_SCALAR *a) {
+#if defined(EC_P521_SCALAR_NO_CARRY)
+  if (group->curve_name == NID_secp521r1) {
+    static const BN_ULONG kOne[9] = {1};
+    ec_mul_montgomery_n521(r->words, a->words, kOne);
+    return;
+  }
+#endif
   const BIGNUM *order = &group->order.N;
   bn_from_montgomery_small(r->words, order->width, a->words, order->width,
                            &group->order);
@@ -120,6 +135,12 @@ void ec_scalar_from_montgomery(const EC_GROUP *group, EC_SCALAR *r,
 
 void ec_scalar_mul_montgomery(const EC_GROUP *group, EC_SCALAR *r,
                               const EC_SCALAR *a, const EC_SCALAR *b) {
+#if defined(EC_P521_SCALAR_NO_CARRY)
+  if (group->curve_name == NID_secp521r1) {
+    ec_mul_montgomery_n521(r->words, a->words, b->words);
+    return;
+  }
+#endif
   const BIGNUM *order = &group->order.N;
   bn_mod_mul_montgomery_small(r->words, a->words, b->words, order->width,
                               &group->order);
