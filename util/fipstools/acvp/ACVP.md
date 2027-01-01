@@ -139,6 +139,7 @@ The other commands are as follows. (Note that you only need to implement the com
 | SHA2-512/256/MCT     | Initial seed¹             | Digest  |
 | SHAKE-128/MCT        | Initial seed_, output len | Digest  |
 | SHAKE-256/MCT        | Initial seed_, output len | Digest  |
+| SRTPKDF              | key, salt, label, index, key derivation rate, output len | Session key |
 | SSHKDF/&lt;HASH&gt;/ivCli | k, h, sessionId, output len | initialIvClient |
 | SSHKDF/&lt;HASH&gt;/ivServ | k, h, sessionId, output len | initialIvServer |
 | SSHKDF/&lt;HASH&gt;/encryptCli | k, h, sessionId, output len | encryptionKeyClient |

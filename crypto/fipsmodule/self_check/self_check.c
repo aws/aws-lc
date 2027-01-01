@@ -3092,6 +3092,28 @@ static OPENSSL_NOINLINE int boringssl_self_test_fast(void) {
                   "KBKDF-CTR-HMAC-SHA-256 KAT")) {
     goto err;
   }
+
+  // SRTP KDF KAT from RFC 3711, Appendix B.3.
+  static const uint8_t kSRTPKDFKey[16] = {
+      0xe1, 0xf9, 0x7a, 0x0d, 0x3e, 0x01, 0x8b, 0xe0,
+      0xd6, 0x4f, 0xa3, 0x2c, 0x06, 0xde, 0x41, 0x39,
+  };
+  static const uint8_t kSRTPKDFSalt[SRTPKDF_SALT_LEN] = {
+      0x0e, 0xc6, 0x75, 0xad, 0x49, 0x8a, 0xfe,
+      0xeb, 0xb6, 0x96, 0x0b, 0x3a, 0xab, 0xe6,
+  };
+  static const uint8_t kSRTPKDFOutput[20] = {
+      0xce, 0xbe, 0x32, 0x1f, 0x6f, 0xf7, 0x71, 0x6b, 0x6f, 0xd4,
+      0xab, 0x49, 0xaf, 0x25, 0x6a, 0x15, 0x6d, 0x38, 0xba, 0xa4,
+  };
+  uint8_t srtpkdf_output[sizeof(kSRTPKDFOutput)];
+  if (!SRTPKDF(srtpkdf_output, sizeof(srtpkdf_output), kSRTPKDFKey,
+               sizeof(kSRTPKDFKey), kSRTPKDFSalt, sizeof(kSRTPKDFSalt),
+               SRTPKDF_LABEL_SRTP_AUTHENTICATION, /*index=*/0, /*kdr=*/0) ||
+      !check_test(kSRTPKDFOutput, srtpkdf_output, sizeof(kSRTPKDFOutput),
+                  "SRTPKDF KAT")) {
+    goto err;
+  }
   ret = 1;
 
 err:

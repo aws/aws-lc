@@ -2113,6 +2113,7 @@ AWS_LC_1.0 {
     SPAKE2_CTX_new;
     SPAKE2_generate_msg;
     SPAKE2_process_msg;
+    SRTPKDF;
     SSHKDF;
     SSKDF_digest;
     SSKDF_hmac;

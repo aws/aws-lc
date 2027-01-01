@@ -33,6 +33,7 @@
 {"Wrapper": "modulewrapper", "In": "vectors/KTS-IFC.bz2"},
 {"Wrapper": "modulewrapper", "In": "vectors/ACVP-AES-GCM-internal-IV.bz2"},
 {"Wrapper": "modulewrapper", "In": "vectors/kdf-components.bz2", "Out": "expected/kdf-components.bz2"},
+{"Wrapper": "modulewrapper", "In": "vectors/kdf-components-srtp.bz2", "Out": "expected/kdf-components-srtp.bz2"},
 {"Wrapper": "modulewrapper", "In": "vectors/RSA.bz2", "Out": "expected/RSA.bz2"},
 {"Wrapper": "modulewrapper", "In": "vectors/RSA-SigGen.bz2"},
 {"Wrapper": "modulewrapper", "In": "vectors/RSA-KeyGen.bz2"},

@@ -122,6 +122,7 @@
 #include "hkdf/hkdf.c"
 #include "hmac/hmac.c"
 #include "kdf/kbkdf.c"
+#include "kdf/srtpkdf.c"
 #include "kdf/sskdf.c"
 #include "kem/kem.c"
 #include "md5/md5.c"

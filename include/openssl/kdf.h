@@ -122,6 +122,30 @@ OPENSSL_EXPORT int KBKDF_ctr_hmac(uint8_t *out_key, size_t out_len,
                                   size_t secret_len, const uint8_t *info,
                                   size_t info_len);
 
+// The following defines are the valid |label| values for |SRTPKDF|.
+#define SRTPKDF_LABEL_SRTP_ENCRYPTION 0x00
+#define SRTPKDF_LABEL_SRTP_AUTHENTICATION 0x01
+#define SRTPKDF_LABEL_SRTP_SALT 0x02
+#define SRTPKDF_LABEL_SRTCP_ENCRYPTION 0x03
+#define SRTPKDF_LABEL_SRTCP_AUTHENTICATION 0x04
+#define SRTPKDF_LABEL_SRTCP_SALT 0x05
+
+// SRTPKDF_SALT_LEN is the valid |salt_len| for |SRTPKDF|.
+#define SRTPKDF_SALT_LEN 14
+
+// SRTPKDF derives |out_len| bytes of the SRTP session key |label| from the
+// master key |key| and master salt |salt|, as defined in Section 4.3 of RFC
+// 3711 and in RFC 6188. |index| is the packet index and |kdr| is the key
+// derivation rate, either zero or a power of two up to 2^24. It returns one on
+// success and zero on error.
+//
+// For AES-GCM (RFC 7714), append two zero bytes to the 12-byte master salt.
+//
+// SRTPKDF is only FIPS 140-3 Approved for use in SRTP.
+OPENSSL_EXPORT int SRTPKDF(uint8_t *out, size_t out_len, const uint8_t *key,
+                           size_t key_len, const uint8_t *salt, size_t salt_len,
+                           uint8_t label, uint64_t index, uint32_t kdr);
+
 // KDF support for EVP.
 
 
