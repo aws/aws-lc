@@ -2074,9 +2074,6 @@ void aesni_cbc_sha1_enc_avx(const void *inp, void *out, size_t blocks,
 void aesni_cbc_sha1_enc_shaext(const void *inp, void *out, size_t blocks,
                                const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
                                SHA_CTX *ctx, const void *in0);
-void aesni_cbc_sha256_enc_xop(const void *inp, void *out, size_t blocks,
-                              const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
-                              SHA256_CTX *ctx, const void *in0);
 void aesni_cbc_sha256_enc_avx(const void *inp, void *out, size_t blocks,
                               const AES_KEY *key, uint8_t iv[AES_BLOCK_SIZE],
                               SHA256_CTX *ctx, const void *in0);
@@ -2203,8 +2200,6 @@ TEST(AESCBCHMACSHA256Test, StitchArmsAgree) {
        CRYPTO_is_AVX2_capable() && CRYPTO_is_BMI1_capable() &&
            CRYPTO_is_BMI2_capable(),
        aesni_cbc_sha256_enc_avx2},
-      // XOP is permanently cleared in cpu_intel.c, so this never runs today.
-      {"xop", CRYPTO_is_AMD_XOP_support() != 0, aesni_cbc_sha256_enc_xop},
       {"shaext", CRYPTO_is_SHAEXT_capable() != 0, aesni_cbc_sha256_enc_shaext},
   };
 

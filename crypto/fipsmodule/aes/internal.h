@@ -82,8 +82,8 @@ OPENSSL_INLINE int hwaes_capable(void) {
 
 #if defined(HWAES)
 
-#if defined(OPENSSL_X86_64)
-// On x86-64 the key expansion comes in two flavours: "base" uses
+#if defined(OPENSSL_X86) || defined(OPENSSL_X86_64)
+// On x86 and x86-64 the key expansion comes in two flavours: "base" uses
 // |aeskeygenassist|, "alt" uses |aesenclast| and |pshufb|. The latter is faster
 // on parts with AVX, so the dispatch below picks between them.
 int aes_hw_set_encrypt_key_base(const uint8_t *user_key, int bits,
@@ -93,7 +93,7 @@ void aes_hw_encrypt_key_to_decrypt_key(AES_KEY *key);
 
 OPENSSL_INLINE int aes_hw_set_encrypt_key(const uint8_t *user_key, int bits,
                                           AES_KEY *key) {
-  if (CRYPTO_is_AVX_capable() && !CRYPTO_is_AMD_XOP_support()) {
+  if (CRYPTO_is_AVX_capable()) {
     return aes_hw_set_encrypt_key_alt(user_key, bits, key);
   }
   return aes_hw_set_encrypt_key_base(user_key, bits, key);
@@ -113,7 +113,7 @@ int aes_hw_set_encrypt_key(const uint8_t *user_key, const int bits,
                            AES_KEY *key);
 int aes_hw_set_decrypt_key(const uint8_t *user_key, const int bits,
                            AES_KEY *key);
-#endif  // OPENSSL_X86_64
+#endif  // OPENSSL_X86 || OPENSSL_X86_64
 
 void aes_hw_encrypt(const uint8_t *in, uint8_t *out, const AES_KEY *key);
 void aes_hw_decrypt(const uint8_t *in, uint8_t *out, const AES_KEY *key);

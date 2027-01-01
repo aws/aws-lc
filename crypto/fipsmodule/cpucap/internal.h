@@ -31,7 +31,7 @@ void OPENSSL_cpuid_setup(void);
 //     Bit 30 is used to indicate an Intel CPU
 //   Index 1:
 //     ECX for CPUID where EAX = 1
-//     Bit 11 is used to indicate AMD XOP support, not SDBG
+//     Bit 11 (SDBG) is always zero
 //   Index 2:
 //     EBX for CPUID where EAX = 7
 //   Index 3:
@@ -103,10 +103,6 @@ OPENSSL_INLINE int CRYPTO_is_AVX_capable(void) {
 
 OPENSSL_INLINE int CRYPTO_is_RDRAND_capable(void) {
   return (OPENSSL_ia32cap_get()[1] & (1u << 30)) != 0;
-}
-
-OPENSSL_INLINE int CRYPTO_is_AMD_XOP_support(void) {
-  return (OPENSSL_ia32cap_get()[1] & (1 << 11)) != 0;
 }
 
 // See Intel manual, volume 2A, table 3-8.
