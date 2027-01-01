@@ -2305,6 +2305,90 @@ TEST(CipherTest, DecryptUpdateWritesOnlyReportedBytes) {
   }
 }
 
+TEST(CipherTest, DecryptUpdateHonorsBufferBoundAfterPaddingToggle) {
+  static const uint8_t kCanary = 0xab;
+  uint8_t key[16] = {0};
+  uint8_t iv[16] = {0};
+  std::vector<uint8_t> plaintext(48);
+  for (size_t i = 0; i < plaintext.size(); i++) {
+    plaintext[i] = static_cast<uint8_t>(i);
+  }
+  std::vector<uint8_t> ciphertext(plaintext.size() + 16);
+
+  bssl::ScopedEVP_CIPHER_CTX encrypt_ctx;
+  ASSERT_TRUE(EVP_EncryptInit_ex(encrypt_ctx.get(), EVP_aes_128_cbc(), nullptr,
+                                 key, iv));
+  int output_len;
+  ASSERT_TRUE(EVP_EncryptUpdate(
+      encrypt_ctx.get(), ciphertext.data(), &output_len, plaintext.data(),
+      static_cast<int>(plaintext.size())));
+  int ciphertext_len = output_len;
+  ASSERT_TRUE(EVP_EncryptFinal_ex(encrypt_ctx.get(),
+                                  ciphertext.data() + ciphertext_len,
+                                  &output_len));
+  ciphertext_len += output_len;
+  ciphertext.resize(ciphertext_len);
+
+  bssl::ScopedEVP_CIPHER_CTX decrypt_ctx;
+  ASSERT_TRUE(EVP_DecryptInit_ex(decrypt_ctx.get(), EVP_aes_128_cbc(), nullptr,
+                                 key, iv));
+  std::vector<uint8_t> decrypted;
+  size_t offset = 0;
+  auto update = [&](size_t todo) {
+    std::vector<uint8_t> output(todo + 32, kCanary);
+    int len;
+    ASSERT_TRUE(EVP_DecryptUpdate(
+        decrypt_ctx.get(), output.data(), &len, ciphertext.data() + offset,
+        static_cast<int>(todo)));
+    ASSERT_GE(len, 0);
+    ASSERT_LE(static_cast<size_t>(len), output.size());
+    const size_t documented_bound = todo + 15;
+    EXPECT_LE(static_cast<size_t>(len), documented_bound);
+    for (size_t i = static_cast<size_t>(len); i < output.size(); i++) {
+      EXPECT_EQ(kCanary, output[i]);
+    }
+    decrypted.insert(decrypted.end(), output.begin(), output.begin() + len);
+    offset += todo;
+  };
+
+  update(16);
+  ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(decrypt_ctx.get(), 0));
+  update(15);
+  ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(decrypt_ctx.get(), 1));
+  update(2);
+  update(ciphertext.size() - offset);
+
+  uint8_t final_output[16];
+  ASSERT_TRUE(EVP_DecryptFinal_ex(decrypt_ctx.get(), final_output, &output_len));
+  decrypted.insert(decrypted.end(), final_output, final_output + output_len);
+  EXPECT_EQ(Bytes(plaintext), Bytes(decrypted));
+
+  std::vector<uint8_t> in_place = ciphertext;
+  OPENSSL_memset(in_place.data() + 48, kCanary, 16);
+  bssl::ScopedEVP_CIPHER_CTX in_place_ctx;
+  ASSERT_TRUE(EVP_DecryptInit_ex(in_place_ctx.get(), EVP_aes_128_cbc(),
+                                 nullptr, key, iv));
+  ASSERT_TRUE(EVP_DecryptUpdate(in_place_ctx.get(), in_place.data(),
+                                &output_len, in_place.data(), 16));
+  ASSERT_EQ(0, output_len);
+  ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(in_place_ctx.get(), 0));
+  ASSERT_TRUE(EVP_DecryptUpdate(in_place_ctx.get(), in_place.data() + 16,
+                                &output_len, in_place.data() + 16, 32));
+  ASSERT_EQ(32, output_len);
+  for (size_t i = 48; i < in_place.size(); i++) {
+    EXPECT_EQ(kCanary, in_place[i]);
+  }
+  std::vector<uint8_t> in_place_plaintext(in_place.begin() + 16,
+                                           in_place.begin() + 48);
+  ASSERT_TRUE(
+      EVP_DecryptFinal_ex(in_place_ctx.get(), final_output, &output_len));
+  ASSERT_EQ(16, output_len);
+  in_place_plaintext.insert(in_place_plaintext.end(), final_output,
+                            final_output + output_len);
+  EXPECT_EQ(Bytes(plaintext.data(), in_place_plaintext.size()),
+            Bytes(in_place_plaintext));
+}
+
 // |EVP_EncryptUpdate| and |EVP_EncryptFinal_ex| must also write exactly
 // |*out_len| bytes to |out|; |EVP_DecryptUpdate| relies on this to write the
 // withheld block into the fixed-size |ctx->final|. Ciphertext is pseudorandom,

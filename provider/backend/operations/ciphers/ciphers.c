@@ -217,7 +217,7 @@ int awslc_prov_be_cipher_update(void *ctx, unsigned char *out, size_t *out_len,
   if (out_size < required || (out == NULL && required != 0)) {
     return 0;
   }
-  if (in_len > 0) {
+  if (in_len > 0 && out != in) {
     written = awslc_prov_cipher_release_held(state, out);
   }
   while (in_len > 0) {

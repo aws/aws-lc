@@ -166,6 +166,25 @@ TEST_F(CipherTest, AcceptsUnpaddingMidDecryption) {
     EXPECT_EQ(plaintext_, Bytes(out.begin(), out.begin() + len));
   }
 
+  Bytes in_place = ciphertext_;
+  in_place.resize(ciphertext_.size() + 16);
+  ASSERT_TRUE(EVP_DecryptInit_ex2(ctx.get(), cipher.get(), key_.data(),
+                                  iv_.data(), nullptr));
+  ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(ctx.get(), 1));
+  int len = 0;
+  int n = 0;
+  ASSERT_TRUE(EVP_DecryptUpdate(ctx.get(), in_place.data(), &len,
+                                in_place.data(), 16));
+  ASSERT_EQ(0, len);
+  ASSERT_TRUE(EVP_CIPHER_CTX_set_padding(ctx.get(), 0));
+  ASSERT_TRUE(EVP_DecryptUpdate(ctx.get(), in_place.data() + 16, &n,
+                                in_place.data() + 16, 16));
+  len += n;
+  ASSERT_TRUE(EVP_DecryptFinal_ex(ctx.get(), in_place.data() + 16 + len, &n));
+  len += n;
+  EXPECT_EQ(plaintext_, Bytes(in_place.begin() + 16,
+                              in_place.begin() + 16 + len));
+
   Bytes padded;
   ASSERT_TRUE(Crypt(cipher.get(), 1, key_, iv_, plaintext_, 1, &padded));
   ASSERT_TRUE(EVP_DecryptInit_ex2(ctx.get(), cipher.get(), key_.data(),
