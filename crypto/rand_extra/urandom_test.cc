@@ -400,14 +400,14 @@ static void GetTrace(std::vector<Event> *out_trace, unsigned flags,
         urandom_not_ready_was_cleared = true;
       }
 
-      // ptrace always works with ill-defined "words", which appear to be 64-bit
-      // on x86-64. Since the ioctl result is a 32-bit int, do a
-      // read-modify-write to inject the answer.
-      const uintptr_t aligned_addr = ioctl_output_addr & ~7;
+      // ptrace always works with ill-defined "words", which are |long|: 64-bit
+      // on x86-64 and 32-bit on x32. Since the ioctl result is a 32-bit int,
+      // do a read-modify-write to inject the answer.
+      const uintptr_t aligned_addr = ioctl_output_addr & ~(sizeof(long) - 1);
       const uintptr_t offset = ioctl_output_addr - aligned_addr;
       union {
-        uint64_t word;
-        uint8_t bytes[8];
+        long word;
+        uint8_t bytes[sizeof(long)];
       } u;
       u.word = ptrace(PTRACE_PEEKDATA, child_pid,
                       reinterpret_cast<void *>(aligned_addr), nullptr);
