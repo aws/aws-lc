@@ -1943,6 +1943,162 @@ TEST_P(KEMBothFormatTest, TrailingDataAfterChoiceRejected) {
   }
 }
 
+// Re-encodes a PKCS#8 |der| as OneAsymmetricKey (version 1) with an optional
+// [1] IMPLICIT BIT STRING publicKey carrying |pubkey_bytes| verbatim.
+static bool ReencodeKEMPkcs8V2(const uint8_t *der, size_t der_len,
+                               const std::vector<uint8_t> *pubkey_bytes,
+                               std::vector<uint8_t> *out,
+                                 uint64_t out_version = 1 /* PKCS8_VERSION_TWO */) {
+  CBS pkcs8, algorithm, private_key;
+  uint64_t version = 0;
+  CBS_init(&pkcs8, der, der_len);
+  if (!CBS_get_asn1(&pkcs8, &pkcs8, CBS_ASN1_SEQUENCE) ||
+      !CBS_get_asn1_uint64(&pkcs8, &version) ||
+      !CBS_get_asn1_element(&pkcs8, &algorithm, CBS_ASN1_SEQUENCE) ||
+      !CBS_get_asn1(&pkcs8, &private_key, CBS_ASN1_OCTETSTRING)) {
+    return false;
+  }
+
+  bssl::ScopedCBB cbb;
+  CBB seq, pk, pub;
+  if (!CBB_init(cbb.get(), der_len + (pubkey_bytes ? pubkey_bytes->size() : 0) + 32) ||
+      !CBB_add_asn1(cbb.get(), &seq, CBS_ASN1_SEQUENCE) ||
+      !CBB_add_asn1_uint64(&seq, out_version) ||
+      !CBB_add_bytes(&seq, CBS_data(&algorithm), CBS_len(&algorithm)) ||
+      !CBB_add_asn1(&seq, &pk, CBS_ASN1_OCTETSTRING) ||
+      !CBB_add_bytes(&pk, CBS_data(&private_key), CBS_len(&private_key))) {
+    return false;
+  }
+  if (pubkey_bytes != nullptr) {
+    if (!CBB_add_asn1(&seq, &pub, CBS_ASN1_CONTEXT_SPECIFIC | 1) ||
+        !CBB_add_bytes(&pub, pubkey_bytes->data(), pubkey_bytes->size())) {
+      return false;
+    }
+  }
+  uint8_t *buf = nullptr;
+  size_t buf_len = 0;
+  if (!CBB_flush(cbb.get()) || !CBB_finish(cbb.get(), &buf, &buf_len)) {
+    return false;
+  }
+  out->assign(buf, buf + buf_len);
+  OPENSSL_free(buf);
+  return true;
+}
+
+TEST_P(KEMBothFormatTest, PKCS8V2PublicKeyValidation) {
+  const KEMBothFormatTestVector &test = GetParam();
+
+  const struct {
+    const char *name;
+    const char *pem_str;
+  } kFormats[] = {
+      {"seed", test.seed_pem_str},
+      {"expandedKey", test.expanded_pem_str},
+      {"both", test.both_pem_str},
+  };
+
+  for (const auto &fmt : kFormats) {
+    SCOPED_TRACE(fmt.name);
+
+    uint8_t *der = nullptr;
+    long der_len = 0;
+    ASSERT_TRUE(PEM_to_DER(fmt.pem_str, &der, &der_len));
+    bssl::UniquePtr<uint8_t> free_der(der);
+
+    CBS base_cbs;
+    CBS_init(&base_cbs, der, der_len);
+    bssl::UniquePtr<EVP_PKEY> base_pkey(EVP_parse_private_key(&base_cbs));
+    ASSERT_TRUE(base_pkey);
+
+    size_t raw_pub_len = 0;
+    ASSERT_TRUE(EVP_PKEY_get_raw_public_key(base_pkey.get(), nullptr, &raw_pub_len));
+    std::vector<uint8_t> raw_pub(raw_pub_len);
+    ASSERT_TRUE(EVP_PKEY_get_raw_public_key(base_pkey.get(), raw_pub.data(),
+                                            &raw_pub_len));
+
+    // 1. PKCS#8 v2 without [1] publicKey succeeds.
+    std::vector<uint8_t> v2_no_pub;
+    ASSERT_TRUE(ReencodeKEMPkcs8V2(der, der_len, nullptr, &v2_no_pub));
+    CBS cbs;
+    CBS_init(&cbs, v2_no_pub.data(), v2_no_pub.size());
+    bssl::UniquePtr<EVP_PKEY> pkey_no_pub(EVP_parse_private_key(&cbs));
+    ASSERT_TRUE(pkey_no_pub);
+    EXPECT_EQ(EVP_PKEY_cmp(base_pkey.get(), pkey_no_pub.get()), 1);
+
+    // 2. PKCS#8 v2 with valid matching [1] publicKey succeeds.
+    ASSERT_GT(raw_pub.size(), 1u);
+    std::vector<uint8_t> valid_bitstring(1 + raw_pub.size(), 0x00);
+    OPENSSL_memcpy(valid_bitstring.data() + 1, raw_pub.data(), raw_pub.size());
+    std::vector<uint8_t> v2_valid;
+    ASSERT_TRUE(ReencodeKEMPkcs8V2(der, der_len, &valid_bitstring, &v2_valid));
+    CBS_init(&cbs, v2_valid.data(), v2_valid.size());
+    bssl::UniquePtr<EVP_PKEY> pkey_valid(EVP_parse_private_key(&cbs));
+    ASSERT_TRUE(pkey_valid);
+    EXPECT_EQ(EVP_PKEY_cmp(base_pkey.get(), pkey_valid.get()), 1);
+
+    // 3. Invalid [1] publicKey variants must all fail with EVP_R_DECODE_ERROR.
+    auto expect_invalid_pub = [&](const char *label,
+                                  const std::vector<uint8_t> &bad_pub) {
+      SCOPED_TRACE(label);
+      std::vector<uint8_t> v2_bad;
+      ASSERT_TRUE(ReencodeKEMPkcs8V2(der, der_len, &bad_pub, &v2_bad));
+      ERR_clear_error();
+      CBS bad_cbs;
+      CBS_init(&bad_cbs, v2_bad.data(), v2_bad.size());
+      bssl::UniquePtr<EVP_PKEY> bad_pkey(EVP_parse_private_key(&bad_cbs));
+      EXPECT_FALSE(bad_pkey);
+      uint32_t err = ERR_get_error();
+      EXPECT_EQ(ERR_GET_LIB(err), ERR_LIB_EVP);
+      EXPECT_EQ(ERR_GET_REASON(err), EVP_R_DECODE_ERROR);
+      ERR_clear_error();
+    };
+
+    expect_invalid_pub("empty BIT STRING", {});
+    expect_invalid_pub("padding byte only", {0x00});
+
+    std::vector<uint8_t> mutated(valid_bitstring.size());
+    OPENSSL_memcpy(mutated.data(), valid_bitstring.data(), valid_bitstring.size());
+    mutated[0] = 0x01;
+    expect_invalid_pub("non-zero padding 0x01", mutated);
+
+    mutated[0] = 0xff;
+    expect_invalid_pub("non-zero padding 0xff", mutated);
+    mutated[0] = 0x00;
+
+    mutated[1] ^= 0x01;
+    expect_invalid_pub("mismatched first byte", mutated);
+    mutated[1] ^= 0x01;
+
+    mutated.back() ^= 0x80;
+    expect_invalid_pub("mismatched last byte", mutated);
+    mutated.back() ^= 0x80;
+
+    mutated.pop_back();
+    expect_invalid_pub("truncated public key", mutated);
+
+    mutated.push_back(valid_bitstring.back());
+    mutated.push_back(0x00);
+    expect_invalid_pub("overlong public key", mutated);
+
+    // 4. PKCS#8 v1 (version 0) carrying [1] publicKey must be rejected.
+    {
+      SCOPED_TRACE("version 0 with [1] publicKey");
+      std::vector<uint8_t> v1_with_pub;
+      ASSERT_TRUE(ReencodeKEMPkcs8V2(der, der_len, &valid_bitstring, &v1_with_pub,
+                            0 /* PKCS8_VERSION_ONE */));
+      ERR_clear_error();
+      CBS bad_cbs;
+      CBS_init(&bad_cbs, v1_with_pub.data(), v1_with_pub.size());
+      bssl::UniquePtr<EVP_PKEY> bad_pkey(EVP_parse_private_key(&bad_cbs));
+      EXPECT_FALSE(bad_pkey);
+      uint32_t err = ERR_get_error();
+      EXPECT_EQ(ERR_GET_LIB(err), ERR_LIB_EVP);
+      EXPECT_EQ(ERR_GET_REASON(err), EVP_R_DECODE_ERROR);
+      ERR_clear_error();
+    }
+  }
+}
+
 // Re-encodes |der| with a third OCTET STRING appended inside the |both|
 // SEQUENCE, so the CHOICE element itself is well-formed and complete but its
 // contents carry trailing data.

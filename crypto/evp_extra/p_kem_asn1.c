@@ -207,6 +207,7 @@ static int kem_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key,
   // |key| is checked rather than left to the caller because
   // |EVP_parse_private_key| does not re-examine |key| after this returns.
 
+  int ret = 0;
   if (CBS_peek_asn1_tag(key, CBS_ASN1_CONTEXT_SPECIFIC)) {
     // Case 1: seed [0] OCTET STRING
     CBS seed;
@@ -221,7 +222,7 @@ static int kem_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key,
       return 0;
     }
 
-    return KEM_KEY_set_raw_keypair_from_seed(out->pkey.kem_key, &seed);
+    ret = KEM_KEY_set_raw_keypair_from_seed(out->pkey.kem_key, &seed);
   } else if (CBS_peek_asn1_tag(key, CBS_ASN1_OCTETSTRING)) {
     // Case 2: expandedKey OCTET STRING
     CBS expanded_key;
@@ -239,8 +240,8 @@ static int kem_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key,
     // |KEM_KEY_set_raw_expanded_secret_key| recovers the public key embedded in
     // the expanded key and validates the pair. Section 8 defers to FIPS 203
     // section 7.3, which requires a hash check before an expanded key is used.
-    return KEM_KEY_set_raw_expanded_secret_key(out->pkey.kem_key,
-                                               CBS_data(&expanded_key));
+    ret = KEM_KEY_set_raw_expanded_secret_key(out->pkey.kem_key,
+                                              CBS_data(&expanded_key));
   } else if (CBS_peek_asn1_tag(key, CBS_ASN1_SEQUENCE)) {
     // Case 3: both SEQUENCE {seed, expandedKey}
     CBS sequence, seed, expanded_key;
@@ -260,12 +261,32 @@ static int kem_priv_decode(EVP_PKEY *out, CBS *oid, CBS *params, CBS *key,
 
     // |KEM_KEY_set_raw_keypair_from_both| performs the seed consistency check
     // required by section 8 and rejects inconsistent key pairs.
-    return KEM_KEY_set_raw_keypair_from_both(out->pkey.kem_key, &seed,
-                                             &expanded_key);
+    ret = KEM_KEY_set_raw_keypair_from_both(out->pkey.kem_key, &seed,
+                                            &expanded_key);
   } else {
     OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
     return 0;
   }
+
+  if (!ret) {
+    return 0;
+  }
+
+  if (pubkey != NULL) {
+    // RFC 5958 OneAsymmetricKey publicKey [1] is an IMPLICIT BIT STRING; the
+    // leading octet encodes unused bits and must be 0 for byte-aligned ML-KEM
+    // public keys.
+    uint8_t padding = 0;
+    if (!CBS_get_u8(pubkey, &padding) || padding != 0 ||
+        out->pkey.kem_key->public_key == NULL ||
+        !CBS_mem_equal(pubkey, out->pkey.kem_key->public_key,
+                       out->pkey.kem_key->kem->public_key_len)) {
+      OPENSSL_PUT_ERROR(EVP, EVP_R_DECODE_ERROR);
+      return 0;
+    }
+  }
+
+  return 1;
 }
 
 static int kem_priv_encode(CBB *out, const EVP_PKEY *pkey) {
