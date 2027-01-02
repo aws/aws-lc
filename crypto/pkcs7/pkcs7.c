@@ -1329,10 +1329,7 @@ static BIO *pkcs7_data_decode(PKCS7 *p7, EVP_PKEY *pkey, X509 *pcert) {
     case NID_pkcs7_enveloped:
       rsk = p7->d.enveloped->recipientinfo;
       enc_alg = p7->d.enveloped->enc_data->algorithm;
-      if (enc_alg == NULL || enc_alg->parameter == NULL ||
-          enc_alg->parameter->type != V_ASN1_OCTET_STRING ||
-          enc_alg->parameter->value.octet_string == NULL ||
-          enc_alg->algorithm == NULL) {
+      if (enc_alg == NULL || enc_alg->algorithm == NULL) {
         OPENSSL_PUT_ERROR(PKCS7, ERR_R_PKCS7_LIB);
         goto err;
       }
@@ -1362,6 +1359,27 @@ static BIO *pkcs7_data_decode(PKCS7 *p7, EVP_PKEY *pkey, X509 *pcert) {
 
   if ((cipher_bio = BIO_new(BIO_f_cipher())) == NULL) {
     OPENSSL_PUT_ERROR(PKCS7, ERR_R_BIO_LIB);
+    goto err;
+  }
+
+  EVP_CIPHER_CTX *evp_ctx = NULL;
+  if (!BIO_get_cipher_ctx(cipher_bio, &evp_ctx) ||
+      !EVP_CipherInit_ex(evp_ctx, cipher, NULL, NULL, NULL, 0)) {
+    goto err;
+  }
+  const int expected_iv_len = EVP_CIPHER_CTX_iv_length(evp_ctx);
+  ASN1_OCTET_STRING *iv_parameter = NULL;
+  if (enc_alg->parameter != NULL) {
+    if (enc_alg->parameter->type != V_ASN1_OCTET_STRING ||
+        enc_alg->parameter->value.octet_string == NULL) {
+      OPENSSL_PUT_ERROR(PKCS7, ERR_R_PKCS7_LIB);
+      goto err;
+    }
+    iv_parameter = enc_alg->parameter->value.octet_string;
+  }
+  if ((iv_parameter == NULL && expected_iv_len != 0) ||
+      (iv_parameter != NULL && iv_parameter->length != expected_iv_len)) {
+    OPENSSL_PUT_ERROR(PKCS7, ERR_R_PKCS7_LIB);
     goto err;
   }
 
@@ -1425,20 +1443,12 @@ static BIO *pkcs7_data_decode(PKCS7 *p7, EVP_PKEY *pkey, X509 *pcert) {
   // Clear any decryption errors to minimize behavioral difference under MMA
   ERR_clear_error();
 
-  EVP_CIPHER_CTX *evp_ctx = NULL;
-  if (!BIO_get_cipher_ctx(cipher_bio, &evp_ctx) ||
-      !EVP_CipherInit_ex(evp_ctx, cipher, NULL, NULL, NULL, 0)) {
-    goto err;
-  }
-  const int expected_iv_len = EVP_CIPHER_CTX_iv_length(evp_ctx);
-  if (enc_alg->parameter->value.octet_string->length != expected_iv_len) {
-    OPENSSL_PUT_ERROR(PKCS7, ERR_R_PKCS7_LIB);
-    goto err;
-  }
   uint8_t iv[EVP_MAX_IV_LENGTH];
-  OPENSSL_memcpy(iv, enc_alg->parameter->value.octet_string->data,
-                 expected_iv_len);
-  if (!EVP_CipherInit_ex(evp_ctx, NULL, NULL, NULL, iv, 0)) {
+  if (expected_iv_len > 0) {
+    OPENSSL_memcpy(iv, iv_parameter->data, expected_iv_len);
+  }
+  if (!EVP_CipherInit_ex(evp_ctx, NULL, NULL, NULL,
+                         expected_iv_len > 0 ? iv : NULL, 0)) {
     goto err;
   }
   // Get the key length from cipher context so we don't condition on |cek_len|

@@ -1755,6 +1755,28 @@ TEST(PKCS7Test, TestEnveloped) {
   ASSERT_EQ(pt_len, (size_t)BIO_read(bio.get(), decrypted, sizeof(decrypted)));
   EXPECT_EQ(Bytes(buf, pt_len), Bytes(decrypted, pt_len));
 
+  X509_ALGOR *enc_alg = p7->d.enveloped->enc_data->algorithm;
+  ASSERT_TRUE(enc_alg->parameter);
+  ASN1_TYPE_free(enc_alg->parameter);
+  enc_alg->parameter = nullptr;
+  bio.reset(BIO_new(BIO_s_mem()));
+  EXPECT_FALSE(PKCS7_decrypt(p7.get(), rsa_pkey.get(), rsa_x509.get(),
+                             bio.get(), /*flags*/ 0));
+  ERR_clear_error();
+
+  bio.reset(BIO_new_mem_buf(buf, pt_len));
+  p7.reset(
+      PKCS7_encrypt(certs.get(), bio.get(), EVP_aes_128_ecb(), /*flags*/ 0));
+  ASSERT_TRUE(p7);
+  EXPECT_EQ(nullptr, p7->d.enveloped->enc_data->algorithm->parameter);
+  bio.reset(BIO_new(BIO_s_mem()));
+  EXPECT_TRUE(PKCS7_decrypt(p7.get(), rsa_pkey.get(), rsa_x509.get(), bio.get(),
+                            /*flags*/ 0));
+  EXPECT_EQ(pt_len, BIO_pending(bio.get()));
+  OPENSSL_cleanse(decrypted, sizeof(decrypted));
+  ASSERT_EQ(pt_len, (size_t)BIO_read(bio.get(), decrypted, sizeof(decrypted)));
+  EXPECT_EQ(Bytes(buf, pt_len), Bytes(decrypted, pt_len));
+
   // no certs provided for decryption
   bio.reset(BIO_new_mem_buf(buf, pt_len));
   p7.reset(
