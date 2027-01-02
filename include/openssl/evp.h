@@ -295,6 +295,10 @@ OPENSSL_EXPORT int EVP_PKEY_get_raw_public_key(const EVP_PKEY *pkey,
 // operation will be written to |*pctx|; this can be used to set alternative
 // signing options.
 //
+// If |ctx| already has an |EVP_PKEY_CTX|, from an earlier call or from
+// |EVP_MD_CTX_set_pkey_ctx|, |pkey| may be NULL to restart the operation with
+// that context's key.
+//
 // For single-shot signing algorithms which do not use a pre-hash, such as
 // Ed25519, or when using ML-DSA in non pre-hash mode, |type| should be NULL.
 // The |EVP_MD_CTX| itself is unused but is present so the API is uniform.
@@ -351,6 +355,10 @@ OPENSSL_EXPORT int EVP_DigestSign(EVP_MD_CTX *ctx, uint8_t *out_sig,
 // |EVP_MD_CTX_init|. If |pctx| is not NULL, the |EVP_PKEY_CTX| of the signing
 // operation will be written to |*pctx|; this can be used to set alternative
 // signing options.
+//
+// If |ctx| already has an |EVP_PKEY_CTX|, from an earlier call or from
+// |EVP_MD_CTX_set_pkey_ctx|, |pkey| may be NULL to restart the operation with
+// that context's key.
 //
 // For single-shot signing algorithms which do not use a pre-hash, such as
 // Ed25519, or when using ML-DSA in non pre-hash mode, |type| should be NULL.
