@@ -37,14 +37,36 @@ struct X509_name_entry_st {
   int set;
 } /* X509_NAME_ENTRY */;
 
-// we always keep X509_NAMEs in 2 forms.
+// An |X509_NAME| keeps its entries, its DER encoding and its canonical encoding
+// (see |x509_name_get_canon|).
 struct X509_name_st {
   STACK_OF(X509_NAME_ENTRY) *entries;
   int modified;  // true if 'bytes' needs to be built
   BUF_MEM *bytes;
-  unsigned char *canon_enc;
+  // canon_enc is NULL or the |canon_enclen| bytes of the canonical encoding.
+  // In a name that is not modified, it is computed on first use and may be
+  // set concurrently by several threads, so it is only read and set with
+  // |CRYPTO_atomic_load_ptr| and |CRYPTO_atomic_compare_exchange_ptr| there.
+  // Use |x509_name_get_canon| rather than reading it directly.
+  void *canon_enc;
+  // canon_enclen is the length of the canonical encoding. It is set when the
+  // name is parsed or re-encoded, before the name can be shared, and is valid
+  // whenever |modified| is zero, even if |canon_enc| is NULL.
   int canon_enclen;
 } /* X509_NAME */;
+
+// x509_name_get_canon returns the canonical encoding of |name|, which is
+// |name->canon_enclen| bytes long, or NULL on error. Callers must re-encode a
+// modified name (|i2d_X509_NAME|) first. If the encoding is not yet cached, it
+// is computed and published so that concurrent callers on the same unmodified
+// name are safe; see the implementation for the ordering contract. The result
+// is valid until |name| is modified or freed.
+OPENSSL_EXPORT const uint8_t *x509_name_get_canon(const X509_NAME *name);
+
+// x509_name_peek_canon behaves like |x509_name_get_canon| but returns NULL,
+// without building it or adding to the error queue, if the canonical encoding
+// is not already cached.
+const uint8_t *x509_name_peek_canon(const X509_NAME *name);
 
 struct x509_attributes_st {
   ASN1_OBJECT *object;

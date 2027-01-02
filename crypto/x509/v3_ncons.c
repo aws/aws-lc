@@ -682,8 +682,15 @@ static int nc_dn(X509_NAME *nm, X509_NAME *base, int excluding) {
   if (base->modified && i2d_X509_NAME(base, NULL) < 0) {
     return X509_V_ERR_OUT_OF_MEM;
   }
+  // The canonical encodings are built on first use. |nc_dn_may_match| reads the
+  // cached pointers, which are set once these calls succeed.
+  const uint8_t *base_canon = x509_name_get_canon(base);
+  const uint8_t *nm_canon = x509_name_get_canon(nm);
+  if (base_canon == NULL || nm_canon == NULL) {
+    return X509_V_ERR_OUT_OF_MEM;
+  }
   if (base->canon_enclen <= nm->canon_enclen &&
-      OPENSSL_memcmp(base->canon_enc, nm->canon_enc, base->canon_enclen) == 0) {
+      OPENSSL_memcmp(base_canon, nm_canon, base->canon_enclen) == 0) {
     return X509_V_OK;
   }
   // An excluded subtree must fail closed where the comparison above cannot be
