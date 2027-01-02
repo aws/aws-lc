@@ -24,7 +24,9 @@ None yet.
 
 ## Key Encapsulation Mechanisms (`OSSL_OP_KEM`)
 
-None yet.
+| Family | Variants |
+|---|---|
+| ML-KEM | `ML-KEM-512`, `ML-KEM-768`, `ML-KEM-1024` |
 
 ## Key Derivation Functions (`OSSL_OP_KDF`)
 
@@ -38,6 +40,7 @@ None yet.
 
 | Family | Variants |
 |---|---|
+| ML-KEM | `ML-KEM-512`, `ML-KEM-768`, `ML-KEM-1024` |
 | RSA | `RSA`, `RSA-PSS` |
 
 ## Message Authentication Codes (`OSSL_OP_MAC`)
