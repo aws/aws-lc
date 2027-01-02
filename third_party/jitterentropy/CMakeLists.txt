@@ -50,11 +50,21 @@ else()
     endif()
 endif()
 
+# Rename jent_* to awslc_jent_* so the bundled copy cannot clash with a system
+# libjitterentropy; see awslc_jent_symbols.h. It is force-included first so a
+# BORINGSSL_PREFIX build then prefixes the renamed names.
+set(JITTER_RENAME_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/awslc_jent_symbols.h")
+if(MSVC)
+  set(JITTER_ENETROPY_PREFIX_INCLUDE "/FI \"${JITTER_RENAME_HEADER}\"")
+else()
+  set(JITTER_ENETROPY_PREFIX_INCLUDE "--include=\"${JITTER_RENAME_HEADER}\"")
+endif()
+
 if(BORINGSSL_PREFIX)
   if(MSVC)
-    set(JITTER_ENETROPY_PREFIX_INCLUDE "/FI \"${PROJECT_BINARY_DIR}/symbol_prefix_include/openssl/boringssl_prefix_symbols.h\"")
+    set(JITTER_ENETROPY_PREFIX_INCLUDE "${JITTER_ENETROPY_PREFIX_INCLUDE} /FI \"${PROJECT_BINARY_DIR}/symbol_prefix_include/openssl/boringssl_prefix_symbols.h\"")
   else()
-    set(JITTER_ENETROPY_PREFIX_INCLUDE "--include=\"${PROJECT_BINARY_DIR}/symbol_prefix_include/openssl/boringssl_prefix_symbols.h\"")
+    set(JITTER_ENETROPY_PREFIX_INCLUDE "${JITTER_ENETROPY_PREFIX_INCLUDE} --include=\"${PROJECT_BINARY_DIR}/symbol_prefix_include/openssl/boringssl_prefix_symbols.h\"")
   endif()
 endif()
 

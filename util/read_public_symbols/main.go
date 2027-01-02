@@ -162,6 +162,7 @@ type deps struct {
 	preprocessInternal    func(publicHeaders, otherInternalHeaders, internalHeaders []string, includeDir, sourceRoot string, isCxx bool, extraDefines []string) (string, error)
 	loadDynSyms           func(path string) (map[string]struct{}, error)
 	scanExtraMacros       func(headerPath string) []extractedSymbol
+	loadSymbolRenames     func(dir string) (map[string]string, error)
 	stderr                io.Writer
 }
 
@@ -173,6 +174,7 @@ func prodDeps() deps {
 		preprocessInternal:    runInternalPreprocessor,
 		loadDynSyms:           loadDynSyms,
 		scanExtraMacros:       scanExtraExportMacros,
+		loadSymbolRenames:     loadSymbolRenames,
 		stderr:                os.Stderr,
 	}
 }
@@ -397,9 +399,22 @@ func run(cfg config, d deps) ([]symbolEntry, error) {
 				}
 			}
 
-			// Regex fallback for third-party headers.
+			// Regex fallback for third-party headers. The raw scan sees the
+			// names as written in the header, so apply any renames defined in
+			// the directory (e.g. third_party/jitterentropy/awslc_jent_symbols.h
+			// maps jent_* to awslc_jent_*) to get the names the library exports.
+			var renames map[string]string
+			if d.loadSymbolRenames != nil {
+				renames, err = d.loadSymbolRenames(filepath.Join(absSourceRoot, intDir.name))
+				if err != nil {
+					return nil, fmt.Errorf("loading symbol renames for %s: %w", intDir.name, err)
+				}
+			}
 			for _, h := range intDir.headers {
 				for _, sym := range d.scanExtraMacros(h) {
+					if to, ok := renames[sym.name]; ok {
+						sym.name = to
+					}
 					if _, exists := internalSeen[sym.name]; !exists {
 						internalSeen[sym.name] = sym
 					}
@@ -562,6 +577,40 @@ func scanExtraExportMacrosContent(content string) []extractedSymbol {
 		}
 	}
 	return results
+}
+
+// renameRE matches an object-like macro that renames one identifier to
+// another, e.g. "#define jent_read_entropy awslc_jent_read_entropy".
+var renameRE = regexp.MustCompile(`(?m)^[ \t]*#[ \t]*define[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*$`)
+
+// parseSymbolRenames returns the identifier-to-identifier macros in content.
+func parseSymbolRenames(content string) map[string]string {
+	renames := make(map[string]string)
+	for _, m := range renameRE.FindAllStringSubmatch(content, -1) {
+		renames[m[1]] = m[2]
+	}
+	return renames
+}
+
+// loadSymbolRenames collects identifier-to-identifier macros from every header
+// under dir. They are applied only to symbols found by the extraExportMacros
+// regex fallback, which, unlike the preprocessor path, does not expand macros.
+func loadSymbolRenames(dir string) (map[string]string, error) {
+	headers, err := findHeaders(dir)
+	if err != nil {
+		return nil, err
+	}
+	renames := make(map[string]string)
+	for _, h := range headers {
+		data, err := os.ReadFile(h)
+		if err != nil {
+			return nil, err
+		}
+		for from, to := range parseSymbolRenames(string(data)) {
+			renames[from] = to
+		}
+	}
+	return renames, nil
 }
 
 // findHeadersFS returns all .h files under the root of fsys, sorted.

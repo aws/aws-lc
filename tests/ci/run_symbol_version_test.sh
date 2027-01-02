@@ -278,6 +278,27 @@ check_symbol "${LIBCRYPTO_SO}" "RSA_new" "${SYMBOL_VERSION}"
 check_symbol "${LIBSSL_SO}" "SSL_CTX_new" "${SYMBOL_VERSION}"
 check_symbol "${LIBSSL_SO}" "SSL_new" "${SYMBOL_VERSION}"
 
+# Test 5b: The bundled CPU Jitter RNG must not export upstream jent_* names.
+# A system libjitterentropy exports the same names unversioned, and an
+# unversioned definition satisfies a versioned reference, so any overlap lets
+# the two copies interpose on each other. third_party/jitterentropy/
+# awslc_jent_symbols.h renames them to awslc_jent_*; a jent_* symbol here means
+# a re-import added a function that header does not cover yet.
+print_test "Bundled jitterentropy symbols are renamed"
+
+leaked_jent=$(nm -D --defined-only "${LIBCRYPTO_SO}" | awk '$3 ~ /^jent_/ { print $3 }')
+if [[ -z "${leaked_jent}" ]]; then
+  print_pass "libcrypto exports no jent_* symbols"
+else
+  print_fail "libcrypto exports upstream jitterentropy names; add them to third_party/jitterentropy/awslc_jent_symbols.h:"
+  echo "${leaked_jent}" | sed 's/^/  /'
+fi
+if nm -D --defined-only "${LIBCRYPTO_SO}" | grep -q ' awslc_jent_read_entropy@@'; then
+  check_symbol "${LIBCRYPTO_SO}" "awslc_jent_read_entropy" "${SYMBOL_VERSION}"
+else
+  print_info "awslc_jent_read_entropy not exported (CPU Jitter disabled?); skipping"
+fi
+
 # Test 6: Link test program
 if [[ -d "${INCLUDE_DIR}" ]]; then
   print_test "Test linking against versioned libraries"

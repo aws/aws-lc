@@ -1001,6 +1001,72 @@ func TestRun_InternalDirs(t *testing.T) {
 	}
 }
 
+func TestParseSymbolRenames(t *testing.T) {
+	content := `#ifndef X_H
+#define X_H
+#define jent_read_entropy awslc_jent_read_entropy
+  #  define jent_version   awslc_jent_version
+#define JENT_FLAG 1
+#define jent_macro(x) other(x)
+#define jent_two a b
+#endif
+`
+	got := parseSymbolRenames(content)
+	want := map[string]string{
+		"jent_read_entropy": "awslc_jent_read_entropy",
+		"jent_version":      "awslc_jent_version",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("parseSymbolRenames = %v, want %v", got, want)
+	}
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("renames[%q] = %q, want %q", k, got[k], v)
+		}
+	}
+}
+
+// Symbols found by the extraExportMacros regex fallback get the directory's
+// renames applied; preprocessor-extracted symbols are already expanded.
+func TestRun_InternalDirsExtraMacroRenames(t *testing.T) {
+	d := testDeps("", "")
+	d.findHeadersWithExport = func(dir string) ([]string, error) {
+		if strings.HasSuffix(dir, "jitter") {
+			return []string{dir + "/jent.h"}, nil
+		}
+		return nil, nil
+	}
+	d.scanExtraMacros = func(_ string) []extractedSymbol {
+		return []extractedSymbol{{name: "jent_read_entropy"}, {name: "jent_unrenamed"}}
+	}
+	d.loadSymbolRenames = func(dir string) (map[string]string, error) {
+		if !strings.HasSuffix(dir, "jitter") {
+			t.Errorf("loadSymbolRenames called with %q", dir)
+		}
+		return map[string]string{"jent_read_entropy": "awslc_jent_read_entropy"}, nil
+	}
+
+	cfg := config{
+		includeDir:   "/fake/include",
+		targetSets:   [][]string{nil},
+		internalDirs: []string{"jitter"},
+		sourceRoot:   "/fake",
+	}
+	entries, err := run(cfg, d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.name)
+	}
+	sort.Strings(names)
+	want := []string{"awslc_jent_read_entropy", "jent_unrenamed"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Errorf("run() = %v, want %v", names, want)
+	}
+}
+
 func TestRun_InternalDirsCxx(t *testing.T) {
 	cOutput := marker + " int public_func(void);"
 	d := testDeps(cOutput, cOutput)
