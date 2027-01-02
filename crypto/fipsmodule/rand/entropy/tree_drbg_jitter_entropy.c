@@ -83,7 +83,8 @@ struct tree_jitter_drbg_t {
   // generation_number caches the UBE generation number.
   uint64_t generation_number;
 
-  // ube_protection denotes whether this object is protected from UBEs.
+  // ube_protection denotes whether this object is protected from UBEs. It is
+  // cleared if UBE detection becomes permanently unavailable.
   uint8_t ube_protection;
 
   // Jitter entropy state. NULL if not the per-process seed DRBG.
@@ -161,9 +162,19 @@ static int tree_jitter_check_drbg_must_reseed(
   struct tree_jitter_drbg_t *tree_jitter_drbg) {
 
   uint64_t current_generation_number = 0;
-  if (CRYPTO_get_ube_generation_number(&current_generation_number) == 1 &&
-      current_generation_number != tree_jitter_drbg->generation_number) {
-    tree_jitter_drbg->generation_number = current_generation_number;
+  if (CRYPTO_get_ube_generation_number(&current_generation_number) == 1) {
+    if (current_generation_number != tree_jitter_drbg->generation_number) {
+      tree_jitter_drbg->generation_number = current_generation_number;
+      return 1;
+    }
+  } else if (CRYPTO_ube_detection_unavailable() != 1) {
+    // Only this read failed, so we cannot rule out a UBE.
+    return 1;
+  } else if (tree_jitter_drbg->ube_protection == 1) {
+    // Detection was lost after |tree_jitter_drbg| was seeded. A UBE could have
+    // occurred before that, so reseed once. From then on, treat the DRBG as if
+    // detection had never been supported.
+    tree_jitter_drbg->ube_protection = 0;
     return 1;
   }
 
@@ -256,6 +267,8 @@ static void tree_jitter_initialize_once(void) {
   tree_jitter_drbg_global->max_generate_calls = TREE_JITTER_GLOBAL_DRBG_MAX_GENERATE;
   tree_jitter_drbg_global->reseed_calls_since_initialization = 0;
   uint64_t current_generation_number = 0;
+  tree_jitter_drbg_global->ube_protection =
+    CRYPTO_ube_detection_unavailable() == 1 ? 0 : 1;
   if (CRYPTO_get_ube_generation_number(&current_generation_number) != 1) {
     tree_jitter_drbg_global->generation_number = 0;
   } else {
@@ -310,11 +323,11 @@ int tree_jitter_initialize(struct entropy_source_t *entropy_source) {
   tree_jitter_drbg->is_global = 0;
   tree_jitter_drbg->max_generate_calls = TREE_JITTER_THREAD_DRBG_MAX_GENERATE;
   uint64_t current_generation_number = 0;
+  tree_jitter_drbg->ube_protection =
+    CRYPTO_ube_detection_unavailable() == 1 ? 0 : 1;
   if (CRYPTO_get_ube_generation_number(&current_generation_number) != 1) {
-    tree_jitter_drbg->ube_protection = 0;
     tree_jitter_drbg->generation_number = 0;
   } else {
-    tree_jitter_drbg->ube_protection = 1;
     tree_jitter_drbg->generation_number = current_generation_number;
   }
 

@@ -429,14 +429,61 @@ More information on this can be found in [INCORPORATING.md](/INCORPORATING.md).
 # VM UBE Detection
 
 A VMM can snapshot, clone, and restore VMs. AWS-LC supports VM UBE-type
-uniqueness breaking event detection on Linux using SysGenID
-(https://lkml.org/lkml/2021/3/8/677). This mechanism is used for security
-hardening. If a SysGenID interface is not found, then the mechanism is ignored.
+uniqueness breaking event detection on Linux. This mechanism is used for
+security hardening. Two backends are supported:
+
+- **vmclock** (preferred) via `/dev/vmclock0`, following the
+  [vmclock specification](https://uapi-group.org/specifications/specs/vmclock/).
+- **SysGenID** (fallback) via `/dev/sysgenid`
+  (https://lkml.org/lkml/2021/3/8/677).
+
+At initialization AWS-LC prefers vmclock: if `/dev/vmclock0` is present and
+usable it is used, otherwise AWS-LC falls back to `/dev/sysgenid`. If neither
+interface is found, the mechanism is ignored.
 
 ## VM UBE Prerequisites
 
 VM snapshots taken on active hosts can potentially be unsafe to use.
 See "Snapshot Safety Prerequisites" here: https://lkml.org/lkml/2021/3/8/677
+
+The process must be able to open and map the selected device read-only.
+Configure device permissions accordingly, and for containers the corresponding
+device access rules. A root-only `/dev/vmclock0` is not usable by an
+unprivileged process; AWS-LC will try SysGenID instead.
+
+## VM Clones and the Guest Kernel RNG
+
+VM UBE detection triggers DRBG reseeds. It does not affect which entropy source
+is used.
+
+The vmclock counter can change before the guest kernel has reseeded its RNG. In
+that window, clones that reseed only from the operating system can reach the same
+DRBG state and produce matching output until their next reseed. This affects
+builds with `DISABLE_CPU_JITTER_ENTROPY=ON` (the default for non-FIPS builds) on
+CPUs without RDRAND or RNDR. On CPUs that support either instruction, AWS-LC
+also mixes its output into every randomness request.
+
+To add an entropy source that is independent of the kernel RNG on such hosts,
+build with `-DDISABLE_CPU_JITTER_ENTROPY=OFF`.
+
+## Testing VM UBE Detection
+
+The device nodes are not generally available in build/test environments, so
+each backend can be pointed at a regular file that stands in for its device
+node:
+
+- `-DTEST_SYSGENID_PATH=<file>` exercises the SysGenID backend.
+- `-DTEST_VMCLOCK_PATH=<file>` exercises the vmclock backend.
+
+Setting either option enables VM UBE test mode. Because vmclock is preferred at
+runtime, enabling both in a single build only exercises vmclock; to exercise the
+SysGenID path (including the vmclock-to-SysGenID fallback), build with
+`-DTEST_SYSGENID_PATH` alone. The CI scripts under `tests/ci/` build each backend
+in a separate configuration for this reason.
+
+Note this covers the fallback when vmclock is *absent*, not the rejection of a
+present-but-invalid or inaccessible vmclock while a valid SysGenID is available;
+that two-backend case is not currently exercised.
 
 # FIPS Mode
 
