@@ -84,6 +84,29 @@ TEST(DHTest, Basic) {
   EXPECT_GE(key1.size(), 4u);
 }
 
+TEST(DHTest, ParamsDupPreservesPrivateLength) {
+  bssl::UniquePtr<DH> params(DH_new_by_nid(NID_ffdhe2048));
+  ASSERT_TRUE(params);
+  ASSERT_TRUE(DH_set_length(params.get(), 224));
+
+  bssl::UniquePtr<DH> copy(DHparams_dup(params.get()));
+  ASSERT_TRUE(copy);
+  EXPECT_EQ(params->priv_length, copy->priv_length);
+
+  uint8_t *params_der = nullptr;
+  int params_der_len = i2d_DHparams(params.get(), &params_der);
+  ASSERT_GT(params_der_len, 0);
+  bssl::UniquePtr<uint8_t> free_params_der(params_der);
+
+  uint8_t *copy_der = nullptr;
+  int copy_der_len = i2d_DHparams(copy.get(), &copy_der);
+  ASSERT_GT(copy_der_len, 0);
+  bssl::UniquePtr<uint8_t> free_copy_der(copy_der);
+
+  ASSERT_EQ(params_der_len, copy_der_len);
+  EXPECT_EQ(Bytes(params_der, params_der_len), Bytes(copy_der, copy_der_len));
+}
+
 // The following parameters are taken from RFC 5114, section 2.2. This is not a
 // safe prime. Do not use these parameters.
 static const uint8_t kRFC5114_2048_224P[] = {
