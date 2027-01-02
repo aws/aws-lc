@@ -3025,6 +3025,28 @@ TEST(ASN1Test, MissingRequiredField) {
   }
 }
 
+struct OPTIONAL_SEQUENCE {
+  STACK_OF(ASN1_INTEGER) *seq;
+};
+
+DECLARE_ASN1_FUNCTIONS(OPTIONAL_SEQUENCE)
+ASN1_SEQUENCE(OPTIONAL_SEQUENCE) = {
+    ASN1_SEQUENCE_OF_OPT(OPTIONAL_SEQUENCE, seq, ASN1_INTEGER),
+} ASN1_SEQUENCE_END(OPTIONAL_SEQUENCE)
+IMPLEMENT_ASN1_FUNCTIONS(OPTIONAL_SEQUENCE)
+
+TEST(ASN1Test, EmptyOptionalSequenceIsEncodedWhenPresent) {
+  std::unique_ptr<OPTIONAL_SEQUENCE, decltype(&OPTIONAL_SEQUENCE_free)> obj(
+      OPTIONAL_SEQUENCE_new(), OPTIONAL_SEQUENCE_free);
+  ASSERT_TRUE(obj);
+  ASSERT_EQ(nullptr, obj->seq);
+  obj->seq = sk_ASN1_INTEGER_new_null();
+  ASSERT_TRUE(obj->seq);
+
+  static const uint8_t kExpected[] = {0x30, 0x02, 0x30, 0x00};
+  TestSerialize(obj.get(), i2d_OPTIONAL_SEQUENCE, kExpected);
+}
+
 struct BOOLEANS {
   ASN1_BOOLEAN required;
   ASN1_BOOLEAN optional;

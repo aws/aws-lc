@@ -43,6 +43,18 @@ OPENSSL_EXPORT int OPENSSL_gmtime_diff(int *out_days, int *out_secs,
 
 // Internal ASN1 structures and functions: not for application use
 
+#define AWSLC_ASN1_TFLG_OMIT_EMPTY (1u << 11)
+
+#define AWSLC_ASN1_SEQUENCE_OF_OPT_NONEMPTY(stname, field, type) \
+  ASN1_EX_TYPE(ASN1_TFLG_SEQUENCE_OF | ASN1_TFLG_OPTIONAL |     \
+                   AWSLC_ASN1_TFLG_OMIT_EMPTY,                   \
+               0, stname, field, type)
+
+#define AWSLC_ASN1_EXP_SEQUENCE_OF_OPT_NONEMPTY(stname, field, type, tag) \
+  ASN1_EXP_EX(stname, field, type, tag,                                      \
+              ASN1_TFLG_SEQUENCE_OF | ASN1_TFLG_OPTIONAL |                   \
+                  AWSLC_ASN1_TFLG_OMIT_EMPTY)
+
 // These are used internally in the ASN1_OBJECT to keep track of
 // whether the names and data need to be free()ed
 #define ASN1_OBJECT_FLAG_DYNAMIC 0x01          // internal use

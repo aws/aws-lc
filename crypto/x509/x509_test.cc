@@ -5347,6 +5347,145 @@ static bssl::UniquePtr<X509_EXTENSION> MakeUnknownExtension(bool critical) {
   return MakeExtensionWithData(obj.get(), critical, kNull);
 }
 
+template <typename T, typename I2D>
+static std::vector<uint8_t> EncodeDER(T *value, I2D i2d) {
+  uint8_t *der = nullptr;
+  int len = i2d(value, &der);
+  EXPECT_GT(len, 0) << ERR_error_string(ERR_peek_last_error(), nullptr);
+  std::vector<uint8_t> ret;
+  if (len > 0) {
+    ret.assign(der, der + len);
+  }
+  OPENSSL_free(der);
+  return ret;
+}
+
+TEST(X509Test, DeleteLastExtensionOmitsExtensions) {
+  bssl::UniquePtr<EVP_PKEY> key = PrivateKeyFromPEM(kP256Key);
+  ASSERT_TRUE(key);
+  bssl::UniquePtr<X509> cert =
+      MakeTestCert("Root", "Leaf", key.get(), /*is_ca=*/false);
+  ASSERT_TRUE(cert);
+  ASSERT_EQ(1, X509_get_ext_count(cert.get()));
+  ASSERT_TRUE(X509_sign(cert.get(), key.get(), EVP_sha256()));
+  std::vector<uint8_t> cert_with_extension = EncodeDER(cert.get(), i2d_X509);
+  const uint8_t *inp = cert_with_extension.data();
+  bssl::UniquePtr<X509> parsed_cert(
+      d2i_X509(nullptr, &inp, cert_with_extension.size()));
+  ASSERT_TRUE(parsed_cert);
+  EXPECT_EQ(1, X509_get_ext_count(parsed_cert.get()));
+
+  const STACK_OF(X509_EXTENSION) *extensions =
+      X509_get0_extensions(cert.get());
+  ASSERT_TRUE(extensions);
+  bssl::UniquePtr<X509_EXTENSION> deleted(X509_delete_ext(cert.get(), 0));
+  ASSERT_TRUE(deleted);
+  ASSERT_EQ(extensions, X509_get0_extensions(cert.get()));
+  EXPECT_EQ(0u, sk_X509_EXTENSION_num(extensions));
+  ASSERT_TRUE(X509_sign(cert.get(), key.get(), EVP_sha256()));
+  std::vector<uint8_t> cert_tbs_without_extensions =
+      EncodeDER(cert.get(), i2d_re_X509_tbs);
+  std::vector<uint8_t> cert_without_extensions =
+      EncodeDER(cert.get(), i2d_X509);
+  inp = cert_without_extensions.data();
+  parsed_cert.reset(
+      d2i_X509(nullptr, &inp, cert_without_extensions.size()));
+  ASSERT_TRUE(parsed_cert);
+  EXPECT_EQ(nullptr, X509_get0_extensions(parsed_cert.get()));
+
+  ASSERT_TRUE(X509_add_ext(cert.get(), deleted.get(), /*loc=*/-1));
+  extensions = X509_get0_extensions(cert.get());
+  ASSERT_TRUE(extensions);
+  ASSERT_TRUE(X509_add1_ext_i2d(cert.get(), NID_basic_constraints, nullptr,
+                                /*crit=*/0, X509V3_ADD_DELETE));
+  EXPECT_EQ(extensions, X509_get0_extensions(cert.get()));
+  EXPECT_EQ(0u, sk_X509_EXTENSION_num(extensions));
+  EXPECT_EQ(Bytes(cert_tbs_without_extensions),
+            Bytes(EncodeDER(cert.get(), i2d_re_X509_tbs)));
+
+  bssl::UniquePtr<X509_CRL> crl(
+      MakeTestCRL(cert.get(), key.get(), /*idp_uri=*/nullptr, {}));
+  ASSERT_TRUE(crl);
+  ASSERT_TRUE(X509_CRL_add_ext(crl.get(), deleted.get(), /*loc=*/-1));
+  ASSERT_TRUE(X509_CRL_sign(crl.get(), key.get(), EVP_sha256()));
+  std::vector<uint8_t> crl_with_extension = EncodeDER(crl.get(), i2d_X509_CRL);
+  inp = crl_with_extension.data();
+  bssl::UniquePtr<X509_CRL> parsed_crl(
+      d2i_X509_CRL(nullptr, &inp, crl_with_extension.size()));
+  ASSERT_TRUE(parsed_crl);
+  EXPECT_EQ(1, X509_CRL_get_ext_count(parsed_crl.get()));
+  extensions = X509_CRL_get0_extensions(crl.get());
+  ASSERT_TRUE(extensions);
+  deleted.reset(X509_CRL_delete_ext(crl.get(), 0));
+  ASSERT_TRUE(deleted);
+  ASSERT_EQ(extensions, X509_CRL_get0_extensions(crl.get()));
+  EXPECT_EQ(0u, sk_X509_EXTENSION_num(extensions));
+  std::vector<uint8_t> crl_tbs_without_extensions =
+      EncodeDER(crl.get(), i2d_re_X509_CRL_tbs);
+  ASSERT_TRUE(X509_CRL_sign(crl.get(), key.get(), EVP_sha256()));
+  std::vector<uint8_t> crl_without_extensions =
+      EncodeDER(crl.get(), i2d_X509_CRL);
+  inp = crl_without_extensions.data();
+  parsed_crl.reset(
+      d2i_X509_CRL(nullptr, &inp, crl_without_extensions.size()));
+  ASSERT_TRUE(parsed_crl);
+  EXPECT_EQ(nullptr, X509_CRL_get0_extensions(parsed_crl.get()));
+
+  ASSERT_TRUE(X509_CRL_add_ext(crl.get(), deleted.get(), /*loc=*/-1));
+  extensions = X509_CRL_get0_extensions(crl.get());
+  ASSERT_TRUE(extensions);
+  ASSERT_TRUE(X509_CRL_add1_ext_i2d(crl.get(), NID_basic_constraints, nullptr,
+                                    /*crit=*/0, X509V3_ADD_DELETE));
+  EXPECT_EQ(extensions, X509_CRL_get0_extensions(crl.get()));
+  EXPECT_EQ(0u, sk_X509_EXTENSION_num(extensions));
+  EXPECT_EQ(Bytes(crl_tbs_without_extensions),
+            Bytes(EncodeDER(crl.get(), i2d_re_X509_CRL_tbs)));
+
+  bssl::UniquePtr<X509_REVOKED> revoked(X509_REVOKED_new());
+  bssl::UniquePtr<ASN1_INTEGER> serial(ASN1_INTEGER_new());
+  bssl::UniquePtr<ASN1_TIME> revocation_time(ASN1_TIME_new());
+  ASSERT_TRUE(revoked);
+  ASSERT_TRUE(serial);
+  ASSERT_TRUE(revocation_time);
+  ASSERT_TRUE(ASN1_INTEGER_set(serial.get(), 1));
+  ASSERT_TRUE(X509_REVOKED_set_serialNumber(revoked.get(), serial.get()));
+  ASSERT_TRUE(ASN1_TIME_set_posix(revocation_time.get(), kReferenceTime));
+  ASSERT_TRUE(
+      X509_REVOKED_set_revocationDate(revoked.get(), revocation_time.get()));
+  ASSERT_TRUE(X509_REVOKED_add_ext(revoked.get(), deleted.get(), /*loc=*/-1));
+  std::vector<uint8_t> revoked_with_extension =
+      EncodeDER(revoked.get(), i2d_X509_REVOKED);
+  inp = revoked_with_extension.data();
+  bssl::UniquePtr<X509_REVOKED> parsed_revoked(
+      d2i_X509_REVOKED(nullptr, &inp, revoked_with_extension.size()));
+  ASSERT_TRUE(parsed_revoked);
+  EXPECT_EQ(1, X509_REVOKED_get_ext_count(parsed_revoked.get()));
+  extensions = X509_REVOKED_get0_extensions(revoked.get());
+  ASSERT_TRUE(extensions);
+  deleted.reset(X509_REVOKED_delete_ext(revoked.get(), 0));
+  ASSERT_TRUE(deleted);
+  ASSERT_EQ(extensions, X509_REVOKED_get0_extensions(revoked.get()));
+  EXPECT_EQ(0u, sk_X509_EXTENSION_num(extensions));
+  std::vector<uint8_t> revoked_without_extensions =
+      EncodeDER(revoked.get(), i2d_X509_REVOKED);
+  inp = revoked_without_extensions.data();
+  parsed_revoked.reset(
+      d2i_X509_REVOKED(nullptr, &inp, revoked_without_extensions.size()));
+  ASSERT_TRUE(parsed_revoked);
+  EXPECT_EQ(nullptr, X509_REVOKED_get0_extensions(parsed_revoked.get()));
+
+  ASSERT_TRUE(X509_REVOKED_add_ext(revoked.get(), deleted.get(), /*loc=*/-1));
+  extensions = X509_REVOKED_get0_extensions(revoked.get());
+  ASSERT_TRUE(extensions);
+  ASSERT_TRUE(X509_REVOKED_add1_ext_i2d(
+      revoked.get(), NID_basic_constraints, nullptr, /*crit=*/0,
+      X509V3_ADD_DELETE));
+  EXPECT_EQ(extensions, X509_REVOKED_get0_extensions(revoked.get()));
+  EXPECT_EQ(0u, sk_X509_EXTENSION_num(extensions));
+  EXPECT_EQ(Bytes(revoked_without_extensions),
+            Bytes(EncodeDER(revoked.get(), i2d_X509_REVOKED)));
+}
+
 // Each extension |x509v3_cache_extensions| decodes must appear at most once,
 // decode successfully, and have no trailing data. Otherwise the certificate is
 // invalid.

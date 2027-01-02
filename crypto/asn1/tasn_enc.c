@@ -271,6 +271,13 @@ static int asn1_template_ex_i2d(ASN1_VALUE **pval, unsigned char **out,
       return -1;
     }
 
+    if (flags & AWSLC_ASN1_TFLG_OMIT_EMPTY) {
+      assert(optional);
+      if (sk_ASN1_VALUE_num(sk) == 0) {
+        return 0;
+      }
+    }
+
     if (flags & ASN1_TFLG_SET_OF) {
       isset = 1;
       // Historically, types with both bits set were mutated when
