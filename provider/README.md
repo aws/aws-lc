@@ -131,8 +131,14 @@ Providers are only loaded if the top of the file routes into a provider section,
 
 ```ini
 [openssl_init]
+# `random` must come before `providers`. In the other order, OpenSSL deactivates awslc.
+random = random_sect
 providers = provider_sect
 alg_section = evp_properties
+
+# Selects AWS-LC's DRBG for RAND_bytes and RAND_priv_bytes.
+[random_sect]
+random_provider = awslc
 
 [provider_sect]
 awslc = awslc_sect
@@ -170,8 +176,9 @@ For a test or an application that manages its own library context:
 ```c
 OSSL_LIB_CTX *libctx = OSSL_LIB_CTX_new();
 OSSL_PROVIDER_set_default_search_path(libctx, "/path/to/build/provider");
-OSSL_PROVIDER_load(libctx, "awslc");
+OSSL_PROVIDER *awslc = OSSL_PROVIDER_load(libctx, "awslc");
 OSSL_PROVIDER_load(libctx, "default");        /* the fallback leg */
+RAND_set1_random_provider(libctx, awslc);     /* RAND from AWS-LC's DRBG */
 
 // Use `"provider=awslc"` without the `?` to require this specific provider
 EVP_MD *md = EVP_MD_fetch(libctx, "SHA2-256", "provider=awslc");

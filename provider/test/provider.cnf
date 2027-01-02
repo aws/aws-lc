@@ -2,8 +2,12 @@ openssl_conf = openssl_init
 config_diagnostics = 1
 
 [openssl_init]
+random = random_sect
 providers = provider_sect
 alg_section = evp_properties
+
+[random_sect]
+random_provider = awslc
 
 [provider_sect]
 awslc = awslc_sect

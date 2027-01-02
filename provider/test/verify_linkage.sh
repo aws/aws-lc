@@ -4,7 +4,8 @@
 
 # Assert that frontend objects reference no name in AWS-LC's symbol registry,
 # backend registry matches are public and define the expected name/version
-# imports, and the final module contains exactly those imports.
+# imports, and the final module contains exactly those imports and is marked
+# NODELETE.
 
 set -euo pipefail
 
@@ -29,6 +30,7 @@ IFS=';' read -r -a frontend_objects <<<"$4"
 
 command -v nm >/dev/null 2>&1 || fail "nm is required"
 command -v objdump >/dev/null 2>&1 || fail "objdump is required"
+command -v readelf >/dev/null 2>&1 || fail "readelf is required"
 
 for object in "${backend_objects[@]}" "${frontend_objects[@]}"; do
   [[ -f "${object}" ]] || fail "object not found: ${object}"
@@ -143,3 +145,9 @@ fi
 
 backend_count="$(awk 'END { print NR }' <<<"${expected_imports}")"
 echo "OK: ${backend_count} public backend imports match their AWS-LC registry versions"
+
+# Unloading the module would otherwise unmap AWS-LC, whose destructors still run
+# when a thread that used it exits.
+[[ "$(readelf -d "${MODULE}")" == *NODELETE* ]] ||
+  fail "provider module is not marked NODELETE"
+echo "OK: provider module is marked NODELETE"
